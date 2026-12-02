@@ -1,0 +1,71 @@
+"""Held-out bits per byte: `loss / ln 2 / bytes_per_token`.
+
+A token model's cross-entropy is nats per token. Dividing by `ln 2` gives bits per
+token, and by the stream's measured bytes per token gives bits per UTF-8 byte — the
+one number comparable across tokenizers. The denominator comes from the data
+manifest (`bytes_per_token`), never from a tokenizer average: a general-corpus
+average is a constant that is simply wrong for code or non-ASCII text.
+
+`loss / ln 2 / bytes_per_token` is exact for a uniform 256-token vocabulary at one
+byte per token: `ln(256) / ln(2) / 1 = 8` bits, which is the anchor the test pins.
+"""
+
+from __future__ import annotations
+
+import math
+
+import torch
+from dormouse_core.errors import LoudError
+
+from ..data.bin import TokenBin
+from ..model.model import DormouseModel
+
+__all__ = ["bpb", "heldout_loss"]
+
+#: Natural log of 2, so a nats-per-token loss becomes bits.
+LN2 = math.log(2.0)
+
+
+def bpb(loss_nats_per_token: float, bytes_per_token: float) -> float:
+    """Convert mean nats per token into bits per byte."""
+    if not math.isfinite(loss_nats_per_token):
+        raise LoudError(
+            f"loss is {loss_nats_per_token}, not a finite number",
+            "the run diverged; check the last step's gradient norm",
+        )
+    if bytes_per_token <= 0.0:
+        raise LoudError(
+            f"bytes_per_token={bytes_per_token} cannot carry any bytes",
+            "read the measured value from the data manifest",
+        )
+    return loss_nats_per_token / LN2 / bytes_per_token
+
+
+def heldout_loss(
+    model: DormouseModel,
+    tokens: TokenBin,
+    *,
+    batches: int,
+    batch: int,
+    seq_len: int,
+    seed: int,
+    device: torch.device | str = "cpu",
+) -> float:
+    """Mean token-level cross-entropy over `batches` deterministic held-out windows."""
+    if batches < 1:
+        raise LoudError(
+            f"batches={batches} evaluates nothing",
+            "evaluate at least one batch; BPB over zero tokens is not a measurement",
+        )
+    target = torch.device(device)
+    model.eval()
+    total = 0.0
+    seen = 0
+    with torch.no_grad():
+        for index in range(batches):
+            x, y = tokens.batch(index, batch, seq_len, seed)
+            x, y = x.to(target), y.to(target)
+            total += float(model.loss(x, y)) * x.numel()
+            seen += x.numel()
+    model.train()
+    return total / seen

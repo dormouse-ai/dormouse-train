@@ -1,0 +1,31 @@
+# S1 dense GQA baseline: 18L x 576, 9 heads / 2 KV, 32k BPE, 8k context.
+[model]
+layers = 18
+d_model = 576
+n_heads = 9
+n_kv_heads = 3
+head_dim = 64
+d_ffn = 2304
+vocab = 32768
+seq_len = 8192
+
+[data]
+train = "../wt/arch-csa-hca/data-100m/train.bin"
+heldout = "../wt/arch-csa-hca/data-100m/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 8
+lr = 1e-3
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/gqa_100m"
+eval_batches = 8
+eval_every = 500
+ckpt_every = 500
+grad_clip = 1.0
+bytes_per_token = 4.529084
+grad_checkpoint = true

@@ -1,0 +1,88 @@
+"""`dorm` commands: print the plan, prove the data path, train, evaluate a checkpoint."""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+from pathlib import Path
+
+import torch
+
+from dormouse_train.config import Config, load_config
+from dormouse_train.data.bin import TokenBin
+from dormouse_train.eval.bpb import bpb, heldout_loss
+from dormouse_train.model.model import DormouseModel
+from dormouse_train.train.checkpoint import FILENAME, load
+from dormouse_train.train.trainer import Trainer
+
+__all__ = ["main"]
+
+DEFAULT_DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="dormouse-train")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("plan", "smoke"):
+        command = commands.add_parser(name)
+        command.add_argument("--config", type=Path, required=True)
+    train = commands.add_parser("train")
+    train.add_argument("--config", type=Path, required=True)
+    train.add_argument("--steps", type=int, default=None, help="absolute step budget")
+    train.add_argument("--resume", action="store_true", help="continue from ckpt.pt")
+    train.add_argument("--device", default=DEFAULT_DEVICE)
+    evaluate = commands.add_parser("eval")
+    evaluate.add_argument("--config", type=Path, required=True)
+    evaluate.add_argument("--checkpoint", type=Path, default=None)
+    evaluate.add_argument("--device", default=DEFAULT_DEVICE)
+    return parser
+
+
+def _evaluate(config: Config, checkpoint: Path, device: torch.device) -> float:
+    """Load one checkpoint, score the held-out stream, print and return BPB."""
+    model = DormouseModel(config.model).to(device)
+    model.load_state_dict(load(checkpoint).model)
+    tokens = TokenBin(config.data.heldout, config.data.dtype)
+    loss = heldout_loss(
+        model,
+        tokens,
+        batches=config.train.eval_batches,
+        batch=config.train.batch,
+        seq_len=config.model.seq_len,
+        seed=config.train.seed,
+        device=device,
+    )
+    value = bpb(loss, config.train.bytes_per_token)
+    print(f"heldout_loss={loss:.4f} bpb={value:.4f}")
+    return value
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run one command and return its exit code."""
+    args = _parser().parse_args(argv)
+    config = load_config(args.config)
+    if args.command == "plan":
+        print(json.dumps(dataclasses.asdict(config), default=str, indent=2))
+        return 0
+    if args.command == "smoke":
+        tokens = TokenBin(config.data.train, config.data.dtype)
+        x, y = tokens.batch(0, config.train.batch, config.model.seq_len, config.train.seed)
+        print(f"x: shape={tuple(x.shape)} dtype={x.dtype}")
+        print(f"y: shape={tuple(y.shape)} dtype={y.dtype}")
+        return 0
+    if args.command == "train":
+        Trainer(
+            config,
+            device=args.device,
+            steps=args.steps,
+            resume=args.resume,
+        ).run()
+        return 0
+    checkpoint = args.checkpoint or config.train.out / FILENAME
+    _evaluate(config, checkpoint, torch.device(args.device))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
