@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# File-size ratchet for src/**/*.py.
+#
+#   cap:    a file may not exceed 400 lines
+#   growth: a file above 10 baseline lines may not grow more than 20%
+#
+# Files at or below the 10-line floor skip the growth check: a 1-line
+# `__init__.py` growing to 2 is not a ratchet violation.
+#
+# The baseline only ratchets down in normal work: when you split a file, lower its
+# entry in the same diff. `--update` rewrites every entry, and that rewrite is
+# reviewed like code.
+#
+#   tools/file-size.sh            # check
+#   tools/file-size.sh --update   # rewrite the baseline
+#   tools/file-size.sh DIR        # check DIR/src against DIR/tools/file-size.baseline
+set -euo pipefail
+
+limit=400
+growth=120  # percent of the baseline line count
+floor=10    # at or below this baseline size, only the cap applies
+
+update=0
+root=""
+for arg in "$@"; do
+  case "$arg" in
+    --update) update=1 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -*) echo "file-size: unknown option $arg" >&2; exit 2 ;;
+    *) root="$arg" ;;
+  esac
+done
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="${root:-$(cd "$here/.." && pwd)}"
+root="$(cd "$root" && pwd)"
+baseline="$root/tools/file-size.baseline"
+
+mapfile -t files < <(cd "$root" && find src -type f -name '*.py' | LC_ALL=C sort)
+if [ "${#files[@]}" -eq 0 ]; then
+  echo "file-size: no python files under $root/src" >&2
+  exit 2
+fi
+
+declare -A size=()
+for f in "${files[@]}"; do
+  size["$f"]="$(wc -l < "$root/$f")"
+done
+
+if [ "$update" -eq 1 ]; then
+  mkdir -p "$(dirname "$baseline")"
+  for f in "${files[@]}"; do
+    printf '%s\t%d\n' "$f" "${size[$f]}"
+  done > "$baseline"
+  echo "file-size: wrote ${#files[@]} entries to ${baseline#"$root"/}"
+  exit 0
+fi
+
+declare -A base=()
+if [ ! -f "$baseline" ]; then
+  echo "file-size: missing ${baseline#"$root"/} (run with --update)" >&2
+  exit 2
+fi
+while IFS=$'\t' read -r path lines; do
+  if [ -n "$path" ]; then
+    base["$path"]="$lines"
+  fi
+done < "$baseline"
+
+width=4
+for f in "${files[@]}"; do
+  if [ "${#f}" -gt "$width" ]; then
+    width=${#f}
+  fi
+done
+
+fail=0
+printf "%-*s %6s %6s %8s  %s\n" "$width" "file" "lines" "base" "growth" "status"
+for f in "${files[@]}"; do
+  lines=${size[$f]}
+  b=${base[$f]:-}
+  status=ok
+  if [ -n "$b" ]; then
+    pct="$(printf '%+d%%' $(( (lines - b) * 100 / b )))"
+    shown="$b"
+  else
+    pct="-"
+    shown="-"
+  fi
+  if [ "$lines" -gt "$limit" ]; then
+    status="FAIL > ${limit} lines"
+    fail=$((fail + 1))
+  elif [ -n "$b" ] && [ "$b" -gt "$floor" ] && [ $((lines * 100)) -gt $((b * growth)) ]; then
+    status="FAIL > ${growth}% of baseline"
+    fail=$((fail + 1))
+  elif [ -z "$b" ]; then
+    status="new"
+  fi
+  printf "%-*s %6d %6s %8s  %s\n" "$width" "$f" "$lines" "$shown" "$pct" "$status"
+done
+
+if [ "$fail" -ne 0 ]; then
+  echo "file-size: $fail file(s) fail the ratchet (cap ${limit} lines, growth ${growth}%)"
+  exit 1
+fi
+echo "file-size: ${#files[@]} files within ${limit} lines and ${growth}% of baseline"

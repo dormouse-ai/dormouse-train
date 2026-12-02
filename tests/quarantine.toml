@@ -1,0 +1,14 @@
+# Quarantined GPU tests. An entry buys time, not silence: it names an owner and a
+# deadline, and past the deadline the test is fixed or deleted.
+#
+# Schema, one entry per test:
+#
+#   [[quarantine]]
+#   id = "tests/test_model.py::test_cuda_kernel"
+#   owner = "github-handle"
+#   deadline = "2027-01-31"
+#   reason = "flakes on 2xH100; see issue #123"
+#
+# An empty list means every GPU test passes or carries `@pytest.mark.gpu`.
+
+quarantine = []

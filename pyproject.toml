@@ -37,3 +37,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["gpu: requires CUDA"]
+
+[tool.coverage.report]
+fail_under = 80

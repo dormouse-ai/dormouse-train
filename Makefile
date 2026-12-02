@@ -8,7 +8,7 @@ check:
 	$(PYTHON) -m ruff check .
 	$(PYTHON) -m ruff format --check .
 	$(PYTHON) -m mypy src
-	$(PYTHON) -m pytest -q
+	$(PYTHON) -m pytest -q --cov=dormouse_train --cov-report=term-missing
 
 test:
 	$(PYTHON) -m pytest -q

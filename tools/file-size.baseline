@@ -1,0 +1,17 @@
+src/dormouse_train/__init__.py	3
+src/dormouse_train/cli.py	88
+src/dormouse_train/config.py	207
+src/dormouse_train/data/__init__.py	1
+src/dormouse_train/data/bin.py	54
+src/dormouse_train/data/tokenizer.py	37
+src/dormouse_train/eval/__init__.py	1
+src/dormouse_train/eval/bpb.py	71
+src/dormouse_train/model/__init__.py	7
+src/dormouse_train/model/block.py	104
+src/dormouse_train/model/gqa.py	149
+src/dormouse_train/model/model.py	98
+src/dormouse_train/train/__init__.py	1
+src/dormouse_train/train/checkpoint.py	90
+src/dormouse_train/train/schedule.py	62
+src/dormouse_train/train/step.py	70
+src/dormouse_train/train/trainer.py	183
