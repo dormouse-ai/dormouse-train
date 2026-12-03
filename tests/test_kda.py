@@ -147,7 +147,7 @@ def test_a_collapsed_decay_is_clamped_to_the_floor() -> None:
     x = torch.randn(2, SEQ, D_MODEL, dtype=torch.float64)
     out, state = layer.run(x)
     assert torch.isfinite(out).all() and torch.isfinite(state).all()
-    assert bool(layer._alpha_floor_hit)
+    assert float(layer._project(x)[3].min()) == pytest.approx(layer.alpha_floor)
 
 
 def test_the_fused_path_stays_eager_on_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -429,7 +429,9 @@ def test_a_fast_chunk_decay_is_clamped_before_it_underflows() -> None:
         layer.a_bias.fill_(2.944)  # softplus(2.944) ~ 2.996, so alpha ~ 0.05 before the clamp
     out, state = layer.run(torch.randn(1, 64, D_MODEL))
     assert torch.isfinite(out).all() and torch.isfinite(state).all()
-    assert bool(layer._alpha_floor_hit)
+    assert float(layer._project(torch.randn(1, 64, D_MODEL))[3].min()) == pytest.approx(
+        layer.alpha_floor
+    )
 
 
 def test_a_zero_state_is_the_current_chunk_path() -> None:
@@ -531,4 +533,20 @@ def test_a_collapsing_decay_is_clamped_not_refused() -> None:
     x = torch.randn(1, 8, 32)
     out, state = layer.run(x)
     assert torch.isfinite(out).all() and torch.isfinite(state).all()
-    assert bool(layer._alpha_floor_hit)
+    assert float(layer._project(x)[3].min()) == pytest.approx(layer.alpha_floor)
+
+
+def test_the_alpha_clamp_counter_is_per_forward() -> None:
+    """A clamp in one forward must not be reported again by the next, clean one."""
+    from dormouse_core.counters import Counters
+
+    layer = KDA(32, 2, 16, n_kv_heads=1, chunk=8)
+    counters = Counters()
+    with torch.no_grad():
+        layer.a_bias.fill_(50.0)
+    layer.run(torch.randn(1, 8, 32), counters)
+    assert counters.snapshot().get("alpha_clamped") == 1
+    with torch.no_grad():
+        layer.a_bias.fill_(-4.0)
+    layer.run(torch.randn(1, 8, 32), counters)
+    assert counters.snapshot().get("alpha_clamped") == 1

@@ -15,7 +15,9 @@ over prompts, so the two data kinds are not reported on the same denominator.
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 import torch
 from dormouse_core.errors import LoudError
@@ -25,10 +27,30 @@ from ..data.sft import SFTBin
 from ..model.model import DormouseModel
 from .sft import sft_heldout_loss
 
-__all__ = ["bpb", "heldout_loss"]
+__all__ = ["bpb", "heldout_bytes_per_token", "heldout_loss"]
 
 #: Natural log of 2, so a nats-per-token loss becomes bits.
 LN2 = math.log(2.0)
+
+
+def heldout_bytes_per_token(path: Path, fallback: float) -> float:
+    """Return the held-out stream's own bytes per token, from its manifest.
+
+    The held-out split is a different sample of text than the training stream, so its
+    bytes per token differ (4.3818 against 4.5291 on the 100M mix, a 3.3% difference in
+    every reported BPB). The manifest is the measurement; `fallback` is what a split
+    without one has to use.
+    """
+    manifest = path.with_suffix(path.suffix + ".json")
+    if not manifest.exists():
+        return fallback
+    value = json.loads(manifest.read_text()).get("bytes_per_token")
+    if not isinstance(value, (int, float)) or value <= 0:
+        raise LoudError(
+            f"{manifest} has no usable bytes_per_token (got {value!r})",
+            "rebuild the split manifest or pass the measured value",
+        )
+    return float(value)
 
 
 def bpb(loss_nats_per_token: float, bytes_per_token: float) -> float:

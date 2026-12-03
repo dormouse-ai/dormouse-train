@@ -9,7 +9,7 @@ src/dormouse_train/data/sft.py	128
 src/dormouse_train/data/tokenizer.py	44
 src/dormouse_train/eval/__init__.py	1
 src/dormouse_train/eval/abstention.py	472
-src/dormouse_train/eval/bpb.py	95
+src/dormouse_train/eval/bpb.py	116
 src/dormouse_train/eval/sft.py	52
 src/dormouse_train/eval/verifier.py	185
 src/dormouse_train/model/__init__.py	18
@@ -40,4 +40,4 @@ src/dormouse_train/train/graph.py	294
 src/dormouse_train/train/schedule.py	72
 src/dormouse_train/train/steering.py	171
 src/dormouse_train/train/step.py	105
-src/dormouse_train/train/trainer.py	384
+src/dormouse_train/train/trainer.py	389

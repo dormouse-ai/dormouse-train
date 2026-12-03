@@ -12,7 +12,7 @@ from dormouse_core.errors import LoudError
 
 from dormouse_train.config import ModelConfig
 from dormouse_train.data.bin import TokenBin
-from dormouse_train.eval.bpb import bpb, heldout_loss
+from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from dormouse_train.model.model import DormouseModel
 
 SMALL = ModelConfig(
@@ -85,3 +85,24 @@ def test_a_denominator_that_cannot_carry_bytes_is_refused(bad: float) -> None:
 def test_a_negative_loss_is_refused() -> None:
     with pytest.raises(LoudError):
         bpb(-5.0, 4.0)
+
+
+def test_the_heldout_denominator_comes_from_its_own_manifest(tmp_path: Path) -> None:
+    stream = tmp_path / "heldout.bin"
+    (np.arange(100, dtype=np.uint16)).tofile(stream)
+    stream.with_suffix(".bin.json").write_text('{"bytes_per_token": 4.381842}')
+    assert heldout_bytes_per_token(stream, 4.529084) == pytest.approx(4.381842)
+
+
+def test_a_split_without_a_manifest_falls_back(tmp_path: Path) -> None:
+    stream = tmp_path / "heldout.bin"
+    (np.arange(100, dtype=np.uint16)).tofile(stream)
+    assert heldout_bytes_per_token(stream, 4.529084) == pytest.approx(4.529084)
+
+
+def test_a_manifest_without_a_usable_denominator_is_refused(tmp_path: Path) -> None:
+    stream = tmp_path / "heldout.bin"
+    (np.arange(100, dtype=np.uint16)).tofile(stream)
+    stream.with_suffix(".bin.json").write_text('{"tokens": 100}')
+    with pytest.raises(LoudError, match="bytes_per_token"):
+        heldout_bytes_per_token(stream, 4.5)

@@ -30,7 +30,7 @@ from dormouse_core.journal import Journal
 from ..config import Config
 from ..data.bin import TokenBin
 from ..data.sft import SFTBin
-from ..eval.bpb import bpb, heldout_loss
+from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from ..model import fused
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
@@ -106,6 +106,11 @@ class Trainer:
         optimizer state or step count, which is what pretrain → SFT is.
         """
         self.config = config
+        #: The held-out split's own bytes per token, not the training stream's: they
+        #: differ by 3.3% on the 100M mix, which is 3.3% on every reported BPB.
+        self.heldout_bytes = heldout_bytes_per_token(
+            config.data.heldout, config.train.bytes_per_token
+        )
         if device is None:
             self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         else:
@@ -371,7 +376,7 @@ class Trainer:
                     "eval",
                     step=step,
                     loss=round(loss, 6),
-                    bpb=round(bpb(loss, config.train.bytes_per_token), 6),
+                    bpb=round(bpb(loss, self.heldout_bytes), 6),
                 )
             if done % config.train.ckpt_every == 0 or done == total:
                 save(

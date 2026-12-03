@@ -13,7 +13,7 @@ from dormouse_train.config import Config
 from dormouse_train.config_load import load_config
 from dormouse_train.data.bin import TokenBin
 from dormouse_train.data.sft import SFTBin
-from dormouse_train.eval.bpb import bpb, heldout_loss
+from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.train.checkpoint import FILENAME, load
 from dormouse_train.train.trainer import Trainer
@@ -67,7 +67,7 @@ def _evaluate(config: Config, checkpoint: Path, device: torch.device) -> float:
         seed=config.train.seed,
         device=device,
     )
-    value = bpb(loss, config.train.bytes_per_token)
+    value = bpb(loss, heldout_bytes_per_token(config.data.heldout, config.train.bytes_per_token))
     print(f"heldout_loss={loss:.4f} bpb={value:.4f}")
     return value
 

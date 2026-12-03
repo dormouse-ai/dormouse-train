@@ -222,8 +222,12 @@ class KDA(LatentProjections):
         #: The clamp already happened inside `_project`; the flag is read only where
         #: no device sync can sit inside a capture.
         capturing = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
-        if counters is not None and not capturing and bool(self._alpha_floor_hit):
-            counters.count("alpha_clamped")
+        #: Read and clear: the flag describes THIS forward, so a run that clamped once
+        #: does not keep reporting a clamp on every later step.
+        if not capturing and bool(self._alpha_floor_hit):
+            if counters is not None:
+                counters.count("alpha_clamped")
+            self._alpha_floor_hit.zero_()
         #: GQA: the kernel keeps one state per QUERY head, so a shared key/value head
         #: is broadcast to the heads that read it. `n_kv_heads == n_heads` skips this
         #: entirely, which is what makes the uncompressed layer bit-identical.
@@ -347,12 +351,11 @@ class KDA(LatentProjections):
             if counters is not None:
                 counters.count("kda_fla", q.shape[0] * q.shape[2])
             return _chunk_kda_fla(q, k, v, alpha, beta, chunk=self.chunk)
-        if state0 is not None and fla_requested() and q.is_cuda:
-            raise LoudError(
-                "the fused KDA backend has no state bootstrap",
-                "run the carried-state path with DORMOUSE_KDA_FLA=0 (eager chunk core), "
-                "or start the chunk after a fresh zero state",
-            )
+        #: A carried state has no fused kernel: FLA cannot bootstrap from `S_0`.
+        #: The eager core is the only correct path there, so sleep silently costs the
+        #: fused speed instead of refusing a feature the config already accepted.
+        if state0 is not None and fla_requested() and q.is_cuda and counters is not None:
+            counters.count("kda_eager_for_state", q.shape[0] * q.shape[2])
         batch, heads, _, _ = q.shape
         chunk = self.chunk
         count = q.shape[2] // chunk
