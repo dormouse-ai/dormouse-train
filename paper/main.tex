@@ -38,22 +38,21 @@
 
 \begin{abstract}
 We describe Dormouse, a 106M-parameter decoder-only language model built for a single
-16\,GB consumer GPU. The stack has 18 layers of width 576: 14 Kimi Delta Attention
-(KDA) layers and 4 grouped-query attention (GQA) layers, a second pass over the middle
-ten layers with a learned write gate, and low-rank TSCT feed-forward projections with an
-optional ternary read. The mechanisms are composable; the full measured configuration
-is the 14:4 hybrid with the second pass, and MoD, MoR, and ternary TSCT are measured as
-separate arms on a 128M width-640 geometry, which the ablation tables label explicitly. The recipe targets
-2B tokens at 8{,}192-token context. On one RTX 5070~Ti, a whole training step
+16\,GB consumer GPU. The shipped stack has 18 layers of width 576: 14 Kimi Delta
+Attention (KDA) layers and 4 grouped-query attention (GQA) layers, plus a second pass
+over layers 5--14 with a learned write gate. The mechanisms are composable; a matched
+bench at 18 layers of width 640 (127--128M parameters) measures MoD and MoR as separate
+arms, and the ablation tables label which geometry each number belongs to. The recipe
+targets 2B tokens at 8{,}192-token context. On one RTX 5070~Ti, a whole training step
 (forward, backward, and AdamW) sustains 18{,}805 \tok{} eagerly and 21{,}948 \tok{}
 under a captured CUDA graph, a 1.17$\times$ gain, and the loop2 flagship run in
-Section~\ref{sec:flagship} holds 0.43\,s per step (19{,}000 \tok{}) with a held-out
-BPB of 1.382 at 42.6M tokens seen. An eight-arm matched-budget bench
-measures the cost of each mechanism at the same 127M geometry: dense 29{,}905,
+Section~\ref{sec:flagship} holds 0.43\,s per step (journal mean 18{,}920 \tok{}) with a
+held-out BPB of 1.429 at 42.6M tokens seen. An eight-arm matched-budget bench
+measures the cost of each mechanism at the same 640 geometry: dense 29{,}905,
 loop2 23{,}240, KDA+GQA 24{,}868, MoD 38{,}860, MoR 21{,}019, MoD+loop 28{,}620,
-and KDA+GQA+loop 18{,}443 \tok. Three seeded 200-step runs put Muon 0.0162 BPB behind
+and KDA+GQA+loop 18{,}443 \tok. Three seeded 200-step runs put Muon 0.0168 BPB behind
 AdamW at its best learning rate, so AdamW remains the optimizer. FP8 did not speed the
-step (14{,}282 versus 15{,}291 \tok{} for bf16) and cost 0.0023 BPB. Block-wise 8-bit
+step (14{,}282 versus 15{,}291 \tok{} for bf16) and cost 0.0025 BPB. Block-wise 8-bit
 AdamW stores its moments in 2.00 bytes per parameter against 8.00 for fp32, a 4.0
 $\times$ reduction, and is reported as a memory result only. We do not report a
 completed 2B-token held-out score for the hybrid; that run is not complete. The BPB
@@ -72,31 +71,34 @@ where exact softmax attention is unaffordable, recurrence where depth is scarce,
 where a token does not need the whole FFN, and low-rank or low-bit storage where the
 weight matrix is over-parameterized for the data.
 
-Dormouse is an attempt to put those four ideas into one 106M stack and to measure each
-one under the same harness. The attention pattern is 14 KDA layers followed by 4 GQA
-layers. KDA supplies a linear-time state with a delta rule and a per-channel decay
-\citep{yang2024gated,kimi2025linear,kimi2026k3}; the four GQA layers at the end restore
-exact causal attention and a compact KV cache \citep{ainslie2023gqa}. The middle ten
-layers run a second time with a scalar write gate, which raises the effective depth from
-18 to 28 without adding a layer. MoD routes the top half of tokens through every second
-block \citep{raposo2024mod}, and TSCT stores each SwiGLU projection as a rank-256 factor
-pair with optional ternary codes trained from step zero \citep{ma2024bitnet,wang2025paretoq}.
+Dormouse is an attempt to put those ideas into one 106M stack and to price each one
+under the same harness. On the shipped 576-wide stack the attention pattern is 14 KDA
+layers followed by 4 GQA layers. KDA supplies a linear-time state with a delta rule and
+a per-channel decay \citep{yang2024gated,kimi2025linear,kimi2026k3}; the four GQA layers
+at the end restore exact causal attention and a compact KV cache \citep{ainslie2023gqa}.
+The middle ten layers (5--14) run a second time with a scalar write gate, which raises
+the effective depth from 18 to 28 block evaluations without adding a layer. A separate
+640-wide bench tests the optional mechanisms: MoD routes the top half of tokens through
+every second block \citep{raposo2024mod}, and a rank-256 TSCT factor pair can carry
+optional ternary codes \citep{ma2024bitnet,wang2025paretoq}; neither MoD nor TSCT is
+part of the shipped stack.
 
 The report is deliberately split into what was measured and what was not. Section~\ref{sec:exp}
 reports an eight-arm throughput and short-budget BPB bench, a three-seed optimizer
 comparison, an FP8 A/B, and the CUDA-graph gain. Section~\ref{sec:limits} lists the
 missing evidence: there is no completed 2B-token held-out result for the hybrid, no
-downstream evaluation, no multi-GPU run, and no quality result for the ternary arm.
+downstream evaluation, no multi-GPU run, and no 127M run of the ternary TSCT variant.
 The negative results are part of the contribution: Muon lost to AdamW at both tested
-rates, FP8 bought no step time at these shapes, and the fused KDA backend carries a
-quality risk that keeps it off by default.
+rates, FP8 bought no step time at these shapes, and the fused KDA backend's earlier
+quality gap did not survive a gate on the shipped shape.
 
 Our contributions are:
 \begin{itemize}
-\item an integrated 106M architecture that combines KDA, GQA, a gated second pass,
-  MoD, and TSCT in one stack, with a parameter and FLOP accounting for each choice;
-\item a matched-budget eight-arm measurement on one GPU that separates the throughput
-  cost of loop, hybrid attention, MoD, and MoR at identical geometry and seeds;
+\item an integrated 106M architecture that combines KDA, GQA, and a gated second pass
+  in one stack, with a parameter accounting for each choice;
+\item a matched-budget eight-arm measurement at one 640-wide geometry on one GPU that
+  separates the throughput cost of loop, hybrid attention, MoD, and MoR at identical
+  seeds;
 \item two systems results that transfer beyond this model: a CUDA-graph capture of the
   full AdamW step (1.17$\times$) and a 4.0$\times$ cut in optimizer-state bytes from
   block-wise int8 moments;
@@ -119,10 +121,11 @@ stacks lose.
 
 \paragraph{Grouped-query attention.}
 GQA shares each key/value head among several query heads and reduces KV-cache traffic
-without materializing repeated copies \citep{ainslie2023gqa}. In Dormouse the four GQA
-layers use 10 query heads and 2 KV heads, a 5:1 group ratio. The placement is deliberate:
-the last four layers see the most abstract representation, and keeping full attention
-there bounds the quality risk of the 14 linear layers below them.
+without materializing repeated copies \citep{ainslie2023gqa}. In the shipped Dormouse the
+four GQA layers use 9 query heads and 3 KV heads (3:1); the 640-wide bench uses 10 and 2
+(5:1). The placement is deliberate: the last four layers see the most abstract
+representation, and keeping full attention there bounds the quality risk of the 14
+linear layers below them.
 
 \paragraph{Depth recurrence and adaptive computation.}
 Huginn repeats a block to trade parameters for test-time depth and shows that a recurrent
@@ -139,9 +142,9 @@ $\{-1,0,+1\}$ without an fp32 matmul \citep{ma2024bitnet}; BitNet a4.8 extends t
 activation side to 4 bits \citep{ma2024bitnet48}. ParetoQ compares low-bit recipes and
 argues that the best bit width depends on the training regime \citep{wang2025paretoq}.
 TSCT is a low-rank factor pair whose two factors can be read as scaled ternary codes,
-which makes the storage and the arithmetic describe the same matrix. Dormouse keeps the
-ternary arm optional: the measured 127M throughput runs use the dense bf16 path, and the
-ternary quality result is not yet available.
+which makes the storage and the arithmetic describe the same matrix. The shipped
+Dormouse uses a dense bf16 SwiGLU. A ternary TSCT variant is implemented but has no
+127M run; the measured throughput arms use the dense bf16 path.
 
 \paragraph{Optimizers and low-precision training.}
 AdamW decouples weight decay from the adaptive update \citep{loshchilov2019adamw}; WSD
@@ -411,12 +414,15 @@ proxy.
 
 The reported BPB is
 \begin{equation}
-\mathrm{BPB}=\frac{\text{cross-entropy in nats}}{\ln 2\cdot 4.529084},
+\mathrm{BPB}=\frac{\text{cross-entropy in nats}}{\ln 2\cdot\beta},
 \label{eq:bpb}
 \end{equation}
-where 4.529084 is the corpus's measured bytes per token. The ablation uses random token
-ids, so its BPB sits near $\ln 32{,}768/(\ln 2\cdot4.529)\approx3.31$ and measures
-optimization parity, not language quality. Real-data BPB appears only in
+where $\beta$ is the measured bytes per token of the stream being scored. The two
+streams differ: the training split measures 4.529084 and the held-out split 4.381842, a
+3.36\% difference that moves every real-data number, so each split is scored against its
+own manifest value. The ablation uses random token ids and therefore keeps the training
+value, which puts its BPB near $\ln 32{,}768/(\ln 2\cdot4.529)\approx3.31$; that column
+measures optimization parity, not language quality. Real-data BPB appears only in
 Section~\ref{sec:real-bpb}.
 
 The graph bench uses the whole training step (host-to-device copy, forward, backward,
@@ -538,12 +544,13 @@ not a full run, and is shown for scale rather than as a candidate.}
 The production run in this report is the 18-layer hybrid with the second pass, batch 1,
 8{,}192 tokens, AdamW at $2.5\times10^{-4}$ with a WSD schedule, gradient checkpointing,
 FLA's fused delta-rule kernel, and a captured CUDA graph. It targets 2B tokens, which is
-244{,}140 optimizer steps. Figure~\ref{fig:loss} plots the live journal: training loss
-falls from 10.8 to 4.4 at step 5{,}200, held-out BPB reaches 1.627 at step 2{,}599 and
-1.382 at step 5{,}199, and whole-step throughput settles near 19{,}000 \tok{} (0.43 s per
-step). The gap between the training loss and the held-out BPB is expected: the loss is
-per-token cross-entropy on a mixture whose code and math slices are far harder than the
-held-out split, while BPB normalizes by the corpus bytes per token.
+244{,}140 optimizer steps. Figure~\ref{fig:loss} plots the live journal: training loss falls from 10.8 to about
+4.0 at step 5{,}200, held-out BPB is 1.681 at step 2{,}599, 1.429 at 5{,}199, 1.259 at
+7{,}799, 1.165 at 10{,}399 and 1.125 at 12{,}999 (106M tokens), and whole-step throughput
+holds a journal mean of 18{,}920 \tok{} (0.43\,s per step). The gap between the training
+loss and the held-out BPB is expected: the loss is per-token cross-entropy on a mixture
+whose code and math slices are far harder than the held-out split, while BPB normalizes by
+the held-out split's own bytes per token.
 
 The run is the first configuration in this report that combines the depth recurrence
 with a measured whole-step time, so it is the cheapest available test of whether the
@@ -566,8 +573,11 @@ where the GPU was shared with another process.}
 \label{sec:real-bpb}
 
 Two real-data curves exist: the dense 18-layer control and the loop2 flagship. The dense
-control reached held-out BPB 1.4211 at
-step 2{,}599, 1.1891 at step 5{,}199, and 1.0856 at step 7{,}799 (127.8M tokens seen).
+control reached held-out BPB 1.469 at step 2{,}599, 1.229 at step 5{,}199, and 1.122 at
+step 7{,}799 (127.8M tokens seen), scored against the held-out split's own denominator.
+Its journal was removed during a disk cleanup after the numbers were transcribed, so the
+artifact behind this sentence is no longer on disk; the curve is quoted from the prior
+revision of this report and the run is scheduled to be repeated.
 The corpus is SYNTH-heavy, so the absolute number is not comparable to web-only
 benchmarks; the curve is useful as a control that the data, tokenizer, and evaluation
 path are wired correctly. The flagship (Section~\ref{sec:flagship}) is the same data and

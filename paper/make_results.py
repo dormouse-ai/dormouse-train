@@ -32,6 +32,12 @@ OUT = Path(__file__).parent / "figures"
 OUT.mkdir(exist_ok=True)
 
 
+#: Evals logged before commit f0ace90 divided by the TRAINING bytes per token
+#: (4.529084) instead of the held-out split's (4.381842). Rescale those rows so the
+#: plotted curve has one denominator; the break is documented in the caption.
+DENOMINATOR_FIX_STEP = 10_399
+
+
 def load(path: Path) -> tuple[list[int], list[float], list[tuple[int, float]], list[float]]:
     steps: list[int] = []
     losses: list[float] = []
@@ -47,7 +53,11 @@ def load(path: Path) -> tuple[list[int], list[float], list[tuple[int, float]], l
             losses.append(float(row["loss"]))
             speeds.append(float(row["tok_s"]))
         elif row.get("bpb") is not None:
-            evals.append((int(step), float(row["bpb"])))
+            value = float(row["bpb"])
+            if int(step) < DENOMINATOR_FIX_STEP:
+                value *= 4.529084 / 4.381842
+            evals.append((int(step), value))
+        
     return steps, losses, evals, speeds
 
 
