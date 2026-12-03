@@ -284,6 +284,10 @@ class DormouseModel(nn.Module):
             hidden = self._hidden(x[:, start:stop], counters, pass_sink, state=carry, state_out=out)
             carry = out
             auxes.extend(self._aux)
+            #: An SFT chunk with no assistant token has no supervised target; the state
+            #: still carries, the chunk simply contributes nothing to the mean.
+            if chunk_weights is not None and float(chunk_weights.sum()) == 0.0:
+                continue
             piece = chunked_loss(
                 self.head,
                 hidden.reshape(-1, self.config.d_model),

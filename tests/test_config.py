@@ -485,3 +485,6 @@ def test_every_table_refuses_an_unknown_key(tmp_path: Path, text: str, match: st
         handle.write(text + "\n")
     with pytest.raises(LoudError, match=match):
         load_config(path)
+
+
+

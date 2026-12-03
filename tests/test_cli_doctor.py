@@ -113,8 +113,21 @@ def test_the_real_100m_config_is_known_bad(
     assert "eos" in printed
 
 
-def test_the_real_sft_config_is_known_bad(corpus: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    code = cli.main(["doctor", "--config", "configs/train_100m_sft.toml"])
+def test_the_old_sft_corpus_is_known_bad(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A manifest that claims more tokens than the file holds must fail the doctor.
+
+    The v2 corpus was rebuilt with a correct held-out manifest, so the fixture writes the
+    old shape: 100M claimed for a 1M-token file.
+    """
+    stream = tmp_path / "heldout.bin"
+    (np.arange(1000, dtype=np.uint16)).tofile(stream)
+    stream.with_suffix(".bin.json").write_text('{"tokens": 1000000, "bytes_per_token": 4.0}')
+    monkeypatch.setattr(cli, "load_config", cli.load_config)
+    config = cli.load_config(Path("configs/train_100m_sft_v2.toml"))
+    object.__setattr__(config.data, "heldout", stream)
+    code = cli._doctor(config)
     printed = capsys.readouterr().out
     assert code == 1, printed
     assert "tokens" in printed

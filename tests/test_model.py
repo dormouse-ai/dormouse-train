@@ -461,3 +461,14 @@ def test_the_sleep_path_reports_each_chunk_and_its_backward() -> None:
     assert counters.counts["sleep_fwd"] == 2 * 2
     assert counters.counts["sleep_bwd"] == 2 * 2
     counters.check()
+
+
+def test_sleep_skips_a_chunk_with_no_assistant_target() -> None:
+    """SFT + sleep: an empty chunk must not turn into a zero-denominator crash."""
+    config = dataclasses.replace(SLEEP, sleep_chunks=2)
+    model = DormouseModel(config)
+    x = torch.randint(0, config.vocab, (1, config.seq_len))
+    y = torch.randint(0, config.vocab, (1, config.seq_len))
+    mask = torch.zeros(1, config.seq_len)
+    mask[:, : config.seq_len // 2] = 1.0  # only the first sleep chunk is supervised
+    assert torch.isfinite(model.loss(x, y, mask=mask))

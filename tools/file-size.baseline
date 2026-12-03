@@ -7,7 +7,7 @@ src/dormouse_train/data/bin.py	91
 src/dormouse_train/data/eos.py	106
 src/dormouse_train/data/grounding.py	107
 src/dormouse_train/data/manifest.py	164
-src/dormouse_train/data/sft.py	165
+src/dormouse_train/data/sft.py	166
 src/dormouse_train/data/tokenizer.py	44
 src/dormouse_train/eval/__init__.py	1
 src/dormouse_train/eval/abstention.py	472
@@ -23,7 +23,7 @@ src/dormouse_train/model/kda_fla.py	48
 src/dormouse_train/model/loops.py	84
 src/dormouse_train/model/loss.py	53
 src/dormouse_train/model/mod.py	142
-src/dormouse_train/model/model.py	523
+src/dormouse_train/model/model.py	527
 src/dormouse_train/model/mor.py	202
 src/dormouse_train/model/parallax.py	118
 src/dormouse_train/model/projections.py	118
