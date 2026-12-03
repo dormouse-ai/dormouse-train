@@ -36,6 +36,7 @@ state dict stays the text-only one.
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -152,6 +153,9 @@ class DormouseModel(nn.Module):
         kinds = switch_deepest(
             expand_pattern(config.attn_pattern, config.layers), config.attn_parallax
         )
+        #: Cross-entropy chunk. A deeper loop holds more checkpoints alive, so the
+        #: logits transient has to be tunable without editing the constant.
+        self.loss_chunk = int(os.environ.get("DORMOUSE_LOSS_CHUNK", LOSS_CHUNK))
         self.blocks = nn.ModuleList(
             MoDBlock(config, kind)
             if self.mod and index % config.mod_every == 0
@@ -186,7 +190,7 @@ class DormouseModel(nn.Module):
         y: torch.Tensor,
         *,
         mask: torch.Tensor | None = None,
-        chunk: int = LOSS_CHUNK,
+        chunk: int | None = None,
         counters: Counters | None = None,
         vision: torch.Tensor | None = None,
     ) -> torch.Tensor:
@@ -197,6 +201,7 @@ class DormouseModel(nn.Module):
         With `vision`, the `vision_tokens` placeholder positions are never supervised.
         """
         self.last_pass_losses = []
+        chunk = self.loss_chunk if chunk is None else chunk
         weights = self._target_weights(mask, x)
         chunks = int(self.config.sleep_chunks)
         auxes: list[tuple[torch.Tensor, float]]

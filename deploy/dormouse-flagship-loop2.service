@@ -7,7 +7,7 @@ Type=simple
 WorkingDirectory=/home/sehaxe/dormouse2/train
 Environment=PYTHONPATH=src:../core/src:../dormouse-kernels/src
 Environment=PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-ExecStart=/home/sehaxe/dormouse2/app/.venv-cuda/bin/python -m dormouse_train.cli train --config configs/train_100m_loop2.toml
+ExecStart=/home/sehaxe/dormouse2/app/.venv-cuda/bin/python -m dormouse_train.cli train --config configs/train_100m_loop2.toml --resume
 Restart=on-failure
 RestartSec=30
 
