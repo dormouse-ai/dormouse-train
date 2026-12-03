@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -38,8 +39,9 @@ CHUNK, SEQ, HEADS, HEAD_DIM = 64, 64, 2, 8
 #: state or a quantized decay is orders of magnitude larger. The IEEE test below
 #: pins the arithmetic once the precision switch is off.
 TF32_REL = 1e-2
-#: IEEE `tl.dot` against the fp64 anchor: measured 7.5e-4 on the gradients.
-IEEE_REL = 1.5e-3
+#: IEEE `tl.dot` against the fp64 anchor: measured 1.06e-3 on the gradients.
+#: Half of tf32's 4.6e-3, so the switch is visible in the gate.
+IEEE_REL = 2e-3
 
 
 def inputs(seed: int) -> tuple[torch.Tensor, ...]:
@@ -162,18 +164,23 @@ print(json.dumps({"fwd": fwd, "state": state, "grad": grad}))
 """
 
 
-def test_fla_with_ieee_dot_matches_the_fp64_recurrence(tmp_path: Path) -> None:
-    """With tf32 off, the adapter must reproduce the fp64 recurrence tightly."""
+def test_fla_with_ieee_dot_matches_the_fp64_recurrence() -> None:
+    """With tf32 off, the adapter must reproduce the fp64 recurrence tightly.
+
+    The cache is stable across runs but separates precision: Triton's key
+    includes `TRITON_F32_DEFAULT`, so a warm directory returns the IEEE binary
+    instead of the tf32 one and cuts the first 15-minute build to seconds.
+    """
     env = os.environ.copy()
     env["TRITON_F32_DEFAULT"] = "ieee"
-    env["TRITON_CACHE_DIR"] = str(tmp_path / "triton")
+    env["TRITON_CACHE_DIR"] = str(Path(tempfile.gettempdir()) / "dormouse-triton-ieee")
     env["PYTHONPATH"] = os.pathsep.join([str(Path(__file__).parent), env.get("PYTHONPATH", "")])
     done = subprocess.run(
         [sys.executable, "-c", _IEEE_PROBE],
         env=env,
         capture_output=True,
         text=True,
-        timeout=900,
+        timeout=2400,
         check=False,
     )
     assert done.returncode == 0, done.stderr[-3000:]

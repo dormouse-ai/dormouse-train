@@ -141,6 +141,7 @@ class Block(nn.Module):
                 max_seq=config.seq_len,
                 rope=config.rope,
                 write_std=write_std,
+                parallax=kind == "parallax",
             )
         self.norm2 = RMSNorm(config.d_model)
         self.mlp = SwiGLU(
@@ -156,16 +157,33 @@ class Block(nn.Module):
 
     def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
         """`x [batch, seq, d_model]` in, the residual stream out, same shape."""
-        attn_out = self.attn(self.norm1(x), counters)
+        return self.run(x, counters)[0]
+
+    def run(
+        self,
+        x: torch.Tensor,
+        counters: Counters | None = None,
+        state0: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """The residual stream and, for a KDA slot, the new recurrent state.
+
+        `state0` bootstraps the KDA carry; a GQA slot has no state and returns
+        `None`, so the caller can thread one list over a mixed stack.
+        """
+        normed = self.norm1(x)
+        if isinstance(self.attn, KDA):
+            attn_out, state = self.attn.run(normed, counters, state0=state0)
+        else:
+            attn_out, state = self.attn(normed, counters), None
         x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)
-        return cast(torch.Tensor, x + self.mlp(normed, counters))
+        return cast(torch.Tensor, x + self.mlp(normed, counters)), state
 
     def project_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """First-pass keys and values for recursive KV sharing (GQA only)."""
-        if not isinstance(self.attn, GQA):
+        if not isinstance(self.attn, GQA) or self.attn.parallax:
             raise LoudError(
-                "recursive KV sharing needs GQA",
-                "a KDA block keeps a recurrent state, not a K/V pair; run MoR on GQA",
+                "recursive KV sharing needs plain GQA",
+                "a KDA block keeps a recurrent state and Parallax adds a probe; run MoR on GQA",
             )
         return self.attn.project_kv(self.norm1(x))
 
@@ -177,10 +195,11 @@ class Block(nn.Module):
         counters: Counters | None = None,
     ) -> torch.Tensor:
         """Run the block with queries `x` attending to first-pass `kv`."""
-        if not isinstance(self.attn, GQA):
+        if not isinstance(self.attn, GQA) or self.attn.parallax:
             raise LoudError(
-                "recursive KV sharing needs GQA",
-                "a KDA block cannot attend to a cached K/V pair; run MoR on GQA",
+                "recursive KV sharing needs plain GQA",
+                "a KDA block cannot attend to a cached K/V pair and Parallax adds a "
+                "probe; run MoR on GQA",
             )
         attn_out = self.attn.attend_from(self.norm1(x), kv, positions, counters)
         x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)

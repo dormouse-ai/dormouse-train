@@ -428,3 +428,86 @@ def test_a_chunk_whose_decay_underflows_is_refused_by_name() -> None:
         layer.a_bias.fill_(2.944)  # softplus(2.944) ~ 2.996, so alpha ~ 0.05
     with pytest.raises(LoudError, match="cumulative decay"):
         layer(torch.randn(1, 64, D_MODEL))
+
+
+def test_a_zero_state_is_the_current_chunk_path() -> None:
+    """`state0=0` must be the literal `S_0` the chunk form already had."""
+    layer = kda_layer()
+    q, k, v, alpha, beta = kernel_inputs(seed=7)
+    base, base_state = layer._chunks(
+        split_chunks(q),
+        split_chunks(k),
+        split_chunks(v),
+        split_chunks(alpha),
+        beta.reshape(2, HEADS, SEQ // CHUNK, CHUNK),
+    )
+    zero, zero_state = layer._chunks(
+        split_chunks(q),
+        split_chunks(k),
+        split_chunks(v),
+        split_chunks(alpha),
+        beta.reshape(2, HEADS, SEQ // CHUNK, CHUNK),
+        state0=torch.zeros_like(base_state),
+    )
+    assert torch.equal(base, zero)
+    assert torch.equal(base_state, zero_state)
+
+
+def test_two_carried_chunks_match_one_recurrent_run() -> None:
+    """Offline recurrence: the second half starts from the first half's S."""
+    layer = kda_layer()
+    q, k, v, alpha, beta = kernel_inputs(seed=8)
+    half = SEQ // 2
+    first, state = layer.recurrent(
+        q[:, :, :half], k[:, :, :half], v[:, :, :half], alpha[:, :, :half], beta[:, :, :half]
+    )
+    second, carried = layer.recurrent(
+        q[:, :, half:],
+        k[:, :, half:],
+        v[:, :, half:],
+        alpha[:, :, half:],
+        beta[:, :, half:],
+        state0=state,
+    )
+    want, want_state = layer.recurrent(q, k, v, alpha, beta)
+    assert torch.allclose(torch.cat([first, second], dim=2), want, atol=1e-10)
+    assert torch.allclose(carried, want_state, atol=1e-10)
+
+
+def test_the_chunkwise_path_carries_state_across_calls() -> None:
+    """Two `_chunkwise` calls with a carried S equal one run over both halves."""
+    layer = kda_layer()
+    q, k, v, alpha, beta = kernel_inputs(seed=9)
+    whole, whole_state = layer._chunkwise(q, k, v, alpha, beta)
+    first, state = layer._chunkwise(
+        q[:, :, :CHUNK], k[:, :, :CHUNK], v[:, :, :CHUNK], alpha[:, :, :CHUNK], beta[:, :, :CHUNK]
+    )
+    second, carried = layer._chunkwise(
+        q[:, :, CHUNK:],
+        k[:, :, CHUNK:],
+        v[:, :, CHUNK:],
+        alpha[:, :, CHUNK:],
+        beta[:, :, CHUNK:],
+        state0=state,
+    )
+    assert torch.allclose(torch.cat([first, second], dim=2), whole, atol=1e-10)
+    assert torch.allclose(carried, whole_state, atol=1e-10)
+
+
+def test_the_carried_state_carries_gradient() -> None:
+    """A loss on the write must reach an external state0, not stop at it."""
+    layer = kda_layer()
+    q, k, v, alpha, beta = kernel_inputs(batch=1, seed=10)
+    state0 = torch.zeros(1, HEADS, HEAD_DIM, HEAD_DIM, dtype=torch.float64, requires_grad=True)
+    out, _ = layer._chunks(
+        split_chunks(q),
+        split_chunks(k),
+        split_chunks(v),
+        split_chunks(alpha),
+        beta.reshape(1, HEADS, SEQ // CHUNK, CHUNK),
+        state0=state0,
+    )
+    out.square().sum().backward()
+    assert state0.grad is not None
+    assert torch.isfinite(state0.grad).all()
+    assert state0.grad.abs().sum() > 0

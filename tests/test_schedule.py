@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from dormouse_train.train.schedule import lr_at
@@ -43,3 +45,30 @@ def test_a_typo_is_refused() -> None:
 def test_a_run_with_no_steps_is_refused() -> None:
     with pytest.raises(ValueError, match="total must be > 0"):
         lr_at(0, 0, 1.0)
+
+
+def test_warmup_rises_from_a_floor_to_base() -> None:
+    """The recipe: 2% warmup from 0.01, so step 0 is 1% of peak, not zero."""
+    total = 1000
+    assert lr_at(0, total, 1.0, warmup=0.02, warmup_start=0.01) == pytest.approx(0.01)
+    assert lr_at(10, total, 1.0, warmup=0.02, warmup_start=0.01) == pytest.approx(0.505)
+    assert lr_at(20, total, 1.0, warmup=0.02, warmup_start=0.01) == pytest.approx(1.0)
+
+
+def test_cosine_lands_on_the_floor() -> None:
+    """The recipe's cosine keeps 10% of peak at the last step."""
+    total, warm = 1000, 20
+
+    def at(step: int) -> float:
+        return lr_at(step, total, 1.0, schedule="cosine", warmup=0.02, min_ratio=0.1)
+
+    assert at(warm) == pytest.approx(1.0)
+    assert at(warm + (total - warm) // 2) == pytest.approx(0.55, abs=0.01)
+    assert at(total - 1) == pytest.approx(0.1, abs=1e-3)
+    series = [at(step) for step in range(warm, total)]
+    assert all(left >= right - 1e-12 for left, right in itertools.pairwise(series))
+
+
+def test_warmup_start_is_refused_outside_the_unit_interval() -> None:
+    with pytest.raises(ValueError, match="warmup_start"):
+        lr_at(0, 100, 1.0, warmup=0.02, warmup_start=1.5)

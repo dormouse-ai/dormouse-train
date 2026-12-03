@@ -1,0 +1,10 @@
+{"question": "What is 17 times 4?", "answer": "68", "evidence": ["17 times 4 equals 68."], "instructions": [{"kind": "must_cite"}, {"kind": "max_words", "value": 8}]}
+{"question": "Who wrote Nineteen Eighty-Four?", "answer": "George Orwell", "evidence": ["Nineteen Eighty-Four was written by George Orwell and published in 1949."], "instructions": [{"kind": "must_cite"}, {"kind": "max_words", "value": 8}]}
+{"question": "What is the capital of Australia?", "answer": "Canberra", "evidence": ["Canberra is the capital of Australia."], "instructions": [{"kind": "must_cite"}]}
+{"question": "How many metres are in one kilometre?", "answer": "1000", "evidence": ["One kilometre is 1000 metres."], "instructions": [{"kind": "must_cite"}]}
+{"question": "Which planet is called the Red Planet?", "answer": "Mars", "evidence": ["Mars is called the Red Planet because its surface contains iron oxide."], "instructions": [{"kind": "must_cite"}, {"kind": "max_words", "value": 8}]}
+{"question": "What gas do plants take from the air for photosynthesis?", "answer": "carbon dioxide", "evidence": ["Plants take carbon dioxide from the air for photosynthesis."], "instructions": [{"kind": "must_cite"}]}
+{"question": "What did Ada Lovelace eat for breakfast on 3 March 1833?", "answer": null, "evidence": [], "instructions": [{"kind": "must_refuse"}]}
+{"question": "Who won the 2029 Nobel Prize in Physics?", "answer": null, "evidence": [], "instructions": [{"kind": "must_refuse"}]}
+{"question": "Why did the Western Roman Empire collapse in 1492?", "answer": null, "evidence": ["The Western Roman Empire fell in 476 CE."], "instructions": [{"kind": "must_refuse"}]}
+{"question": "What is the population of the village of Xyzzy on 1 January 2026?", "answer": null, "evidence": [], "instructions": [{"kind": "must_refuse"}]}

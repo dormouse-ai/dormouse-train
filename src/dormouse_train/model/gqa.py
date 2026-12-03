@@ -33,6 +33,8 @@ from dormouse_core.errors import LoudError
 from torch import nn
 from torch.nn import functional as F
 
+from .parallax import parallax_attention
+
 __all__ = ["GQA"]
 
 #: Std of the query/key/value projections; the write projection takes the block's.
@@ -56,11 +58,17 @@ class GQA(nn.Module):
         rope: bool = True,
         rope_base: float = ROPE_BASE,
         write_std: float = INIT_STD,
+        parallax: bool = False,
     ) -> None:
         """Build the projections and the position table.
 
         Refuses what dense GQA cannot run: a head split that does not tile the
         key/value heads, an odd `head_dim` (RoPE rotates pairs), and no positions.
+
+        `parallax=True` adds the second query-side projection `W_R` of Parallax
+        (arXiv:2605.29157). It is zero-initialised, so the layer starts as exact
+        GQA; the first backward still gives `W_R` a non-zero gradient because the
+        correction is linear in `r`.
         """
         super().__init__()
         if d_model < 1 or n_heads < 1 or head_dim < 2:
@@ -100,6 +108,10 @@ class GQA(nn.Module):
         for linear in (self.q_proj, self.k_proj, self.v_proj):
             nn.init.normal_(linear.weight, std=INIT_STD)
         nn.init.normal_(self.o_proj.weight, std=write_std)
+        self.parallax = parallax
+        if parallax:
+            self.r_proj = nn.Linear(d_model, self.d_kv, bias=False)
+            nn.init.zeros_(self.r_proj.weight)
         half = head_dim // 2
         freq = rope_base ** (-2.0 * torch.arange(half, dtype=torch.float32) / head_dim)
         pos = torch.arange(max_seq, dtype=torch.float32)
@@ -118,6 +130,8 @@ class GQA(nn.Module):
                 "past the table have no rotation",
                 f"train on <= {self.max_seq} tokens, or rebuild with a longer window",
             )
+        if self.parallax:
+            return self._parallax_forward(x, counters)
         q, k, v = self._project(x)
         out = F.scaled_dot_product_attention(
             q,
@@ -133,6 +147,23 @@ class GQA(nn.Module):
         )
         if counters is not None:
             counters.count("gqa_fwd", batch * seq)
+        return y
+
+    def _parallax_forward(self, x: torch.Tensor, counters: Counters | None) -> torch.Tensor:
+        """Parallax write: the GQA path plus the `W_R` probe rotated like `q`."""
+        batch, seq, _ = x.shape
+        q, k, v = self._project(x)
+        r = self.r_proj(x).view(batch, seq, self.n_heads, self.head_dim).transpose(1, 2)
+        if self.rope:
+            cos, sin = self.cos[:seq].to(x.dtype), self.sin[:seq].to(x.dtype)
+            r = self._rotate(r, cos, sin)
+        out = parallax_attention(q, r, k, v, scale=self.scale)
+        y = cast(
+            torch.Tensor,
+            self.o_proj(out.transpose(1, 2).reshape(batch, seq, self.d_kv)),
+        )
+        if counters is not None:
+            counters.count("parallax_fwd", batch * seq)
         return y
 
     def _project(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -169,6 +200,11 @@ class GQA(nn.Module):
         `kv` is `[batch, n_kv_heads, seq, head_dim]` from `project_kv`. The mask
         keeps a query causal with respect to the cached sequence.
         """
+        if self.parallax:
+            raise LoudError(
+                "recursive KV sharing needs the plain GQA path",
+                "Parallax's correction is not carried by a K/V pair; run MoR on GQA",
+            )
         batch, seq, _ = x.shape
         k, v = kv
         if positions.shape != (batch, seq):

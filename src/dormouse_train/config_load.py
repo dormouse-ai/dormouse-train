@@ -12,6 +12,7 @@ from pathlib import Path
 from .config import (
     DEFAULT_VOCAB,
     FFN_ACTS,
+    AntiHallucConfig,
     Config,
     DataConfig,
     ModelConfig,
@@ -65,6 +66,11 @@ def _bool(table: dict[str, object], section: str, key: str) -> bool:
     return value
 
 
+def _flag(table: dict[str, object], key: str, default: bool) -> bool:
+    """Read an optional switch; an absent key leaves the mechanism off."""
+    return _bool(table, "antihalluc", key) if key in table else default
+
+
 def _str_list(table: dict[str, object], section: str, key: str) -> tuple[str, ...]:
     """Return one TOML array of strings as a tuple."""
     value = _field(table, section, key)
@@ -96,6 +102,8 @@ def _validate(config: Config) -> None:
         raise ValueError(f"model.seq_len must be > 0, got {model.seq_len}")
     if train.batch <= 0:
         raise ValueError(f"train.batch must be > 0, got {train.batch}")
+    if train.accum <= 0:
+        raise ValueError(f"train.accum must be > 0, got {train.accum}")
     if model.vocab != DEFAULT_VOCAB:
         raise ValueError(f"model.vocab must be {DEFAULT_VOCAB}, got {model.vocab}")
     if train.tokens <= 0:
@@ -112,18 +120,26 @@ def _validate(config: Config) -> None:
         raise ValueError(f"train.bytes_per_token must be > 0, got {train.bytes_per_token}")
     if not 0.0 <= train.warmup < 1.0:
         raise ValueError(f"train.warmup must be in [0, 1), got {train.warmup}")
-    if train.schedule not in ("wsd", "constant"):
-        raise ValueError(f"train.schedule must be one of wsd, constant, got {train.schedule!r}")
+    if not 0.0 <= train.warmup_start <= 1.0:
+        raise ValueError(f"train.warmup_start must be in [0, 1], got {train.warmup_start}")
+    if not 0.0 <= train.min_lr_ratio <= 1.0:
+        raise ValueError(f"train.min_lr_ratio must be in [0, 1], got {train.min_lr_ratio}")
+    if train.schedule not in ("wsd", "cosine", "constant"):
+        raise ValueError(
+            f"train.schedule must be one of wsd, cosine, constant, got {train.schedule!r}"
+        )
     if data.kind not in ("pretrain", "sft"):
         raise ValueError(f"data.kind must be pretrain or sft, got {data.kind!r}")
-    if train.optimizer not in ("adamw", "muon", "adamw8bit"):
+    if train.optimizer not in ("adamw", "adana", "muon", "adamw8bit"):
         raise ValueError(
-            f"train.optimizer must be adamw, muon or adamw8bit, got {train.optimizer!r}"
+            f"train.optimizer must be adamw, adana, muon or adamw8bit, got {train.optimizer!r}"
         )
     if train.lr_muon <= 0:
         raise ValueError(f"train.lr_muon must be > 0, got {train.lr_muon}")
     if train.lr_adamw <= 0:
         raise ValueError(f"train.lr_adamw must be > 0, got {train.lr_adamw}")
+    if train.omega < 0:
+        raise ValueError(f"train.omega must be >= 0, got {train.omega}")
     if model.weight_qat not in ("none", "ternary_native"):
         raise ValueError(
             f"model.weight_qat must be none or ternary_native, got {model.weight_qat!r}"
@@ -170,6 +186,39 @@ def _validate(config: Config) -> None:
         )
     if model.mod and model.mor:
         raise ValueError("model.mod and model.mor are separate arms, not composed")
+    anti = config.antihalluc
+    if anti.steering_strength < 0.0:
+        raise ValueError(f"antihalluc.steering_strength must be >= 0, got {anti.steering_strength}")
+    if not -model.layers <= anti.steering_layer < model.layers:
+        raise ValueError(
+            f"antihalluc.steering_layer must be in [-{model.layers}, {model.layers}), "
+            f"got {anti.steering_layer}"
+        )
+    if anti.eval and anti.eval_set is None:
+        raise ValueError("antihalluc.eval is true but antihalluc.eval_set is missing")
+    if anti.eval_set is not None and not anti.eval_set.exists():
+        raise ValueError(f"antihalluc.eval_set does not exist: {anti.eval_set}")
+    if anti.hallucination_steering:
+        if anti.steering_strength <= 0.0:
+            raise ValueError("antihalluc.hallucination_steering needs a positive strength")
+        if anti.calibration is None:
+            raise ValueError("antihalluc.hallucination_steering needs antihalluc.calibration")
+        if not anti.calibration.exists():
+            raise ValueError(f"antihalluc.calibration does not exist: {anti.calibration}")
+        if train.torch_compile or train.cuda_graph:
+            raise ValueError(
+                "antihalluc.hallucination_steering is a forward hook and cannot run "
+                "inside torch_compile or cuda_graph"
+            )
+    if model.vision:
+        if not 1 <= model.vision_tokens < model.seq_len:
+            raise ValueError(
+                f"model.vision_tokens must be in [1, seq_len), got {model.vision_tokens}"
+            )
+    elif model.vision_tokens != 0:
+        raise ValueError(
+            f"model.vision_tokens={model.vision_tokens} with vision=false; set vision=true or 0"
+        )
     kinds = expand_pattern(model.attn_pattern, model.layers)
     if model.c_lat < 0 or model.c_lat > model.d_model:
         raise ValueError(f"model.c_lat must be in [0, d_model], got {model.c_lat}")
@@ -179,6 +228,29 @@ def _validate(config: Config) -> None:
         raise ValueError(
             f"model.seq_len={model.seq_len} does not tile model.kda_chunk="
             f"{model.kda_chunk}; {model.seq_len % model.kda_chunk} tokens are left over"
+        )
+    if model.sleep_chunks < 0:
+        raise ValueError(f"model.sleep_chunks must be >= 0, got {model.sleep_chunks}")
+    if model.sleep_chunks:
+        if "kda" not in kinds:
+            raise ValueError(f"sleep_chunks needs a kda layer to carry S, got {model.sleep_chunks}")
+        if model.seq_len % model.sleep_chunks:
+            raise ValueError(
+                f"model.sleep_chunks={model.sleep_chunks} does not tile seq_len="
+                f"{model.seq_len}; {model.seq_len % model.sleep_chunks} tokens are left over"
+            )
+        sleep_chunk = model.seq_len // model.sleep_chunks
+        if sleep_chunk % model.kda_chunk:
+            raise ValueError(
+                f"sleep chunk {sleep_chunk} does not tile kda_chunk={model.kda_chunk}; "
+                f"{sleep_chunk % model.kda_chunk} tokens are left over"
+            )
+    if model.attn_parallax < 0:
+        raise ValueError(f"model.attn_parallax must be >= 0, got {model.attn_parallax}")
+    if model.attn_parallax > kinds.count("gqa"):
+        raise ValueError(
+            f"model.attn_parallax={model.attn_parallax} needs that many gqa layers, "
+            f"the pattern has {kinds.count('gqa')}"
         )
     for label, path in (
         ("data.train", data.train),
@@ -198,6 +270,10 @@ def load_config(path: str | Path) -> Config:
     model = _table(raw, "model")
     data = _table(raw, "data")
     train = _table(raw, "train")
+    anti_value = raw.get("antihalluc", {})
+    if not isinstance(anti_value, dict):
+        raise ValueError("config: [antihalluc] must be a table")
+    anti = anti_value
     config = Config(
         model=ModelConfig(
             layers=_int(model, "model", "layers"),
@@ -243,8 +319,12 @@ def load_config(path: str | Path) -> Config:
             attn_pattern=(
                 _str_list(model, "model", "attn_pattern") if "attn_pattern" in model else ()
             ),
+            attn_parallax=(
+                _int(model, "model", "attn_parallax") if "attn_parallax" in model else 0
+            ),
             c_lat=_int(model, "model", "c_lat") if "c_lat" in model else 0,
             kda_chunk=_int(model, "model", "kda_chunk") if "kda_chunk" in model else 64,
+            sleep_chunks=(_int(model, "model", "sleep_chunks") if "sleep_chunks" in model else 0),
             mod=_bool(model, "model", "mod") if "mod" in model else False,
             mod_capacity=(
                 _float(model, "model", "mod_capacity") if "mod_capacity" in model else 0.5
@@ -256,6 +336,10 @@ def load_config(path: str | Path) -> Config:
             mor=_bool(model, "model", "mor") if "mor" in model else False,
             mor_aux_coef=(
                 _float(model, "model", "mor_aux_coef") if "mor_aux_coef" in model else 0.01
+            ),
+            vision=_bool(model, "model", "vision") if "vision" in model else False,
+            vision_tokens=(
+                _int(model, "model", "vision_tokens") if "vision_tokens" in model else 0
             ),
         ),
         data=DataConfig(
@@ -279,14 +363,38 @@ def load_config(path: str | Path) -> Config:
             grad_clip=_float(train, "train", "grad_clip"),
             bytes_per_token=_float(train, "train", "bytes_per_token"),
             grad_checkpoint=_bool(train, "train", "grad_checkpoint"),
+            accum=_int(train, "train", "accum") if "accum" in train else 1,
+            warmup_start=(
+                _float(train, "train", "warmup_start") if "warmup_start" in train else 0.0
+            ),
+            min_lr_ratio=(
+                _float(train, "train", "min_lr_ratio") if "min_lr_ratio" in train else 0.0
+            ),
             init_from=_optional_path(train, "train", "init_from"),
             optimizer=_str(train, "train", "optimizer") if "optimizer" in train else "adamw",
             lr_muon=_float(train, "train", "lr_muon") if "lr_muon" in train else 2.5e-4,
             lr_adamw=_float(train, "train", "lr_adamw") if "lr_adamw" in train else 2e-4,
+            omega=_float(train, "train", "omega") if "omega" in train else 4.0,
             torch_compile=(
                 _bool(train, "train", "torch_compile") if "torch_compile" in train else False
             ),
             cuda_graph=_bool(train, "train", "cuda_graph") if "cuda_graph" in train else False,
+        ),
+        antihalluc=AntiHallucConfig(
+            eval=_flag(anti, "eval", False),
+            eval_set=_optional_path(anti, "antihalluc", "eval_set"),
+            sft_grounding=_flag(anti, "sft_grounding", False),
+            verifier=_flag(anti, "verifier", False),
+            hallucination_steering=_flag(anti, "hallucination_steering", False),
+            steering_strength=(
+                _float(anti, "antihalluc", "steering_strength")
+                if "steering_strength" in anti
+                else 1.0
+            ),
+            steering_layer=(
+                _int(anti, "antihalluc", "steering_layer") if "steering_layer" in anti else -1
+            ),
+            calibration=_optional_path(anti, "antihalluc", "calibration"),
         ),
     )
     _validate(config)

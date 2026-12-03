@@ -177,17 +177,27 @@ class KDA(LatentProjections):
         return f"chunk={self.chunk}, " + super().extra_repr()
 
     # ------------------------------------------------------------------ forward
-    def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        counters: Counters | None = None,
+        state0: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """`x [batch, seq, d_model]` → the attention write, same shape."""
-        return self.run(x, counters)[0]
+        return self.run(x, counters, state0)[0]
 
     def run(
-        self, x: torch.Tensor, counters: Counters | None = None
+        self,
+        x: torch.Tensor,
+        counters: Counters | None = None,
+        state0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the write and the final recurrent state `S_T` of every head.
 
         The state is returned, not hidden, because "the state does not grow with the
-        window" is a property of this tensor and nothing else.
+        window" is a property of this tensor and nothing else. `state0` is the
+        carried `S` of the previous chunk (offline recurrence); `None` is the
+        literal zero state of a fresh window.
         """
         batch, seq, _ = x.shape
         if seq % self.chunk:
@@ -216,6 +226,7 @@ class KDA(LatentProjections):
             alpha.transpose(1, 2),
             beta.transpose(1, 2),
             counters=counters,
+            state0=state0,
         )
         y = self._write(x, out.transpose(1, 2))
         if counters is not None:
@@ -234,6 +245,7 @@ class KDA(LatentProjections):
         v: torch.Tensor,
         alpha: torch.Tensor,
         beta: torch.Tensor,
+        state0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Eq. 1 verbatim: the O(T) reference the chunk path is checked against.
 
@@ -241,7 +253,7 @@ class KDA(LatentProjections):
         and `beta [batch, heads, seq]`.
         """
         batch, heads, seq, width = q.shape
-        state = q.new_zeros(batch, heads, width, width)
+        state = q.new_zeros(batch, heads, width, width) if state0 is None else state0
         out = []
         for t in range(seq):
             kt = k[:, :, t]
@@ -324,6 +336,7 @@ class KDA(LatentProjections):
         beta: torch.Tensor,
         *,
         counters: Counters | None = None,
+        state0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Eq. 2-9 with the chunk axis batched: the matmuls once, the carry per chunk.
 
@@ -336,7 +349,8 @@ class KDA(LatentProjections):
         #: anchor) and fp64 stay on the eager path; on CUDA a missing FLA is a
         #: LoudError, never a silent timing of the eager path.
         if (
-            fla_requested()
+            state0 is None
+            and fla_requested()
             and q.is_cuda
             and q.dtype in (torch.bfloat16, torch.float16, torch.float32)
             and self.chunk in (32, 64)
@@ -344,6 +358,12 @@ class KDA(LatentProjections):
             if counters is not None:
                 counters.count("kda_fla", q.shape[0] * q.shape[2])
             return _chunk_kda_fla(q, k, v, alpha, beta, chunk=self.chunk)
+        if state0 is not None and fla_requested() and q.is_cuda:
+            raise LoudError(
+                "the fused KDA backend has no state bootstrap",
+                "run the carried-state path with DORMOUSE_KDA_FLA=0 (eager chunk core), "
+                "or start the chunk after a fresh zero state",
+            )
         batch, heads, _, _ = q.shape
         chunk = self.chunk
         count = q.shape[2] // chunk
@@ -359,7 +379,7 @@ class KDA(LatentProjections):
         #: dtype comparison, not a kernel comparison. Keep the eager core in the same
         #: arithmetic as the Triton one.
         with torch.autocast("cuda", enabled=False), torch.autocast("cpu", enabled=False):
-            written, state = self._chunks(*core)
+            written, state = self._chunks(*core, state0=state0)
         return written.reshape(batch, heads, -1, written.shape[-1]), state
 
     def _chunks(
@@ -369,6 +389,8 @@ class KDA(LatentProjections):
         v: torch.Tensor,
         alpha: torch.Tensor,
         beta: torch.Tensor,
+        *,
+        state0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Eq. 2-9 over every chunk at once, with the carry as the one loop.
 
@@ -411,7 +433,7 @@ class KDA(LatentProjections):
         carried = a[..., -1, :].unsqueeze(-2) * divided
         last = a[..., -1, :]
         width = q.shape[-1]
-        state = q.new_zeros(*q.shape[:2], width, width)
+        state = q.new_zeros(*q.shape[:2], width, width) if state0 is None else state0.to(work)
         out: list[torch.Tensor] = []
         for index in range(q.shape[-3]):
             step = beta[..., index, :, None]

@@ -7,31 +7,34 @@ second answer to the same question; `DEFAULT_VOCAB` is the only one.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 __all__ = [
     "ATTENTION_KINDS",
     "DEFAULT_VOCAB",
     "FFN_ACTS",
+    "AntiHallucConfig",
     "Config",
     "DataConfig",
     "ModelConfig",
     "TrainConfig",
     "expand_pattern",
+    "switch_deepest",
 ]
 
 #: The only vocabulary size S1 accepts; the tokenizer was trained to it.
 DEFAULT_VOCAB = 32_768
 
-#: Names an `attn_pattern` entry may take. `gqa` is the dense baseline slot.
-ATTENTION_KINDS: tuple[str, ...] = ("gqa", "kda")
+#: Names an `attn_pattern` entry may take. `gqa` is the dense baseline slot;
+#: `parallax` is GQA plus the `W_R` probe of arXiv:2605.29157.
+ATTENTION_KINDS: tuple[str, ...] = ("gqa", "kda", "parallax")
 
 #: FFN gates: `swiglu` is `silu(g)·u`; `situ` is `g·tanh(sigmoid(g))·u`.
 FFN_ACTS: tuple[str, ...] = ("swiglu", "situ")
 
-#: Four sections of one file, declared as concepts because `config.py` holds four.
-__concepts__ = ("ModelConfig", "DataConfig", "TrainConfig", "Config")
+#: Five sections of one file, declared as concepts because `config.py` holds five.
+__concepts__ = ("ModelConfig", "DataConfig", "TrainConfig", "AntiHallucConfig", "Config")
 
 
 @dataclass(frozen=True)
@@ -71,10 +74,17 @@ class ModelConfig:
     #: One period of the attention slot, tiled to `layers`. Empty is the dense GQA
     #: baseline; `("kda",)*14 + ("gqa",)*4` is the 100M-v2 hybrid.
     attn_pattern: tuple[str, ...] = ()
+    #: Switch this many of the deepest `gqa` layers to Parallax. 0 is the control.
+    #: The switch runs after `attn_pattern` is tiled, so the last four GQA layers of
+    #: the 100M-v2 hybrid become Parallax with `attn_parallax = 4`.
+    attn_parallax: int = 0
     #: KDA's q/kv bottleneck. 0 means `d_model`, i.e. the compression turned off.
     c_lat: int = 0
     #: KDA's chunk length; `seq_len` must tile it.
     kda_chunk: int = 64
+    #: Offline-recurrence "sleep": split the window into this many chunks, re-run
+    #: the stack on each and carry KDA's `S`. 0 is off (the single-window path).
+    sleep_chunks: int = 0
     #: Mixture-of-Depths: every `mod_every`-th block routes top-k tokens through
     #: itself and skips the rest. `mod_capacity` is the top-k fraction C/S.
     mod: bool = False
@@ -85,6 +95,12 @@ class ModelConfig:
     #: counts, shared first-pass KV. Needs `loop_passes >= 2`.
     mor: bool = False
     mor_aux_coef: float = 0.01
+    #: Multimodal interface without encoder weights. On builds a `Projector` and
+    #: fills the first `vision_tokens` positions of each row from features passed
+    #: to `forward`/`loss`; off creates neither and keeps the text-only stack.
+    vision: bool = False
+    #: Placeholder slots per row, taken from the left. Only meaningful with `vision`.
+    vision_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -115,14 +131,48 @@ class TrainConfig:
     grad_clip: float
     bytes_per_token: float
     grad_checkpoint: bool
+    #: Micro-batches summed per optimizer step; token batch = batch * seq_len * accum.
+    accum: int = 1
+    #: Fraction of peak at step 0 of the linear warmup; the paper's 0.01.
+    warmup_start: float = 0.0
+    #: Fraction of peak the cosine lands on; the paper's 0.1.
+    min_lr_ratio: float = 0.0
     init_from: Path | None = None
     optimizer: str = "adamw"
     lr_muon: float = 2.5e-4
     lr_adamw: float = 2e-4
+    #: ADana's weight-decay scale; the paper's 4.0.
+    omega: float = 4.0
     #: `torch.compile(model.loss)`, the whole forward and backward.
     torch_compile: bool = False
     #: Record one step as a CUDA graph and replay it; AdamW only.
     cuda_graph: bool = False
+
+
+@dataclass(frozen=True)
+class AntiHallucConfig:
+    """Anti-hallucination switches; every mechanism is off unless asked for.
+
+    `eval`/`verifier`/`sft_grounding` name which pipeline the run is expected to
+    use; `hallucination_steering` is the one that changes the trained model, so it
+    also carries its calibration file and hook placement.
+    """
+
+    #: Run the abstention eval set before trusting the run.
+    eval: bool = False
+    #: The IFEval-shaped JSONL set `eval` scores.
+    eval_set: Path | None = None
+    #: Require grounded/refusal assistant turns in the SFT mix.
+    sft_grounding: bool = False
+    #: Check claims against cited context instead of trusting the answer.
+    verifier: bool = False
+    #: Add the calibrated direction to one block's output during training/eval.
+    hallucination_steering: bool = False
+    steering_strength: float = 1.0
+    #: Block index; -1 is the last block.
+    steering_layer: int = -1
+    #: `.npz` with `honest` and `hallucinated` `[items, d_model]` activations.
+    calibration: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +182,7 @@ class Config:
     model: ModelConfig
     data: DataConfig
     train: TrainConfig
+    antihalluc: AntiHallucConfig = field(default_factory=AntiHallucConfig)
 
 
 def expand_pattern(pattern: Sequence[str], layers: int) -> tuple[str, ...]:
@@ -147,3 +198,18 @@ def expand_pattern(pattern: Sequence[str], layers: int) -> tuple[str, ...]:
             f"pattern {list(pattern)}: {layers % len(pattern)} layers are left over"
         )
     return tuple(pattern) * (layers // len(pattern))
+
+
+def switch_deepest(kinds: Sequence[str], count: int) -> tuple[str, ...]:
+    """Turn the `count` deepest `gqa` slots into `parallax`; `count=0` is a no-op."""
+    if count < 0:
+        raise ValueError(f"attn_parallax must be >= 0, got {count}")
+    if count == 0:
+        return tuple(kinds)
+    available = [index for index, kind in enumerate(kinds) if kind == "gqa"]
+    if count > len(available):
+        raise ValueError(
+            f"attn_parallax={count} needs {count} gqa layers, the pattern has {len(available)}"
+        )
+    chosen = set(available[-count:])
+    return tuple("parallax" if index in chosen else kind for index, kind in enumerate(kinds))

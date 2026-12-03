@@ -47,22 +47,46 @@ def train_step(
     mask: torch.Tensor | None = None,
     counters: Counters | None = None,
 ) -> StepResult:
-    """Take one optimizer step on `x`/`y [batch, seq]` and report loss, norm, tokens."""
+    """One optimizer step on `x`/`y [batch, seq] or [accum, batch, seq].
+
+    A 3-D input is gradient accumulation: each micro-batch contributes `1/accum` of
+    its mean loss, so the summed gradient is the mean over every token, the same
+    number one large batch would produce.
+    """
     if clip <= 0.0:
         raise LoudError(
             f"clip={clip} scales every gradient to zero",
             "use the loss-unit ceiling (1.0 in this recipe) or math.inf for none",
         )
+    if x.ndim == 2:
+        x = x.unsqueeze(0)
+        y = y.unsqueeze(0)
+        if mask is not None:
+            mask = mask.unsqueeze(0)
+    if x.ndim != 3:
+        raise LoudError(
+            f"train_step got x of shape {tuple(x.shape)}",
+            "pass [batch, seq] or [accum, batch, seq]",
+        )
+    accum = x.shape[0]
     device = x.device
     model.train()
     optimizer.zero_grad(set_to_none=True)
-    with torch.autocast(
-        device_type=device.type,
-        dtype=torch.bfloat16,
-        enabled=device.type == "cuda",
-    ):
-        loss = model.loss(x, y, mask=mask, counters=counters)
-    loss.backward()  # type: ignore[no-untyped-call]
+    loss_sum = torch.zeros((), device=device)
+    for micro in range(accum):
+        with torch.autocast(
+            device_type=device.type,
+            dtype=torch.bfloat16,
+            enabled=device.type == "cuda",
+        ):
+            loss = model.loss(
+                x[micro],
+                y[micro],
+                mask=None if mask is None else mask[micro],
+                counters=counters,
+            )
+        (loss / accum).backward()  # type: ignore[no-untyped-call]
+        loss_sum += loss.detach()
     if counters is not None:
         #: The STE backward is the proof that the ternary forward was trained, not a
         #: dense read under a ternary name. Read after backward, where it is produced.
@@ -78,4 +102,4 @@ def train_step(
         counters.count("clip")
         if mask is not None:
             counters.count("sft_tokens", int(mask.sum()))
-    return StepResult(loss=float(loss.detach()), grad_norm=float(norm), tokens=tokens)
+    return StepResult(loss=float(loss_sum / accum), grad_norm=float(norm), tokens=tokens)

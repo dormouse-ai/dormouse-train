@@ -249,3 +249,205 @@ def test_an_adaptive_threshold_outside_zero_one_is_refused(tmp_path: Path) -> No
     path = write_config(tmp_path, loop={"adaptive_loop": True, "adaptive_threshold": 1.0})
     with pytest.raises(ValueError, match=r"adaptive_threshold must be in \(0, 1\)"):
         load_config(path)
+
+
+def test_the_vision_slots_default_to_off(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path))
+    assert config.model.vision is False
+    assert config.model.vision_tokens == 0
+
+
+def test_the_vision_slots_are_parsed(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, loop={"vision": True, "vision_tokens": 8}))
+    assert config.model.vision is True
+    assert config.model.vision_tokens == 8
+
+
+def test_vision_tokens_outside_the_window_are_refused(tmp_path: Path) -> None:
+    path = write_config(tmp_path, loop={"vision": True, "vision_tokens": 128})
+    with pytest.raises(ValueError, match=r"vision_tokens must be in \[1, seq_len\)"):
+        load_config(path)
+
+
+def test_vision_tokens_without_vision_are_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="with vision=false"):
+        load_config(write_config(tmp_path, loop={"vision_tokens": 8}))
+
+
+def test_sleep_chunks_defaults_off(tmp_path: Path) -> None:
+    assert load_config(write_config(tmp_path)).model.sleep_chunks == 0
+
+
+def test_sleep_chunks_is_parsed(tmp_path: Path) -> None:
+    config = load_config(
+        write_config(
+            tmp_path,
+            loop={"sleep_chunks": 2, "attn_pattern": '["kda", "kda"]', "kda_chunk": 16},
+        )
+    )
+    assert config.model.sleep_chunks == 2
+
+
+def test_a_sleep_chunk_count_that_does_not_divide_the_window_is_refused(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        loop={"sleep_chunks": 3, "attn_pattern": '["kda", "kda"]', "kda_chunk": 16},
+    )
+    with pytest.raises(ValueError, match=r"sleep_chunks=3 does not tile seq_len=128"):
+        load_config(path)
+
+
+def test_a_negative_sleep_chunk_count_is_refused(tmp_path: Path) -> None:
+    path = write_config(tmp_path, loop={"sleep_chunks": -1})
+    with pytest.raises(ValueError, match=r"model\.sleep_chunks must be >= 0"):
+        load_config(path)
+
+
+def test_sleep_needs_a_kda_layer_to_carry_the_state(tmp_path: Path) -> None:
+    path = write_config(tmp_path, loop={"sleep_chunks": 2})
+    with pytest.raises(ValueError, match=r"sleep_chunks needs a kda layer"):
+        load_config(path)
+
+
+def test_a_sleep_chunk_must_tile_the_kda_chunk(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        loop={"sleep_chunks": 4, "attn_pattern": '["kda", "kda"]', "kda_chunk": 64},
+    )
+    with pytest.raises(ValueError, match=r"sleep chunk 32 does not tile kda_chunk=64"):
+        load_config(path)
+
+
+def add_antihalluc(path: Path, **fields: object) -> Path:
+    """Append a `[antihalluc]` table to a config written by `write_config`."""
+    lines = ["\n[antihalluc]\n"]
+    for key, value in fields.items():
+        if isinstance(value, bool):
+            lines.append(f"{key} = {str(value).lower()}\n")
+        elif isinstance(value, str):
+            lines.append(f'{key} = "{value}"\n')
+        else:
+            lines.append(f"{key} = {value}\n")
+    with path.open("a", encoding="utf-8") as handle:
+        handle.writelines(lines)
+    return path
+
+
+def test_the_antihalluc_switches_default_to_off(tmp_path: Path) -> None:
+    anti = load_config(write_config(tmp_path)).antihalluc
+    assert anti.eval is False
+    assert anti.eval_set is None
+    assert anti.sft_grounding is False
+    assert anti.verifier is False
+    assert anti.hallucination_steering is False
+    assert anti.steering_strength == 1.0
+    assert anti.steering_layer == -1
+    assert anti.calibration is None
+
+
+def test_the_antihalluc_switches_are_parsed(tmp_path: Path) -> None:
+    path = write_config(tmp_path)
+    eval_set = tmp_path / "eval.jsonl"
+    eval_set.write_text("{}\n", encoding="utf-8")
+    calibration = tmp_path / "calibration.npz"
+    calibration.write_bytes(b"")
+    add_antihalluc(
+        path,
+        eval=True,
+        eval_set=str(eval_set),
+        sft_grounding=True,
+        verifier=True,
+        hallucination_steering=True,
+        steering_strength=0.25,
+        steering_layer=0,
+        calibration=str(calibration),
+    )
+    anti = load_config(path).antihalluc
+    assert anti.eval is True
+    assert anti.eval_set == eval_set
+    assert anti.sft_grounding is True
+    assert anti.verifier is True
+    assert anti.hallucination_steering is True
+    assert anti.steering_strength == 0.25
+    assert anti.steering_layer == 0
+    assert anti.calibration == calibration
+
+
+def test_a_negative_steering_strength_is_refused(tmp_path: Path) -> None:
+    path = add_antihalluc(write_config(tmp_path), steering_strength=-0.1)
+    with pytest.raises(ValueError, match=r"steering_strength must be >= 0"):
+        load_config(path)
+
+
+def test_a_steering_layer_outside_the_stack_is_refused(tmp_path: Path) -> None:
+    for layer in (2, -3):
+        path = add_antihalluc(write_config(tmp_path), steering_layer=layer)
+        with pytest.raises(ValueError, match=r"steering_layer must be in \[-2, 2\)"):
+            load_config(path)
+
+
+def test_eval_needs_a_set(tmp_path: Path) -> None:
+    path = add_antihalluc(write_config(tmp_path), eval=True)
+    with pytest.raises(ValueError, match="eval_set is missing"):
+        load_config(path)
+
+
+def test_a_missing_eval_set_is_refused(tmp_path: Path) -> None:
+    path = add_antihalluc(
+        write_config(tmp_path), eval=True, eval_set=str(tmp_path / "absent.jsonl")
+    )
+    with pytest.raises(ValueError, match="eval_set does not exist"):
+        load_config(path)
+
+
+def test_steering_needs_a_positive_strength(tmp_path: Path) -> None:
+    calibration = tmp_path / "calibration.npz"
+    calibration.write_bytes(b"")
+    path = add_antihalluc(
+        write_config(tmp_path),
+        hallucination_steering=True,
+        steering_strength=0.0,
+        calibration=str(calibration),
+    )
+    with pytest.raises(ValueError, match="needs a positive strength"):
+        load_config(path)
+
+
+def test_steering_needs_a_calibration(tmp_path: Path) -> None:
+    path = add_antihalluc(write_config(tmp_path), hallucination_steering=True)
+    with pytest.raises(ValueError, match=r"needs antihalluc\.calibration"):
+        load_config(path)
+
+
+def test_a_missing_calibration_is_refused(tmp_path: Path) -> None:
+    path = add_antihalluc(
+        write_config(tmp_path),
+        hallucination_steering=True,
+        calibration=str(tmp_path / "absent.npz"),
+    )
+    with pytest.raises(ValueError, match="calibration does not exist"):
+        load_config(path)
+
+
+@pytest.mark.parametrize("acceleration", ["torch_compile", "cuda_graph"])
+def test_steering_cannot_run_inside_a_captured_or_compiled_step(
+    tmp_path: Path, acceleration: str
+) -> None:
+    path = write_config(tmp_path)
+    text = path.read_text(encoding="utf-8").replace(
+        "grad_checkpoint = false", f"grad_checkpoint = false\n{acceleration} = true"
+    )
+    path.write_text(text, encoding="utf-8")
+    calibration = tmp_path / "calibration.npz"
+    calibration.write_bytes(b"")
+    add_antihalluc(path, hallucination_steering=True, calibration=str(calibration))
+    with pytest.raises(ValueError, match="cannot run inside torch_compile or cuda_graph"):
+        load_config(path)
+
+
+def test_a_non_boolean_antihalluc_flag_is_refused(tmp_path: Path) -> None:
+    path = write_config(tmp_path)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write("\n[antihalluc]\neval = 1\n")
+    with pytest.raises(ValueError, match=r"antihalluc\.eval must be true or false"):
+        load_config(path)

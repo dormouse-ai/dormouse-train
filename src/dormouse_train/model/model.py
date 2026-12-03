@@ -24,29 +24,63 @@ gradients are unchanged; the price is a second forward, the gain is an 8k window
 batch 8 on a card that would otherwise need every block's residual stream alive.
 The flag is off by default and skipped under `no_grad` (evaluation), where there is
 nothing to recompute for.
+
+VISION. `config.vision` is an interface, not an encoder: the first
+`vision_tokens` positions of every row are placeholders whose embedding is
+concatenated with the matching `[batch, vision_tokens, d_model]` feature and mapped
+back into the stream by a two-layer `Projector`. The loss drops those positions,
+because a placeholder predicts no token. `vision=False` builds no projector, so the
+state dict stays the text-only one.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from typing import cast
+from typing import Any, cast
 
 import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch import nn
+from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from ..config import ModelConfig, expand_pattern
+from ..config import ModelConfig, expand_pattern, switch_deepest
 from . import fused
-from .block import Block, RMSNorm
+from .block import INIT_STD, Block, RMSNorm
 from .loops import GATE_FLOOR, LoopGates
 from .loss import LOSS_CHUNK, chunked_loss
 from .mod import MoDBlock
 from .mor import MoRRouter, run_mor
 
-__all__ = ["DormouseModel"]
+__all__ = ["DormouseModel", "Projector"]
+
+#: Two public classes: the stack and the interface that feeds vision features into it.
+__concepts__ = ("Projector", "DormouseModel")
+
+
+class Projector(nn.Module):
+    """Two-layer MLP from a `[placeholder; vision feature]` pair into the stream.
+
+    Both halves are `d_model` wide, so the input is `2·d_model` and the output is the
+    `d_model` written where the placeholder token sat. The encoder itself is not part
+    of this stack: features arrive from outside, so the interface holds no vision
+    weights until one is chosen.
+    """
+
+    def __init__(self, d_model: int) -> None:
+        """Build the two bias-free projections, drawn like the block's projections."""
+        super().__init__()
+        self.d_model = d_model
+        self.inp = nn.Linear(2 * d_model, d_model, bias=False)
+        self.out = nn.Linear(d_model, d_model, bias=False)
+        nn.init.normal_(self.inp.weight, std=INIT_STD)
+        nn.init.normal_(self.out.weight, std=INIT_STD)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """`x [batch, vision_tokens, 2·d_model]` → `[batch, vision_tokens, d_model]`."""
+        return cast(torch.Tensor, self.out(F.silu(self.inp(x))))
 
 
 class DormouseModel(nn.Module):
@@ -101,7 +135,23 @@ class DormouseModel(nn.Module):
         self.last_recursion_count: torch.Tensor | None = None
         self.embed = nn.Embedding(config.vocab, config.d_model)
         nn.init.normal_(self.embed.weight, std=1.0 / math.sqrt(config.d_model))
-        kinds = expand_pattern(config.attn_pattern, config.layers)
+        self.vision_tokens = int(config.vision_tokens)
+        self.projector: Projector | None = None
+        if config.vision:
+            if not 0 < self.vision_tokens < config.seq_len:
+                raise LoudError(
+                    f"vision needs 1..seq_len-1 placeholders, got {self.vision_tokens}",
+                    f"set vision_tokens in [1, {config.seq_len - 1}] or turn vision off",
+                )
+            self.projector = Projector(config.d_model)
+        elif self.vision_tokens:
+            raise LoudError(
+                f"vision_tokens={self.vision_tokens} with vision off",
+                "set vision=true to build the projector, or vision_tokens=0",
+            )
+        kinds = switch_deepest(
+            expand_pattern(config.attn_pattern, config.layers), config.attn_parallax
+        )
         self.blocks = nn.ModuleList(
             MoDBlock(config, kind)
             if self.mod and index % config.mod_every == 0
@@ -121,9 +171,14 @@ class DormouseModel(nn.Module):
         end = float(self.config.loop_bias_end)
         self.loop_gates.set_exposure(start + (end - start) * progress)
 
-    def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        counters: Counters | None = None,
+        vision: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """`x [batch, seq]` token ids → `logits [batch, seq, vocab]`."""
-        return cast(torch.Tensor, self.head(self._hidden(x, counters)))
+        return cast(torch.Tensor, self.head(self._hidden(x, counters, vision=vision)))
 
     def loss(
         self,
@@ -133,45 +188,133 @@ class DormouseModel(nn.Module):
         mask: torch.Tensor | None = None,
         chunk: int = LOSS_CHUNK,
         counters: Counters | None = None,
+        vision: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Mean token-level cross-entropy of `y` under the stack, logits in chunks.
 
         With `mask [batch, seq]` only the true positions enter the mean, which is how
         the SFT path supervises assistant turns instead of prompts and role markers.
+        With `vision`, the `vision_tokens` placeholder positions are never supervised.
         """
         self.last_pass_losses = []
-        pass_sink: Callable[[int, torch.Tensor], None] | None = None
-        if self.log_pass_loss:
-            targets = y.reshape(-1)
-            weights = None if mask is None else mask.reshape(-1).to(torch.float32)
-
-            def _record(pass_index: int, hidden: torch.Tensor) -> None:
-                with torch.no_grad():
-                    flat = self.norm(hidden.detach()).reshape(-1, self.config.d_model)
-                    value = chunked_loss(self.head, flat, targets, weights=weights, chunk=chunk)
-                    self.last_pass_losses.append(float(value))
-                    if counters is not None:
-                        counters.count("loop_loss")
-
-            pass_sink = _record
-        hidden = self._hidden(x, counters, pass_sink).reshape(-1, self.config.d_model)
-        if mask is None:
-            value = chunked_loss(self.head, hidden, y.reshape(-1), chunk=chunk)
+        weights = self._target_weights(mask, x)
+        chunks = int(self.config.sleep_chunks)
+        auxes: list[tuple[torch.Tensor, float]]
+        if chunks > 1:
+            if vision is not None:
+                raise LoudError(
+                    "sleep chunks and vision placeholders do not combine",
+                    "the placeholders sit in the first chunk only; run sleep_chunks=1",
+                )
+            value, auxes = self._sleep_loss(x, y, weights, counters, chunk, chunks)
         else:
-            weights = mask.reshape(-1).to(torch.float32)
+            pass_sink: Callable[[int, torch.Tensor], None] | None = None
+            if self.log_pass_loss:
+                targets = y.reshape(-1)
+
+                def _record(pass_index: int, hidden: torch.Tensor) -> None:
+                    with torch.no_grad():
+                        flat = self.norm(hidden.detach()).reshape(-1, self.config.d_model)
+                        piece = chunked_loss(self.head, flat, targets, weights=weights, chunk=chunk)
+                        self.last_pass_losses.append(float(piece))
+                        if counters is not None:
+                            counters.count("loop_loss")
+
+                pass_sink = _record
+            hidden = self._hidden(x, counters, pass_sink, vision).reshape(-1, self.config.d_model)
             value = chunked_loss(self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk)
+            auxes = self._aux
         if self.training:
-            for aux, coefficient in self._aux:
+            for aux, coefficient in auxes:
                 value = value + coefficient * aux
         return value
+
+    def _sleep_loss(
+        self,
+        x: torch.Tensor,
+        y: torch.Tensor,
+        weights: torch.Tensor | None,
+        counters: Counters | None,
+        chunk: int,
+        chunks: int,
+    ) -> tuple[torch.Tensor, list[tuple[torch.Tensor, float]]]:
+        """Split the window, carry KDA's state and average the chunk means by size."""
+        batch, seq = x.shape
+        size = seq // chunks
+        if size * chunks != seq:
+            raise LoudError(
+                f"sleep_chunks={chunks} does not tile seq_len={seq}",
+                f"seq_len {seq} % {chunks} = {seq % chunks} tokens are left over",
+            )
+        targets = y.reshape(batch, seq)
+        masks = None if weights is None else weights.reshape(batch, seq)
+        carry: list[torch.Tensor | None] | None = None
+        total = x.new_zeros((), dtype=torch.float32)
+        auxes: list[tuple[torch.Tensor, float]] = []
+        for start in range(0, seq, size):
+            stop = start + size
+            chunk_targets = targets[:, start:stop].reshape(-1)
+            chunk_weights = None if masks is None else masks[:, start:stop].reshape(-1)
+            pass_sink: Callable[[int, torch.Tensor], None] | None = None
+            if self.log_pass_loss:
+
+                def _record(
+                    pass_index: int,
+                    hidden: torch.Tensor,
+                    chunk_targets: torch.Tensor = chunk_targets,
+                    chunk_weights: torch.Tensor | None = chunk_weights,
+                ) -> None:
+                    with torch.no_grad():
+                        flat = self.norm(hidden.detach()).reshape(-1, self.config.d_model)
+                        piece = chunked_loss(
+                            self.head, flat, chunk_targets, weights=chunk_weights, chunk=chunk
+                        )
+                        self.last_pass_losses.append(float(piece))
+                        if counters is not None:
+                            counters.count("loop_loss")
+
+                pass_sink = _record
+            out: list[torch.Tensor | None] = []
+            hidden = self._hidden(x[:, start:stop], counters, pass_sink, state=carry, state_out=out)
+            carry = out
+            auxes.extend(self._aux)
+            piece = chunked_loss(
+                self.head,
+                hidden.reshape(-1, self.config.d_model),
+                chunk_targets,
+                weights=chunk_weights,
+                chunk=chunk,
+            )
+            total = total + piece * (batch * size)
+        self._aux = auxes
+        return total / x.numel(), auxes
+
+    def _target_weights(self, mask: torch.Tensor | None, x: torch.Tensor) -> torch.Tensor | None:
+        """Flatten the supervision mask and zero the placeholder positions."""
+        weights = None if mask is None else mask.reshape(-1).to(torch.float32)
+        if self.projector is None:
+            return weights
+        keep = torch.ones(x.shape[0], x.shape[1], dtype=torch.float32, device=x.device)
+        keep[:, : self.vision_tokens] = 0.0
+        keep = keep.reshape(-1)
+        return keep if weights is None else weights * keep
 
     def _hidden(
         self,
         x: torch.Tensor,
         counters: Counters | None = None,
         on_pass: Callable[[int, torch.Tensor], None] | None = None,
+        vision: torch.Tensor | None = None,
+        state: list[torch.Tensor | None] | None = None,
+        state_out: list[torch.Tensor | None] | None = None,
     ) -> torch.Tensor:
-        """`x [batch, seq]` → the final normalised stream `[batch, seq, d_model]`."""
+        """`x [batch, seq]` → the final normalised stream `[batch, seq, d_model]`.
+
+        With `state`/`state_out`, every block runs through `Block.run`: `state` is the
+        previous chunk's carry (indexed by block) and `state_out` receives this
+        chunk's, so a KDA layer's `S` crosses the chunk boundary and its gradient
+        reaches the earlier chunk.
+        """
         self._aux = []
         self._mor_inputs = []
         self.last_recursion_count = None
@@ -194,10 +337,61 @@ class DormouseModel(nn.Module):
                     counter="mor_fwd",
                     why="each adaptive recursion must report the tokens it kept",
                 )
+            if self.config.attn_parallax:
+                counters.enable(
+                    "parallax",
+                    counter="parallax_fwd",
+                    why="every switched layer must run the Parallax kernel, not plain GQA",
+                )
+            if self.projector is not None:
+                counters.enable(
+                    "vision",
+                    counter="vision_tokens",
+                    why="every placeholder must report the feature it projected",
+                )
         h = cast(torch.Tensor, self.embed(x))
+        if self.projector is not None:
+            h = self._project_vision(h, vision, counters)
+        elif vision is not None:
+            raise LoudError(
+                "vision features were passed to a text-only model",
+                "set model.vision = true and model.vision_tokens > 0, or drop the features",
+            )
         for index, block in enumerate(self.blocks):
             if self.mor and self.loop_start <= index < self.loop_end:
                 self._mor_inputs.append(h)
+            if state is not None or state_out is not None:
+                if isinstance(block, MoDBlock):
+                    raise LoudError(
+                        "sleep chunks and mod routing do not combine",
+                        "a routed block skips tokens, so the carried state would miss "
+                        "them; run one of the two",
+                    )
+                state0 = None if state is None else state[index]
+                if self.grad_checkpoint and torch.is_grad_enabled():
+                    if counters is not None:
+                        counters.count("ckpt_blocks")
+                    outcome = checkpoint(
+                        cast(Callable[..., Any], block.run),
+                        h,
+                        counters,
+                        state0,
+                        use_reentrant=False,
+                    )
+                else:
+                    outcome = cast(Callable[..., Any], block.run)(h, counters, state0)
+                h, new_state = cast(tuple[torch.Tensor, torch.Tensor | None], outcome)
+                if state_out is not None:
+                    while len(state_out) <= index:
+                        state_out.append(None)
+                    state_out[index] = new_state
+                if counters is not None:
+                    counters.count("sleep_fwd")
+                    if h.requires_grad:
+                        h.register_hook(  # type: ignore[no-untyped-call]
+                            lambda _: counters.count("sleep_bwd")
+                        )
+                continue
             if self.grad_checkpoint and torch.is_grad_enabled():
                 if counters is not None:
                     counters.count("ckpt_blocks")
@@ -216,6 +410,33 @@ class DormouseModel(nn.Module):
                 else:
                     h = self._run_loop(h, counters, on_pass)
         return cast(torch.Tensor, self.norm(h))
+
+    def _project_vision(
+        self,
+        h: torch.Tensor,
+        vision: torch.Tensor | None,
+        counters: Counters | None,
+    ) -> torch.Tensor:
+        """Replace the leading placeholder embeddings with projected features."""
+        projector = self.projector
+        assert projector is not None
+        if vision is None:
+            raise LoudError(
+                f"model.vision is on with {self.vision_tokens} placeholders, "
+                "but no vision features were passed",
+                "pass vision [batch, vision_tokens, d_model], or set model.vision = false",
+            )
+        want = (h.shape[0], self.vision_tokens, self.config.d_model)
+        if tuple(vision.shape) != want:
+            raise LoudError(
+                f"vision features have shape {tuple(vision.shape)}, the placeholders want {want}",
+                "features are [batch, vision_tokens, d_model] in the model's d_model",
+            )
+        placeholders = h[:, : self.vision_tokens]
+        merged = projector(torch.cat((placeholders, vision.to(h.dtype)), dim=-1))
+        if counters is not None:
+            counters.count("vision_tokens", self.vision_tokens * h.shape[0])
+        return torch.cat((merged, h[:, self.vision_tokens :]), dim=1)
 
     def _run_loop(
         self,

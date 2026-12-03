@@ -35,6 +35,7 @@ from ..optim import BETAS, WEIGHT_DECAY, build_optimizer
 from .checkpoint import FILENAME, load, save
 from .graph import GraphStep
 from .schedule import lr_at
+from .steering import HallucinationSteering
 from .step import train_step
 
 __all__ = ["Trainer"]
@@ -70,7 +71,7 @@ class Trainer:
         """Absolute number of steps this run ends at: override, else tokens / step."""
         if self.steps is not None:
             return self.steps
-        per_step = self.config.train.batch * self.config.model.seq_len
+        per_step = self.config.train.batch * self.config.model.seq_len * self.config.train.accum
         return self.config.train.tokens // per_step
 
     def run(self) -> None:
@@ -98,6 +99,11 @@ class Trainer:
                 "Muon's Newton-Schulz and the 8-bit state are not the captured step; "
                 "use adamw for the graph arm",
             )
+        if config.train.cuda_graph and config.train.accum != 1:
+            raise LoudError(
+                f"cuda_graph captures one micro-batch, got accum={config.train.accum}",
+                "run the graph arm with accum=1 or train without cuda_graph",
+            )
         torch.manual_seed(config.train.seed)
         model = DormouseModel(
             config.model,
@@ -119,7 +125,7 @@ class Trainer:
                 capturable=True,
             )
         else:
-            optimizer = build_optimizer(model, config)
+            optimizer = build_optimizer(model, config, total)
         engine = type(optimizer).__name__
 
         start = 0
@@ -148,6 +154,12 @@ class Trainer:
                 counter="ckpt_blocks",
                 why="each block is recomputed in the backward",
             )
+        if config.model.sleep_chunks > 1:
+            counters.enable(
+                "sleep",
+                counter="sleep_fwd",
+                why="every chunk of the window must run the stack and carry the state",
+            )
         if engine == "AdamW8Bit":
             # The torch 8-bit engine reports its own step; `optim_steps` is every
             # optimizer's count and cannot prove this one ran. bitsandbytes owns its
@@ -162,6 +174,25 @@ class Trainer:
                 "fused",
                 counter=fused.kernel_counter() or "fused_norm_bwd",
                 why="the Triton path is on; zero would mean the kernel never ran",
+            )
+        steering: HallucinationSteering | None = None
+        if config.antihalluc.hallucination_steering:
+            calibration = config.antihalluc.calibration
+            if calibration is None:
+                raise LoudError(
+                    "hallucination_steering is on but calibration is missing",
+                    "config validation should have refused this; fix the config loader",
+                )
+            steering = HallucinationSteering.from_npz(
+                calibration,
+                strength=config.antihalluc.steering_strength,
+                counters=counters,
+            )
+            steering.attach(model, layer=config.antihalluc.steering_layer)
+            counters.enable(
+                "hallucination_steering",
+                counter=HallucinationSteering.COUNTER,
+                why="the hook must fire on every forward it steers",
             )
         journal.write(
             "start",
@@ -217,6 +248,8 @@ class Trainer:
                 1.0,
                 schedule=config.train.schedule,
                 warmup=config.train.warmup,
+                min_ratio=config.train.min_lr_ratio,
+                warmup_start=config.train.warmup_start,
             )
             lr = config.train.lr * fraction
             if graph is None:
@@ -226,15 +259,27 @@ class Trainer:
                     group["lr"] = group.get("peak_lr", config.train.lr) * fraction
                 lr = optimizer.param_groups[0]["lr"]
             began = time.perf_counter()
-            mask: torch.Tensor | None = None
-            if isinstance(train_bin, SFTBin):
-                x, y, mask = train_bin.batch_masked(
-                    step, config.train.batch, config.model.seq_len, config.train.seed
-                )
-            else:
-                x, y = train_bin.batch(
-                    step, config.train.batch, config.model.seq_len, config.train.seed
-                )
+            xs: list[torch.Tensor] = []
+            ys: list[torch.Tensor] = []
+            masks: list[torch.Tensor] = []
+            for micro in range(config.train.accum):
+                window = step * config.train.accum + micro
+                if isinstance(train_bin, SFTBin):
+                    mx, my, mm = train_bin.batch_masked(
+                        window, config.train.batch, config.model.seq_len, config.train.seed
+                    )
+                    masks.append(mm)
+                else:
+                    mx, my = train_bin.batch(
+                        window, config.train.batch, config.model.seq_len, config.train.seed
+                    )
+                xs.append(mx)
+                ys.append(my)
+            x = xs[0] if config.train.accum == 1 else torch.stack(xs)
+            y = ys[0] if config.train.accum == 1 else torch.stack(ys)
+            mask = (
+                None if not masks else (masks[0] if config.train.accum == 1 else torch.stack(masks))
+            )
             if graph is not None:
                 result = graph.step(x, y, lr=lr)
             else:

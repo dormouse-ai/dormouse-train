@@ -201,3 +201,30 @@ def test_sft_run_masks_assistant_tokens_and_warm_starts(tmp_path: Path) -> None:
     assert torch.allclose(
         trained.model["embed.weight"], base.state_dict()["embed.weight"], atol=1e-5
     )
+
+
+def test_a_run_with_npz_steering_changes_the_loss_and_completes(tmp_path: Path) -> None:
+    """The hook fires (a silent hook fails `counters.check`) and moves the first loss."""
+    import dataclasses
+
+    from dormouse_train.config import AntiHallucConfig
+
+    honest = np.tile(np.array([[1.0] + [0.0] * 31], dtype=np.float32), (2, 1))
+    hallucinated = np.zeros((2, 32), dtype=np.float32)
+    calibration = tmp_path / "calibration.npz"
+    np.savez(calibration, honest=honest, hallucinated=hallucinated)
+
+    plain = tiny_config(tmp_path, name="plain", steps=1)
+    steered = dataclasses.replace(
+        tiny_config(tmp_path, name="steered", steps=1),
+        antihalluc=AntiHallucConfig(
+            hallucination_steering=True,
+            calibration=calibration,
+            steering_strength=0.5,
+        ),
+    )
+    Trainer(plain, steps=1, device="cpu").run()
+    Trainer(steered, steps=1, device="cpu").run()
+
+    assert load(steered.train.out / "ckpt.pt").step == 1
+    assert step_losses(steered)[0] != pytest.approx(step_losses(plain)[0], abs=1e-7)

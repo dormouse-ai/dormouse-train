@@ -35,6 +35,7 @@ from torch.optim import Optimizer
 from ..config import Config
 
 __all__ = [
+    "ADAMW_BETAS",
     "BETAS",
     "COLROW_EPS",
     "MUON_MOMENTUM",
@@ -53,6 +54,9 @@ __all__ = [
 
 #: AdamW moments for this recipe; 0.95 is the LLM beta2, not torch's 0.999 default.
 BETAS = (0.9, 0.95)
+
+#: AdamW control for the ADana comparison; Table 2 of arXiv:2602.05298 uses beta2=0.999.
+ADAMW_BETAS = (0.9, 0.999)
 
 #: Decoupled weight decay for the AdamW arm; the recipe's 0.1.
 WEIGHT_DECAY = 0.1
@@ -154,15 +158,29 @@ def route(name: str, param: torch.Tensor) -> str:
     )
 
 
-def build_optimizer(model: nn.Module, config: Config) -> Optimizer:
-    """Build AdamW, 8-bit AdamW, or the routed Muon + AdamW pair, from `train.optimizer`."""
+def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = None) -> Optimizer:
+    """Build AdamW, 8-bit AdamW, ADana, or the Muon + AdamW pair, from `train.optimizer`."""
     train = config.train
+    if train.optimizer == "adana":
+        from .adana import build_adana
+
+        horizon = total_steps
+        if horizon is None:
+            horizon = train.tokens // (train.batch * config.model.seq_len)
+        return build_adana(model, config, horizon)
     if train.optimizer == "adamw":
+        from .adana import decay_groups
+
+        # The comparison is only about the update rule if both arms skip decay on the
+        # same tensors: the token table, norm gains and biases.
+        decay, no_decay = decay_groups(model)
         return torch.optim.AdamW(
-            model.parameters(),
+            [
+                {"params": decay, "weight_decay": WEIGHT_DECAY},
+                {"params": no_decay, "weight_decay": 0.0},
+            ],
             lr=train.lr,
-            betas=BETAS,
-            weight_decay=WEIGHT_DECAY,
+            betas=ADAMW_BETAS,
         )
     if train.optimizer == "adamw8bit":
         from .eightbit import build_8bit
@@ -171,7 +189,7 @@ def build_optimizer(model: nn.Module, config: Config) -> Optimizer:
     if train.optimizer != "muon":
         raise LoudError(
             f"optimizer={train.optimizer!r} is not a rule this stack has",
-            "use adamw (default) or muon",
+            "use adamw (default), adana, adamw8bit or muon",
         )
     muon_params: list[nn.Parameter] = []
     adamw_params: list[nn.Parameter] = []

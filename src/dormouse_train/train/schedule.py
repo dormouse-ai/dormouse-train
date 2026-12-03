@@ -17,10 +17,12 @@ The fraction is of *total steps*, and `step` is 0-based:
 
 from __future__ import annotations
 
-__all__ = ["lr_at"]
+import math
+
+__all__ = ["SCHEDULES", "lr_at"]
 
 #: The schedules this module knows; a typo must not silently become constant.
-SCHEDULES = ("wsd", "constant")
+SCHEDULES = ("wsd", "cosine", "constant")
 
 
 def lr_at(
@@ -32,6 +34,7 @@ def lr_at(
     warmup: float = 0.01,
     stable: float = 0.9,
     min_ratio: float = 0.0,
+    warmup_start: float = 0.0,
 ) -> float:
     """Return the learning rate at `step` of a `total`-step run starting from `base`.
 
@@ -48,12 +51,19 @@ def lr_at(
         raise ValueError(f"need 0 <= warmup <= stable <= 1, got warmup={warmup}, stable={stable}")
     if not 0.0 <= min_ratio <= 1.0:
         raise ValueError(f"min_ratio must be in [0, 1], got {min_ratio}")
+    if not 0.0 <= warmup_start <= 1.0:
+        raise ValueError(f"warmup_start must be in [0, 1], got {warmup_start}")
     step = min(max(step, 0), total - 1)
     warm_steps = round(warmup * total)
     if step < warm_steps:
-        return base * step / warm_steps
+        rise = warmup_start + (1.0 - warmup_start) * step / warm_steps
+        return base * rise
     if schedule == "constant":
         return base
+    if schedule == "cosine":
+        span = max(total - warm_steps, 1)
+        progress = min((step - warm_steps) / span, 1.0)
+        return base * (min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * progress)))
     stable_end = round(stable * total)
     if step < stable_end:
         return base
