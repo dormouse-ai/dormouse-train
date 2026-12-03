@@ -17,6 +17,7 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from dormouse_core.counters import Counters
@@ -290,3 +291,137 @@ def test_the_pattern_must_tile_and_name_real_mechanisms() -> None:
     with pytest.raises(ValueError, match="not an attention mechanism"):
         expand_pattern(("kda", "csa"), 2)
     assert expand_pattern((), 5) == ("gqa",) * 5
+
+
+def numpy_rule(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, alpha: torch.Tensor, beta: torch.Tensor
+) -> tuple[np.ndarray, np.ndarray]:
+    """Eq. 1 in numpy float64: an anchor that shares no line with the torch path."""
+    q, k, v, alpha, beta = (
+        tile.detach().cpu().numpy().astype(np.float64) for tile in (q, k, v, alpha, beta)
+    )
+    batch, heads, seq, width = q.shape
+    state = np.zeros((batch, heads, width, width), dtype=np.float64)
+    out = np.empty_like(q)
+    for t in range(seq):
+        kt, vt = k[:, :, t], v[:, :, t]
+        step = beta[:, :, t][..., None, None]
+        state = state * alpha[:, :, t][..., None]
+        state = state - step * kt[..., None] * (kt[..., None, :] @ state)
+        state = state + step * kt[..., None] * vt[..., None, :]
+        out[:, :, t] = np.einsum("bhdv,bhd->bhv", state, q[:, :, t])
+    return out, state
+
+
+@pytest.mark.parametrize("decay", [0.5, 0.2, 0.05])
+def test_the_chunk_core_matches_numpy_fp64_at_fast_decay(decay: float) -> None:
+    """A decay this fast makes `1/a_i` large; the chunk must still equal eq. 1."""
+    layer = kda_layer()
+    q, k, v, _, beta = kernel_inputs(seed=3)
+    alpha = torch.full_like(q, decay)
+    got, got_state = layer._chunks(
+        split_chunks(q),
+        split_chunks(k),
+        split_chunks(v),
+        split_chunks(alpha),
+        beta.reshape(2, HEADS, SEQ // CHUNK, CHUNK),
+    )
+    want, want_state = numpy_rule(q, k, v, alpha, beta)
+    assert np.allclose(got.reshape(2, HEADS, SEQ, HEAD_DIM).numpy(), want, atol=1e-12)
+    assert np.allclose(got_state.numpy(), want_state, atol=1e-12)
+
+
+def test_the_chunk_core_accepts_the_autocast_dtype_mix() -> None:
+    """bf16 q/k/v/beta with an fp32 decay is what a CUDA autocast step hands in.
+
+    The old core built `state` from `q` (bf16) and multiplied it by an fp32 query,
+    which raised instead of computing. One dtype for every operand is the fix.
+    """
+    layer = kda_layer()
+    q, k, v, alpha, beta = kernel_inputs(seed=4)
+    mixed = (q.bfloat16(), k.bfloat16(), v.bfloat16(), alpha.float(), beta.bfloat16())
+    got, got_state = layer._chunks(
+        split_chunks(mixed[0]),
+        split_chunks(mixed[1]),
+        split_chunks(mixed[2]),
+        split_chunks(mixed[3]),
+        mixed[4].reshape(2, HEADS, SEQ // CHUNK, CHUNK),
+    )
+    assert got.dtype == torch.bfloat16 and got_state.dtype == torch.bfloat16
+    assert torch.isfinite(got).all() and torch.isfinite(got_state).all()
+    wide, _ = layer._chunks(
+        split_chunks(q),
+        split_chunks(k),
+        split_chunks(v),
+        split_chunks(alpha),
+        beta.reshape(2, HEADS, SEQ // CHUNK, CHUNK),
+    )
+    assert torch.allclose(got.float(), wide.float(), atol=0.05, rtol=0.05)
+
+
+def test_the_eager_forward_runs_under_bf16_autocast() -> None:
+    """The CPU mirror of the CUDA crash: autocast feeds bf16 into an fp32 decay."""
+    torch.manual_seed(5)
+    layer = KDA(
+        D_MODEL,
+        HEADS,
+        HEAD_DIM,
+        n_kv_heads=KV_HEADS,
+        c_lat=8,
+        chunk=CHUNK,
+        device=torch.device("cpu"),
+    )
+    x = torch.randn(2, SEQ, D_MODEL)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        y = layer(x)
+    assert y.dtype == torch.bfloat16
+    assert torch.isfinite(y).all()
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        y = layer(x)
+    y.float().square().sum().backward()
+    for name, parameter in layer.named_parameters():
+        assert parameter.grad is not None, name
+        assert torch.isfinite(parameter.grad).all(), name
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+def test_the_eager_forward_runs_under_cuda_bf16_autocast() -> None:
+    """The reported failure, forward and backward, on the device it happens on."""
+    torch.manual_seed(6)
+    layer = KDA(
+        D_MODEL,
+        HEADS,
+        HEAD_DIM,
+        n_kv_heads=KV_HEADS,
+        c_lat=8,
+        chunk=CHUNK,
+        device=torch.device("cuda"),
+    )
+    x = torch.randn(2, SEQ, D_MODEL, device="cuda")
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        y = layer(x)
+    assert torch.isfinite(y).all()
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        y = layer(x)
+    y.float().square().sum().backward()
+    for name, parameter in layer.named_parameters():
+        assert parameter.grad is not None, name
+        assert torch.isfinite(parameter.grad).all(), name
+
+
+def test_a_chunk_whose_decay_underflows_is_refused_by_name() -> None:
+    """alpha ~ 0.05 over a 64-token chunk is 1e-83: the Gamma division cannot run."""
+    layer = KDA(
+        D_MODEL,
+        HEADS,
+        HEAD_DIM,
+        n_kv_heads=KV_HEADS,
+        c_lat=8,
+        chunk=64,
+        device=torch.device("cpu"),
+    )
+    with torch.no_grad():
+        layer.a_bias.fill_(2.944)  # softplus(2.944) ~ 2.996, so alpha ~ 0.05
+    with pytest.raises(LoudError, match="cumulative decay"):
+        layer(torch.randn(1, 64, D_MODEL))

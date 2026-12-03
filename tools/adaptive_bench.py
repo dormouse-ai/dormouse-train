@@ -73,7 +73,7 @@ class Result:
 
 
 def configs(seq_len: int) -> dict[str, ModelConfig]:
-    """The six arms over one base geometry."""
+    """The eight arms over one base geometry."""
     base = {**BASE, "seq_len": seq_len}
 
     def model(**overrides: object) -> ModelConfig:

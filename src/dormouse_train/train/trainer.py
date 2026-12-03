@@ -31,8 +31,9 @@ from ..data.sft import SFTBin
 from ..eval.bpb import bpb, heldout_loss
 from ..model import fused
 from ..model.model import DormouseModel
-from ..optim import build_optimizer
+from ..optim import BETAS, WEIGHT_DECAY, build_optimizer
 from .checkpoint import FILENAME, load, save
+from .graph import GraphStep
 from .schedule import lr_at
 from .step import train_step
 
@@ -85,6 +86,18 @@ class Trainer:
         out.mkdir(parents=True, exist_ok=True)
         journal = Journal.open(out / "run.jsonl")
 
+        if config.train.cuda_graph and config.data.kind == "sft":
+            raise LoudError(
+                "cuda_graph and data.kind=sft are not captured together",
+                "the assistant mask is a per-batch tensor; capture records one mask. "
+                "Train SFT without cuda_graph.",
+            )
+        if config.train.cuda_graph and config.train.optimizer != "adamw":
+            raise LoudError(
+                f"cuda_graph needs optimizer=adamw, got {config.train.optimizer!r}",
+                "Muon's Newton-Schulz and the 8-bit state are not the captured step; "
+                "use adamw for the graph arm",
+            )
         torch.manual_seed(config.train.seed)
         model = DormouseModel(
             config.model,
@@ -93,7 +106,20 @@ class Trainer:
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
             model.load_state_dict(load(initial).model)
-        optimizer = build_optimizer(model, config)
+        if config.train.cuda_graph:
+            # capturable=True keeps AdamW's step counter in a tensor; `.item()`
+            # during capture synchronises, which capture refuses. The learning
+            # rate has to be a tensor for the same reason: a float is baked into
+            # the captured arguments and would freeze the schedule at capture.
+            optimizer: torch.optim.Optimizer = torch.optim.AdamW(
+                model.parameters(),
+                lr=torch.tensor(config.train.lr, device=self.device),
+                betas=BETAS,
+                weight_decay=WEIGHT_DECAY,
+                capturable=True,
+            )
+        else:
+            optimizer = build_optimizer(model, config)
         engine = type(optimizer).__name__
 
         start = 0
@@ -103,6 +129,11 @@ class Trainer:
             model.load_state_dict(checkpoint.model)
             optimizer.load_state_dict(checkpoint.optimizer)
             start = checkpoint.step
+
+        if config.train.torch_compile:
+            # The chunked loss is the whole forward and backward, so compiling it is
+            # compiling the step. dynamic=False: batch and window never change.
+            model.loss = torch.compile(model.loss, dynamic=False)  # type: ignore[method-assign]
 
         counters = Counters()
         if config.model.weight_qat == "ternary_native":
@@ -143,8 +174,22 @@ class Trainer:
             optimizer=config.train.optimizer,
             optimizer_engine=engine,
             grad_checkpoint=config.train.grad_checkpoint,
+            torch_compile=config.train.torch_compile,
+            cuda_graph=config.train.cuda_graph,
             init_from=None if initial is None else str(initial),
         )
+
+        graph = None
+        if config.train.cuda_graph:
+            graph = GraphStep(
+                model,
+                optimizer,
+                batch=config.train.batch,
+                seq_len=config.model.seq_len,
+                clip=config.train.grad_clip,
+                device=self.device,
+                counters=counters,
+            )
 
         sft = config.data.kind == "sft"
         train_bin: TokenBin | SFTBin
@@ -173,9 +218,13 @@ class Trainer:
                 schedule=config.train.schedule,
                 warmup=config.train.warmup,
             )
-            for group in optimizer.param_groups:
-                group["lr"] = group.get("peak_lr", config.train.lr) * fraction
-            lr = optimizer.param_groups[0]["lr"]
+            lr = config.train.lr * fraction
+            if graph is None:
+                # The graph holds the lr tensor's address; `set_lr` writes it there
+                # and rebinding the group would leave the captured step behind.
+                for group in optimizer.param_groups:
+                    group["lr"] = group.get("peak_lr", config.train.lr) * fraction
+                lr = optimizer.param_groups[0]["lr"]
             began = time.perf_counter()
             mask: torch.Tensor | None = None
             if isinstance(train_bin, SFTBin):
@@ -186,15 +235,18 @@ class Trainer:
                 x, y = train_bin.batch(
                     step, config.train.batch, config.model.seq_len, config.train.seed
                 )
-            result = train_step(
-                model,
-                optimizer,
-                x.to(self.device),
-                y.to(self.device),
-                clip=config.train.grad_clip,
-                mask=None if mask is None else mask.to(self.device),
-                counters=counters,
-            )
+            if graph is not None:
+                result = graph.step(x, y, lr=lr)
+            else:
+                result = train_step(
+                    model,
+                    optimizer,
+                    x.to(self.device),
+                    y.to(self.device),
+                    clip=config.train.grad_clip,
+                    mask=None if mask is None else mask.to(self.device),
+                    counters=counters,
+                )
             counters.check()
             step_s = time.perf_counter() - began
             journal.write(

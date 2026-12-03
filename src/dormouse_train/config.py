@@ -111,6 +111,10 @@ class TrainConfig:
     optimizer: str = "adamw"
     lr_muon: float = 2.5e-4
     lr_adamw: float = 2e-4
+    #: `torch.compile(model.loss)`, the whole forward and backward.
+    torch_compile: bool = False
+    #: Record one step as a CUDA graph and replay it; AdamW only.
+    cuda_graph: bool = False
 
 
 @dataclass(frozen=True)

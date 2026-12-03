@@ -269,6 +269,10 @@ def load_config(path: str | Path) -> Config:
             optimizer=_str(train, "train", "optimizer") if "optimizer" in train else "adamw",
             lr_muon=_float(train, "train", "lr_muon") if "lr_muon" in train else 2.5e-4,
             lr_adamw=_float(train, "train", "lr_adamw") if "lr_adamw" in train else 2e-4,
+            torch_compile=(
+                _bool(train, "train", "torch_compile") if "torch_compile" in train else False
+            ),
+            cuda_graph=_bool(train, "train", "cuda_graph") if "cuda_graph" in train else False,
         ),
     )
     _validate(config)

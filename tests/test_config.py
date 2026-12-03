@@ -100,6 +100,24 @@ def test_load_config_parses_every_field(tmp_path: Path) -> None:
     assert config.train.init_from == Path("base.pt")
 
 
+def test_compile_and_graph_flags_are_optional(tmp_path: Path) -> None:
+    """Absent keys mean both accelerations are off; present keys are read as booleans."""
+    path = write_config(tmp_path)
+    assert (load_config(path).train.torch_compile, load_config(path).train.cuda_graph) == (
+        False,
+        False,
+    )
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "grad_checkpoint = false",
+            "grad_checkpoint = false\ntorch_compile = true\ncuda_graph = true",
+        ),
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    assert (config.train.torch_compile, config.train.cuda_graph) == (True, True)
+
+
 def test_seq_len_zero_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="seq_len must be > 0"):
         load_config(write_config(tmp_path, seq_len=0))

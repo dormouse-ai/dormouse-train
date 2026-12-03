@@ -25,10 +25,11 @@ loss: top-k already balances.
 SKIPPED TOKENS. Gather/scatter leaves them bit-identical to the input; the
 backward still reaches their embeddings through the residual.
 
-POSITIONS. Selected tokens are compacted before the block, so RoPE rotates by
-the compacted order, not the original index. At capacity 1.0 the order is the
-original one; below it this is the deliberate simplification of this prototype
-(upgrade path: thread original positions through Block/GQA).
+POSITIONS. Selected tokens are compacted before the block, in original order (the
+router's top-k is sorted by position, not score), so RoPE rotates by the
+compacted index and a KDA block sees contiguous chunks. Below capacity 1.0 the
+rotation still uses the compacted index rather than the original one (upgrade
+path: thread original positions through Block/GQA).
 
 `multiple` rounds C up to a kernel tile (KDA's chunk); a capacity below one tile
 therefore selects one tile, the smallest unit the block can run.
@@ -126,6 +127,9 @@ class MoDBlock(nn.Module):
             if counters is not None:
                 counters.count("mod_tokens", batch * k)
             return x + probability.unsqueeze(-1) * (written - x), aux
+        #: Position order, not router order: a KDA block tiles the compacted stream
+        #: into fixed chunks, so a score-sorted gather would mix tokens across chunks.
+        index = torch.sort(index, dim=1).values
         gather = index.unsqueeze(-1).expand(batch, k, width)
         selected = torch.gather(x, 1, gather)
         written = cast(torch.Tensor, self.block(selected, counters))

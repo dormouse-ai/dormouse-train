@@ -19,7 +19,7 @@ from dormouse_train.config import ModelConfig
 from dormouse_train.model import DormouseModel
 from dormouse_train.model.block import Block
 from dormouse_train.model.mod import MoDBlock, MoDRouter
-from dormouse_train.model.mor import MoRRouter, run_mor, select_by_confidence
+from dormouse_train.model.mor import MoRRouter, _budget, run_mor, select_by_confidence
 
 SMALL = dict(
     layers=4,
@@ -316,3 +316,82 @@ def test_mod_and_the_loop_compose_inside_the_window() -> None:
         assert grad is not None
         assert torch.isfinite(grad).all()
         assert float(grad.abs().sum()) > 0.0
+
+
+def test_mor_budget_rounds_to_the_kda_tile() -> None:
+    """A routed KDA subset has to be a whole number of chunks."""
+    assert _budget(16, 2, 3, 8) == 8
+    assert _budget(16, 3, 3, 8) == 8
+    assert _budget(64, 2, 3, 8) == 40
+    assert _budget(16, 2, 2, 1) == 8
+
+
+def test_mor_budget_refuses_a_window_shorter_than_the_tile() -> None:
+    with pytest.raises(LoudError, match="shorter than the KDA tile"):
+        _budget(4, 2, 2, 8)
+
+
+def test_mor_kda_fallback_runs_a_whole_chunk_in_position_order() -> None:
+    """The fallback re-runs a KDA block on the subset, so order and tiling matter.
+
+    The router scores rise with position, so top-k returns the last eight tokens in
+    descending order. The fallback must sort them back to [8..15] before the block,
+    or the KDA recurrence runs a scrambled sequence.
+    """
+    torch.manual_seed(20)
+    block = Block(config(attn_pattern=("kda",), kda_chunk=8), "kda")
+    router = MoRRouter(SMALL["d_model"], 2)
+    with torch.no_grad():
+        router.routers[0].weight.zero_()
+        router.routers[0].weight[0, 0] = 1.0
+    h = torch.zeros(1, 16, SMALL["d_model"])
+    h[0, :, 0] = torch.arange(16, dtype=h.dtype)
+    got, _, _ = run_mor(h, [block], router, [h], passes=2)
+    score = router.score(h, 0)
+    picked = torch.sort(
+        select_by_confidence(score, torch.ones(1, 16, dtype=torch.bool), 8), dim=1
+    ).values
+    assert picked.tolist() == [[8, 9, 10, 11, 12, 13, 14, 15]]
+    gather = picked.unsqueeze(-1).expand(-1, -1, SMALL["d_model"])
+    selected = torch.gather(h, 1, gather)
+    written = block(selected)
+    weight = torch.gather(score, 1, picked).unsqueeze(-1)
+    want = h.clone().scatter(1, gather, selected + weight * (written - selected))
+    assert torch.allclose(got, want, atol=1e-6), (got - want).abs().max()
+
+
+def test_mor_and_mod_cannot_share_a_window() -> None:
+    with pytest.raises(LoudError, match="two routers"):
+        DormouseModel(config(mor=True, mod=True, loop_passes=2))
+
+
+def test_run_mor_refuses_a_routed_block() -> None:
+    """`block.attn` does not exist on a MoDBlock; say so instead of raising AttributeError."""
+    model = DormouseModel(config(mod=True, mod_every=1))
+    block = model.blocks[0]
+    assert isinstance(block, MoDBlock)
+    router = MoRRouter(SMALL["d_model"], 2)
+    h = torch.randn(2, 16, SMALL["d_model"])
+    with pytest.raises(LoudError, match="MoDBlock"):
+        run_mor(h, [block], router, [h], passes=2)
+
+
+def test_mod_kda_runs_the_selected_subset_in_position_order() -> None:
+    """Same rule for MoD: a KDA block must see a contiguous chunk, not score order."""
+    torch.manual_seed(21)
+    block = MoDBlock(config(attn_pattern=("kda",), kda_chunk=8, mod_capacity=0.5), "kda")
+    with torch.no_grad():
+        block.router.linear.weight.zero_()
+        block.router.linear.weight[0, 0] = 1.0
+    x = torch.zeros(2, 16, SMALL["d_model"])
+    x[:, :, 0] = torch.arange(16, dtype=x.dtype)
+    with torch.no_grad():
+        stream, _ = block(x)
+        index, probability, _ = block.router(x)
+    index = torch.sort(index, dim=1).values
+    gather = index.unsqueeze(-1).expand(-1, -1, SMALL["d_model"])
+    selected = torch.gather(x, 1, gather)
+    written = block.block(selected)
+    weight = torch.gather(probability, 1, index).unsqueeze(-1)
+    want = x.clone().scatter(1, gather, selected + weight * (written - selected))
+    assert torch.allclose(stream, want, atol=1e-6), (stream - want).abs().max()

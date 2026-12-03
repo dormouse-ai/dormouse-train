@@ -68,6 +68,12 @@ class DormouseModel(nn.Module):
         self.loop_end = min(self.loop_end, config.layers)
         self.mod = bool(config.mod)
         self.mor = bool(config.mor)
+        if self.mor and self.mod:
+            raise LoudError(
+                "mor and mod are two routers over the same window",
+                "MoR routes extra passes and MoD routes tokens inside a block; run one "
+                "of them (set mor or mod, not both)",
+            )
         self.loop_gates: LoopGates | None = None
         if self.loop_passes > 1:
             if not (0.0 <= config.loop_start_frac < config.loop_end_frac <= 1.0):
@@ -245,8 +251,13 @@ class DormouseModel(nn.Module):
             passes = pass_index + 1
             if on_pass is not None:
                 on_pass(pass_index, h)
-            low = float(score.detach().mean()) < self.adaptive_threshold
-            if adaptive and low and passes < self.loop_passes - 1:
+            # The host read is for inference only: a training forward must not
+            # synchronise, or a captured step cannot record the loop.
+            if (
+                adaptive
+                and passes < self.loop_passes - 1
+                and float(score.detach().mean()) < self.adaptive_threshold
+            ):
                 break
         return h
 

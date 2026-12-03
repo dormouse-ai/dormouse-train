@@ -32,6 +32,9 @@ and substituting it into eq. 1 gives a lower-triangular system for the "pseudo" 
 
 The Γ division stays INSIDE one chunk, where `a` spans at most `chunk` decays
 (`0.982⁶⁴ ≈ 0.31` at the init), so `1/a ≤ 3.2` and no exponent range is reached.
+The one bound that matters is the chunk's cumulative decay: below fp32's normal
+minimum `1/a_i` is no longer representable, so a forward that reaches it is
+refused by name (`check_alpha_floor`) instead of returning a divergent chunk.
 
 `recurrent` is eq. 1 verbatim, one token at a time. It is the anchor the chunk path
 is tested against, and it is what a sampler runs.
@@ -75,6 +78,7 @@ class KDA(LatentProjections):
 
     #: Declared for the type checker: `register_buffer` returns nothing.
     _alpha_floor_hit: torch.Tensor
+    _chunk_decay_hit: torch.Tensor
 
     def __init__(
         self,
@@ -147,6 +151,12 @@ class KDA(LatentProjections):
         #: captured step stays capturable. The eager half reads it and refuses.
         self.register_buffer(
             "_alpha_floor_hit",
+            torch.zeros((), dtype=torch.bool, device=device),
+            persistent=False,
+        )
+        #: Same device-side record, one level up: the product over a whole chunk.
+        self.register_buffer(
+            "_chunk_decay_hit",
             torch.zeros((), dtype=torch.bool, device=device),
             persistent=False,
         )
@@ -272,16 +282,31 @@ class KDA(LatentProjections):
             alpha = torch.exp(-nn.functional.softplus(work))
         #: No host read here: capture records the flag, the eager half refuses.
         self._alpha_floor_hit |= (alpha < ALPHA_FLOOR).any()
+        #: The chunk form divides by the cumulative decay at every position of a
+        #: chunk, so the chunk PRODUCT is the operand that has to stay in range.
+        #: `alpha <= 1`, so the product's minimum is its last element.
+        chunked = alpha.reshape(batch, seq // self.chunk, self.chunk, self.n_heads, self.head_dim)
+        self._chunk_decay_hit |= (
+            chunked.cumprod(dim=2)[:, :, -1] < torch.finfo(alpha.dtype).tiny
+        ).any()
         return q, k, v, alpha, torch.sigmoid(self.beta(x))
 
     def check_alpha_floor(self) -> None:
-        """Named refusal for a decay that collapsed past `ALPHA_FLOOR`."""
+        """Named refusal for a decay that collapsed past `ALPHA_FLOOR` or a chunk."""
         if bool(self._alpha_floor_hit):
             raise LoudError(
                 f"KDA alpha fell below the {ALPHA_FLOOR:g} floor: the Gamma division "
                 "reaches 1e6+ and the triangular solve is ill-conditioned",
                 "the decay projection is growing without bound at this lr; lower the "
                 "lr, freeze a_bias, or bound a_up(a_down(x))",
+            )
+        if bool(self._chunk_decay_hit):
+            raise LoudError(
+                "KDA's cumulative decay over one chunk fell below the arithmetic's "
+                "normal minimum: 1/a_i is not representable and the chunk form would "
+                "diverge from the recurrence it is tested against",
+                "a channel this fast has a half-life under a token; shorten kda_chunk, "
+                "raise alpha (lower a_bias), or bound a_up(a_down(x))",
             )
 
     def _write(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
@@ -334,7 +359,7 @@ class KDA(LatentProjections):
         #: silently drop to bf16, so their gradients diverge and an A/B would be a
         #: dtype comparison, not a kernel comparison. Keep the eager core in the same
         #: arithmetic as the Triton one.
-        with torch.autocast("cuda", enabled=False):
+        with torch.autocast("cuda", enabled=False), torch.autocast("cpu", enabled=False):
             written, state = self._chunks(*core)
         return written.reshape(batch, heads, -1, written.shape[-1]), state
 
@@ -356,17 +381,28 @@ class KDA(LatentProjections):
             o_t     = (a_t ⊙ q_t) S_0 + A_qt · pseudo      eq. 9
             S_C     = Diag(a_C) S_0 + Σ_i Diag(a_C/a_i) k_i y_iᵀ   eq. 8
 
-        The paper's Γ appears here as `1/a_i`, bounded inside ONE chunk. The 1e-12
-        floor is the guard the logged form carried, so a fully decayed channel still
-        gives a finite ratio instead of `-inf - (-inf)`.
+        The paper's Γ appears here as `1/a_i`, bounded inside ONE chunk. The clamp is
+        the arithmetic's normal minimum, not a policy: `run` refuses a chunk whose
+        product reaches it, so in a valid forward the clamp never fires and the ratio
+        is exact. A clamped ratio would be wrong, not merely imprecise.
         """
+        #: ONE dtype for every operand. Under bf16 autocast `q, k, v` arrive bf16
+        #: while the decay projection (run with autocast off) is fp32; the state was
+        #: built from `q`, so `q @ state` raised "expected Float but found
+        #: BFloat16". fp32 is the arithmetic Kimi §3.2 asks of the solve and it is
+        #: lossless for bf16/fp16 inputs; fp64 stays fp64.
+        work = torch.promote_types(q.dtype, torch.float32)
+        out_dtype = q.dtype
+        q, k, v, alpha, beta = (tensor.to(work) for tensor in (q, k, v, alpha, beta))
         chunk = q.shape[-2]
         incl = torch.tril(torch.ones(chunk, chunk, dtype=torch.bool, device=q.device))
         strict = torch.tril(incl, -1)
-        a = torch.cumprod(alpha, dim=-2)
+        #: `cumprod`'s ATen backward calls `.item()` to test for zeros, which a CUDA
+        #: graph refuses; `exp(cumsum(log))` is the same product and captures.
+        a = torch.exp(torch.cumsum(alpha.log(), dim=-2))
         #: `k_i / a_i`: the Γ division, bounded inside one chunk, and the operand that
         #: turns the pairwise ratio into a matmul.
-        divided = k * a.clamp_min(1e-12).reciprocal()
+        divided = k * a.clamp_min(torch.finfo(work).tiny).reciprocal()
         keyed = a * k  # `a_t ⊙ k_t`, the left operand of the Γ gram
         as_query = a * q
         divided_t = divided.transpose(-1, -2)
@@ -377,21 +413,18 @@ class KDA(LatentProjections):
         last = a[..., -1, :]
         width = q.shape[-1]
         state = q.new_zeros(*q.shape[:2], width, width)
-        #: The solve runs in at least fp32, which is what Kimi §3.2 asks of this
-        #: arithmetic and what `triangular_solve` has a kernel for in every backend.
-        work = torch.promote_types(q.dtype, torch.float32)
         out: list[torch.Tensor] = []
         for index in range(q.shape[-3]):
             step = beta[..., index, :, None]
             qi, vi, ki = as_query[..., index, :, :], v[..., index, :, :], keyed[..., index, :, :]
             pseudo = torch.linalg.solve_triangular(
-                (step * gram[..., index, :, :]).to(work),
-                (step * (vi - ki @ state)).to(work),
+                step * gram[..., index, :, :],
+                step * (vi - ki @ state),
                 upper=False,
                 unitriangular=True,
-            ).to(q.dtype)
+            )
             out.append(qi @ state + qk[..., index, :, :] @ pseudo)
             state = last[..., index, :].unsqueeze(-1) * state + torch.einsum(
                 "bhtd,bhtv->bhdv", carried[..., index, :, :], pseudo
             )
-        return torch.stack(out, dim=-3), state
+        return torch.stack(out, dim=-3).to(out_dtype), state.to(out_dtype)

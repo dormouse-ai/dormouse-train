@@ -27,6 +27,7 @@ untouched.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from typing import cast
 
@@ -38,6 +39,7 @@ from torch.nn import functional as F
 
 from .block import Block
 from .gqa import GQA
+from .kda import KDA
 
 __all__ = ["MoRRouter", "run_mor", "select_by_confidence"]
 
@@ -123,15 +125,31 @@ def run_mor(
             f"run_mor got {len(first_inputs)} first-pass inputs for {len(blocks)} blocks",
             "store the input of every window block before the extra passes",
         )
+    for block in blocks:
+        if not isinstance(block, Block):
+            raise LoudError(
+                f"run_mor received a {type(block).__name__} in its window",
+                "recursive routing needs dense Block layers; MoD routes tokens inside a "
+                "block, so mor and mod cannot share a window",
+            )
     shared = [isinstance(block.attn, GQA) for block in blocks]
     cache: list[tuple[torch.Tensor, torch.Tensor]] | None = None
     if all(shared):
         cache = [block.project_kv(first_inputs[index]) for index, block in enumerate(blocks)]
+    #: A KDA block tiles its input into fixed chunks, so a routed subset must be a
+    #: whole number of chunks. `math.lcm` covers a window that mixes chunk lengths.
+    tiles = {block.attn.chunk for block in blocks if isinstance(block.attn, KDA)}
+    tile = math.lcm(*tiles) if tiles else 1
     active = torch.ones(batch, seq, dtype=torch.bool, device=h.device)
     recursions = torch.ones(batch, seq, dtype=torch.long, device=h.device)
     auxes: list[torch.Tensor] = []
     for step in range(passes - 1):
-        index = select_by_confidence(router.score(h, step), active, _budget(seq, step + 2, passes))
+        index = select_by_confidence(
+            router.score(h, step), active, _budget(seq, step + 2, passes, tile)
+        )
+        #: Position order, not confidence order: the KDA fallback runs the subset as a
+        #: sequence, and a score-sorted gather would put its tokens in the wrong chunk.
+        index = torch.sort(index, dim=1).values
         target = torch.zeros_like(active, dtype=h.dtype).scatter(1, index, 1.0)
         auxes.append(router.balance(router.score(h, step), target))
         gather = index.unsqueeze(-1).expand(-1, -1, width)
@@ -165,6 +183,20 @@ def run_mor(
     return h, auxes, recursions
 
 
-def _budget(seq: int, step: int, passes: int) -> int:
-    """Tokens step `step` processes: `(passes - step + 1)/passes` of the window."""
-    return max(1, min(seq, round(seq * (passes - step + 1) / passes)))
+def _budget(seq: int, step: int, passes: int, tile: int = 1) -> int:
+    """Tokens step `step` processes: `(passes - step + 1)/passes` of the window.
+
+    `tile` is KDA's chunk when the window holds a KDA block: a routed subset has to
+    be a whole number of chunks, so the budget is rounded down to it (and up to one
+    chunk, the smallest runnable subset). A window shorter than the tile is refused.
+    """
+    k = max(1, min(seq, round(seq * (passes - step + 1) / passes)))
+    if tile > 1:
+        if seq < tile:
+            raise LoudError(
+                f"seq={seq} is shorter than the KDA tile {tile}",
+                "a routed KDA window rounds its budget to a whole chunk; "
+                "shorten kda_chunk or keep the window dense",
+            )
+        k = max(tile, (k // tile) * tile)
+    return min(k, seq)
