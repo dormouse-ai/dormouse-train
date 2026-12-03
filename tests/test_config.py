@@ -6,10 +6,18 @@ from pathlib import Path
 
 import pytest
 
-from dormouse_train.config import load_config
+from dormouse_train.config_load import load_config
 
 
-def write_config(tmp_path: Path, *, seq_len: int = 128, vocab: int = 32768) -> Path:
+def write_config(
+    tmp_path: Path,
+    *,
+    seq_len: int = 128,
+    vocab: int = 32768,
+    weight_qat: str | None = None,
+    ffn_tsct_rank: int | None = None,
+    loop: dict[str, object] | None = None,
+) -> Path:
     """Write a complete config whose data paths exist."""
     train = tmp_path / "train.bin"
     heldout = tmp_path / "heldout.bin"
@@ -17,6 +25,14 @@ def write_config(tmp_path: Path, *, seq_len: int = 128, vocab: int = 32768) -> P
     train.write_bytes(b"\0" * 16)
     heldout.write_bytes(b"\0" * 16)
     tokenizer.write_text("{}", encoding="utf-8")
+    extra = ""
+    if weight_qat is not None:
+        extra += f'weight_qat = "{weight_qat}"\n'
+    if ffn_tsct_rank is not None:
+        extra += f"ffn_tsct_rank = {ffn_tsct_rank}\n"
+    for key, value in (loop or {}).items():
+        rendered = str(value).lower() if isinstance(value, bool) else value
+        extra += f"{key} = {rendered}\n"
     config = tmp_path / "config.toml"
     config.write_text(
         f"""
@@ -29,12 +45,13 @@ head_dim = 16
 d_ffn = 256
 vocab = {vocab}
 seq_len = {seq_len}
-
+{extra}
 [data]
 train = "{train}"
 heldout = "{heldout}"
 tokenizer = "{tokenizer}"
 dtype = "uint16"
+kind = "sft"
 
 [train]
 tokens = 1_000_000
@@ -50,6 +67,7 @@ ckpt_every = 500
 grad_clip = 1.0
 bytes_per_token = 4.5
 grad_checkpoint = false
+init_from = "base.pt"
 """,
         encoding="utf-8",
     )
@@ -66,6 +84,7 @@ def test_load_config_parses_every_field(tmp_path: Path) -> None:
     assert config.data.heldout.name == "heldout.bin"
     assert config.data.tokenizer.name == "tokenizer.json"
     assert config.data.dtype == "uint16"
+    assert config.data.kind == "sft"
     assert config.train.tokens == 1_000_000
     assert config.train.batch == 2
     assert config.train.lr == 1e-3
@@ -78,6 +97,7 @@ def test_load_config_parses_every_field(tmp_path: Path) -> None:
     assert config.train.grad_clip == 1.0
     assert config.train.bytes_per_token == 4.5
     assert config.train.grad_checkpoint is False
+    assert config.train.init_from == Path("base.pt")
 
 
 def test_seq_len_zero_is_refused(tmp_path: Path) -> None:
@@ -88,6 +108,15 @@ def test_seq_len_zero_is_refused(tmp_path: Path) -> None:
 def test_wrong_vocab_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="vocab must be 32768"):
         load_config(write_config(tmp_path, vocab=32000))
+
+
+def test_unknown_data_kind_is_refused(tmp_path: Path) -> None:
+    config = write_config(tmp_path).read_text(encoding="utf-8")
+    config = config.replace('kind = "sft"', 'kind = "chat"')
+    path = tmp_path / "kind.toml"
+    path.write_text(config, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"data\.kind must be pretrain or sft"):
+        load_config(path)
 
 
 def test_missing_data_path_is_refused(tmp_path: Path) -> None:
@@ -102,3 +131,86 @@ def test_missing_data_path_is_refused(tmp_path: Path) -> None:
 def test_missing_file_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="config does not exist"):
         load_config(tmp_path / "absent.toml")
+
+
+def test_the_quantisation_slots_default_to_the_dense_arm(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path))
+    assert config.model.weight_qat == "none"
+    assert config.model.ffn_tsct_rank == 0
+
+
+def test_the_quantisation_slots_are_parsed(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, weight_qat="ternary_native", ffn_tsct_rank=16))
+    assert config.model.weight_qat == "ternary_native"
+    assert config.model.ffn_tsct_rank == 16
+
+
+def test_an_unknown_weight_qat_is_refused(tmp_path: Path) -> None:
+    path = write_config(tmp_path, weight_qat="int4")
+    with pytest.raises(ValueError, match=r"weight_qat must be none or ternary_native"):
+        load_config(path)
+
+
+def test_a_negative_tsct_rank_is_refused(tmp_path: Path) -> None:
+    path = write_config(tmp_path, ffn_tsct_rank=-1)
+    with pytest.raises(ValueError, match=r"ffn_tsct_rank must be >= 0"):
+        load_config(path)
+
+
+def test_a_tsct_rank_wider_than_the_short_side_is_refused(tmp_path: Path) -> None:
+    path = write_config(tmp_path, ffn_tsct_rank=65)
+    with pytest.raises(ValueError, match=r"exceeds min\(d_model, d_ffn\)=64"):
+        load_config(path)
+
+
+def test_the_loop_slots_default_to_the_flat_stack(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path))
+    assert config.model.loop_passes == 1
+    assert config.model.adaptive_loop is False
+    assert 0.0 <= config.model.loop_start_frac < config.model.loop_end_frac <= 1.0
+
+
+def test_the_loop_slots_are_parsed(tmp_path: Path) -> None:
+    config = load_config(
+        write_config(
+            tmp_path,
+            loop={
+                "loop_passes": 4,
+                "loop_start_frac": 0.25,
+                "loop_end_frac": 0.75,
+                "adaptive_loop": True,
+                "adaptive_threshold": 0.4,
+                "loop_bias_start": -2.0,
+                "loop_bias_end": 2.5,
+                "loop_log_pass_loss": True,
+            },
+        )
+    )
+    assert config.model.loop_passes == 4
+    assert config.model.adaptive_loop is True
+    assert config.model.adaptive_threshold == 0.4
+    assert config.model.loop_bias_start == -2.0
+    assert config.model.loop_bias_end == 2.5
+    assert config.model.loop_log_pass_loss is True
+
+
+@pytest.mark.parametrize("loop", [{"loop_passes": 0}, {"loop_passes": 9}])
+def test_a_loop_pass_count_outside_one_to_eight_is_refused(
+    tmp_path: Path, loop: dict[str, object]
+) -> None:
+    with pytest.raises(ValueError, match=r"loop_passes must be in \[1, 8\]"):
+        load_config(write_config(tmp_path, loop=loop))
+
+
+def test_an_empty_loop_window_is_refused(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path, loop={"loop_passes": 2, "loop_start_frac": 0.8, "loop_end_frac": 0.8}
+    )
+    with pytest.raises(ValueError, match=r"loop_start_frac must be < loop_end_frac"):
+        load_config(path)
+
+
+def test_an_adaptive_threshold_outside_zero_one_is_refused(tmp_path: Path) -> None:
+    path = write_config(tmp_path, loop={"adaptive_loop": True, "adaptive_threshold": 1.0})
+    with pytest.raises(ValueError, match=r"adaptive_threshold must be in \(0, 1\)"):
+        load_config(path)

@@ -28,6 +28,10 @@ target-version = "py313"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
+[tool.ruff.lint.per-file-ignores]
+# Greek letters are the equation's notation, not prose typos.
+"src/dormouse_train/model/kda.py" = ["RUF002"]
+
 [tool.mypy]
 python_version = "3.13"
 strict = true

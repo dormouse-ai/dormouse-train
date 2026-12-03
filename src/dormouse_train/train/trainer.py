@@ -18,6 +18,7 @@ of the activation memory.
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import torch
 from dormouse_core.counters import Counters
@@ -26,19 +27,16 @@ from dormouse_core.journal import Journal
 
 from ..config import Config
 from ..data.bin import TokenBin
+from ..data.sft import SFTBin
 from ..eval.bpb import bpb, heldout_loss
+from ..model import fused
 from ..model.model import DormouseModel
+from ..optim import build_optimizer
 from .checkpoint import FILENAME, load, save
 from .schedule import lr_at
 from .step import train_step
 
 __all__ = ["Trainer"]
-
-#: AdamW moments for this recipe; 0.95 is the LLM beta2, not torch's 0.999 default.
-BETAS = (0.9, 0.95)
-
-#: Decoupled weight decay; the recipe's 0.1.
-WEIGHT_DECAY = 0.1
 
 
 class Trainer:
@@ -51,8 +49,13 @@ class Trainer:
         device: torch.device | str | None = None,
         steps: int | None = None,
         resume: bool = False,
+        init_from: str | Path | None = None,
     ) -> None:
-        """Bind one config; `steps` overrides the step budget, `resume` loads `ckpt.pt`."""
+        """Bind one config; `steps` overrides the budget, `resume` continues `ckpt.pt`.
+
+        `init_from` warm-starts the weights from another checkpoint without its
+        optimizer state or step count, which is what pretrain → SFT is.
+        """
         self.config = config
         if device is None:
             self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -60,6 +63,7 @@ class Trainer:
             self.device = torch.device(device)
         self.steps = steps
         self.resume = resume
+        self.init_from = init_from
 
     def step_budget(self) -> int:
         """Absolute number of steps this run ends at: override, else tokens / step."""
@@ -86,12 +90,11 @@ class Trainer:
             config.model,
             grad_checkpoint=config.train.grad_checkpoint,
         ).to(self.device)
-        optimizer = torch.optim.AdamW(
-            model.parameters(),
-            lr=config.train.lr,
-            betas=BETAS,
-            weight_decay=WEIGHT_DECAY,
-        )
+        initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
+        if initial is not None:
+            model.load_state_dict(load(initial).model)
+        optimizer = build_optimizer(model, config)
+        engine = type(optimizer).__name__
 
         start = 0
         checkpoint_path = out / FILENAME
@@ -102,11 +105,32 @@ class Trainer:
             start = checkpoint.step
 
         counters = Counters()
+        if config.model.weight_qat == "ternary_native":
+            counters.enable(
+                "ternary_native",
+                counter="ternary_ste_bwd",
+                why="the ternary read must train through its straight-through estimator",
+            )
         if config.train.grad_checkpoint:
             counters.enable(
                 "grad_checkpoint",
                 counter="ckpt_blocks",
                 why="each block is recomputed in the backward",
+            )
+        if engine == "AdamW8Bit":
+            # The torch 8-bit engine reports its own step; `optim_steps` is every
+            # optimizer's count and cannot prove this one ran. bitsandbytes owns its
+            # step and is journaled through `optimizer_engine` instead.
+            counters.enable(
+                "adamw8bit",
+                counter="eightbit_steps",
+                why="the moments are quantised every step instead of kept in fp32",
+            )
+        if self.device.type == "cuda" and fused.available():
+            counters.enable(
+                "fused",
+                counter=fused.kernel_counter() or "fused_norm_bwd",
+                why="the Triton path is on; zero would mean the kernel never ran",
             )
         journal.write(
             "start",
@@ -116,31 +140,59 @@ class Trainer:
             steps=total,
             start_step=start,
             device=str(self.device),
+            optimizer=config.train.optimizer,
+            optimizer_engine=engine,
             grad_checkpoint=config.train.grad_checkpoint,
+            init_from=None if initial is None else str(initial),
         )
 
-        train_bin = TokenBin(config.data.train, config.data.dtype)
-        heldout_bin = TokenBin(config.data.heldout, config.data.dtype)
+        sft = config.data.kind == "sft"
+        train_bin: TokenBin | SFTBin
+        heldout_bin: TokenBin | SFTBin
+        if sft:
+            train_bin = SFTBin.from_tokenizer(
+                config.data.train, config.data.tokenizer, config.data.dtype
+            )
+            heldout_bin = SFTBin.from_tokenizer(
+                config.data.heldout, config.data.tokenizer, config.data.dtype
+            )
+            counters.enable(
+                "sft_mask",
+                counter="sft_tokens",
+                why="the loss covers assistant turns only",
+            )
+        else:
+            train_bin = TokenBin(config.data.train, config.data.dtype)
+            heldout_bin = TokenBin(config.data.heldout, config.data.dtype)
         for step in range(start, total):
-            lr = lr_at(
+            model.set_loop_progress(step / total)
+            fraction = lr_at(
                 step,
                 total,
-                config.train.lr,
+                1.0,
                 schedule=config.train.schedule,
                 warmup=config.train.warmup,
             )
             for group in optimizer.param_groups:
-                group["lr"] = lr
+                group["lr"] = group.get("peak_lr", config.train.lr) * fraction
+            lr = optimizer.param_groups[0]["lr"]
             began = time.perf_counter()
-            x, y = train_bin.batch(
-                step, config.train.batch, config.model.seq_len, config.train.seed
-            )
+            mask: torch.Tensor | None = None
+            if isinstance(train_bin, SFTBin):
+                x, y, mask = train_bin.batch_masked(
+                    step, config.train.batch, config.model.seq_len, config.train.seed
+                )
+            else:
+                x, y = train_bin.batch(
+                    step, config.train.batch, config.model.seq_len, config.train.seed
+                )
             result = train_step(
                 model,
                 optimizer,
                 x.to(self.device),
                 y.to(self.device),
                 clip=config.train.grad_clip,
+                mask=None if mask is None else mask.to(self.device),
                 counters=counters,
             )
             counters.check()
@@ -154,6 +206,7 @@ class Trainer:
                 step_s=round(step_s, 4),
                 tok_s=round(result.tokens / step_s, 1),
                 tokens=result.tokens,
+                loop_pass_loss=model.last_pass_losses or None,
             )
             done = step + 1
             if done % config.train.eval_every == 0 or done == total:

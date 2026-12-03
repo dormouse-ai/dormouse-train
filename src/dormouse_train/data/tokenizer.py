@@ -35,3 +35,10 @@ class Tokenizer:
     def decode(self, ids: list[int]) -> str:
         """Decode ids, keeping special tokens so `decode(encode(x)) == x`."""
         return self._inner.decode(ids, skip_special_tokens=False)
+
+    def token_to_id(self, token: str) -> int:
+        """Return the id of one reserved spelling, naming it when absent."""
+        value = self._inner.token_to_id(token)
+        if value is None:
+            raise ValueError(f"tokenizer has no {token!r}")
+        return value

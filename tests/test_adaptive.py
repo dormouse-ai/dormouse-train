@@ -1,0 +1,318 @@
+"""MoD and MoR: routing, capacity, the router's gradient, skip semantics, counters.
+
+The checks are the ones a routed stack fails silently. A router that selects k
+tokens but a block that runs all of them, a skipped token that is not bit-identical
+to its input, an auxiliary loss that never reaches the router, a recursion count
+that is plausible but wrong, and a `forward_with_kv` that is a different attention
+than the dense pass all pass a loss curve. Each has a counter or an equality here.
+"""
+
+from __future__ import annotations
+
+import pytest
+import torch
+from dormouse_core.counters import Counters
+from dormouse_core.errors import LoudError
+from torch.nn import functional as F
+
+from dormouse_train.config import ModelConfig
+from dormouse_train.model import DormouseModel
+from dormouse_train.model.block import Block
+from dormouse_train.model.mod import MoDBlock, MoDRouter
+from dormouse_train.model.mor import MoRRouter, run_mor, select_by_confidence
+
+SMALL = dict(
+    layers=4,
+    d_model=32,
+    n_heads=4,
+    n_kv_heads=2,
+    head_dim=8,
+    d_ffn=64,
+    vocab=512,
+    seq_len=16,
+)
+
+
+def config(**overrides: object) -> ModelConfig:
+    """The small stack with one mechanism switched on."""
+    return ModelConfig(**{**SMALL, **overrides})  # type: ignore[arg-type]
+
+
+# ------------------------------------------------------------------------- MoD
+
+
+def test_mod_router_at_capacity_one_is_a_permutation_of_every_token() -> None:
+    """Capacity 1.0 routes all `seq` tokens; the index is an order, not a subset."""
+    torch.manual_seed(0)
+    router = MoDRouter(d_model=16, capacity=1.0)
+    h = torch.randn(2, 8, 16)
+    index, probability, aux = router(h)
+    assert index.shape == (2, 8)
+    assert torch.equal(index.sort(dim=1).values, torch.arange(8).expand(2, 8))
+    assert probability.shape == (2, 8)
+    assert torch.isfinite(aux)
+
+
+def test_mod_capacity_rounds_to_the_kernel_tile() -> None:
+    """A fractional capacity picks `round(C·S)`, then a whole tile, then the window."""
+    assert MoDRouter(16, capacity=0.5).plan(10) == 5
+    assert MoDRouter(16, capacity=0.3, multiple=4).plan(10) == 4
+    assert MoDRouter(16, capacity=0.5, multiple=4).plan(10) == 4
+    assert MoDRouter(16, capacity=1.0).plan(10) == 10
+    assert MoDRouter(16, capacity=0.1, multiple=8).plan(10) == 8
+
+
+def test_mod_top_k_matches_the_router_scores() -> None:
+    torch.manual_seed(1)
+    router = MoDRouter(d_model=16, capacity=0.5)
+    h = torch.randn(2, 10, 16)
+    index, probability, _ = router(h)
+    want = probability.topk(5, dim=1).indices
+    assert torch.equal(index, want)
+    assert index.unique(dim=1).shape == (2, 5)
+
+
+def test_mod_auxiliary_loss_reaches_the_router() -> None:
+    """The BCE is the router regulariser; a detached target with no gradient is dead."""
+    torch.manual_seed(2)
+    router = MoDRouter(d_model=16, capacity=0.5)
+    h = torch.randn(2, 8, 16)
+    _, _, aux = router(h)
+    aux.backward()
+    grad = router.linear.weight.grad
+    assert grad is not None
+    assert torch.isfinite(grad).all()
+    assert float(grad.abs().sum()) > 0.0
+
+
+def test_mod_skipped_tokens_are_bit_identical_to_the_input() -> None:
+    torch.manual_seed(3)
+    block = MoDBlock(config(mod_capacity=0.25), "gqa")
+    x = torch.randn(2, 16, SMALL["d_model"])
+    stream, _ = block(x)
+    index = block.router(x)[0]
+    mask = torch.zeros(2, 16, dtype=torch.bool).scatter(1, index, True)
+    assert torch.equal(stream[~mask], x[~mask])
+    assert not torch.equal(stream[mask], x[mask])
+
+
+def test_mod_block_reports_tokens_and_skips() -> None:
+    torch.manual_seed(4)
+    block = MoDBlock(config(mod_capacity=0.5), "gqa")
+    x = torch.randn(2, 16, SMALL["d_model"])
+    counters = Counters()
+    block(x, counters)
+    assert counters.counts["mod_tokens"] == 2 * 8
+    assert counters.counts["mod_skipped"] == 2 * 8
+
+
+def test_mod_stack_forward_is_finite_and_counted() -> None:
+    torch.manual_seed(5)
+    model = DormouseModel(config(mod=True, mod_capacity=0.5, mod_every=2))
+    x = torch.randint(0, SMALL["vocab"], (2, 16))
+    y = torch.randint(0, SMALL["vocab"], (2, 16))
+    counters = Counters()
+    loss = model.loss(x, y, counters=counters)
+    loss.backward()
+    counters.check()
+    # Two routed blocks of four, at half capacity.
+    assert counters.counts["mod_tokens"] == 2 * 8 * 2
+    assert counters.counts["mod_skipped"] == 2 * 8 * 2
+    assert len(model._aux) == 2
+    for name, param in model.named_parameters():
+        assert param.grad is not None, name
+        assert torch.isfinite(param.grad).all(), name
+
+
+def test_mod_capacity_one_skips_nothing() -> None:
+    torch.manual_seed(6)
+    model = DormouseModel(config(mod=True, mod_capacity=1.0, mod_every=2))
+    counters = Counters()
+    with torch.no_grad():
+        model(torch.randint(0, SMALL["vocab"], (2, 16)), counters)
+    assert counters.counts["mod_skipped"] == 0
+    assert counters.counts["mod_tokens"] == 2 * 16 * 2
+
+
+def test_mod_capacity_one_runs_the_block_in_the_original_order() -> None:
+    """The dense arm feeds `x` to the block unchanged; top-k is not a permutation."""
+    torch.manual_seed(15)
+    block = MoDBlock(config(mod_capacity=1.0), "gqa")
+    x = torch.randn(2, 16, SMALL["d_model"])
+    with torch.no_grad():
+        stream, _ = block(x)
+        written = block.block(x)
+        _, probability, _ = block.router(x)
+    want = x + probability.unsqueeze(-1) * (written - x)
+    assert torch.allclose(stream, want, atol=1e-6), (stream - want).abs().max()
+
+
+def test_mod_kda_refuses_a_window_shorter_than_its_tile() -> None:
+    """Rounding to a KDA chunk must fail by name, not reach KDA with a bad length."""
+    router = MoDRouter(16, capacity=0.5, multiple=8)
+    with pytest.raises(LoudError, match="shorter than the KDA tile"):
+        router.plan(4)
+
+
+# ------------------------------------------------------------------------- MoR
+
+
+def test_mor_router_balance_is_the_bce_it_claims() -> None:
+    torch.manual_seed(7)
+    router = MoRRouter(d_model=16, passes=3)
+    score = torch.rand(2, 8, requires_grad=True)
+    target = (torch.rand(2, 8) > 0.5).to(score.dtype)
+    want = F.binary_cross_entropy(score.clamp(1e-6, 1.0 - 1e-6), target)
+    assert torch.allclose(router.balance(score, target), want)
+    want.backward()
+    assert score.grad is not None
+    assert float(score.grad.abs().sum()) > 0.0
+
+
+def test_mor_selects_the_top_k_among_the_active_tokens() -> None:
+    score = torch.tensor([[0.9, 0.1, 0.8, 0.2, 0.7]])
+    active = torch.tensor([[False, True, True, True, True]])
+    index = select_by_confidence(score, active, 2)
+    assert index.tolist() == [[2, 4]]
+
+
+def test_mor_select_refuses_a_budget_outside_the_window() -> None:
+    score = torch.rand(1, 4)
+    active = torch.ones(1, 4, dtype=torch.bool)
+    with pytest.raises(LoudError, match="token budget"):
+        select_by_confidence(score, active, 5)
+    with pytest.raises(LoudError, match="disagree"):
+        select_by_confidence(torch.rand(1, 3), active, 2)
+
+
+def test_forward_with_kv_matches_the_dense_block_on_the_same_state() -> None:
+    """Same K/V in, same queries in: the cached path must be the dense attention."""
+    torch.manual_seed(8)
+    model = DormouseModel(config(layers=2))
+    model.eval()
+    block: Block = model.blocks[0]  # type: ignore[assignment]
+    x = torch.randn(2, 16, SMALL["d_model"])
+    positions = torch.arange(16).expand(2, 16)
+    with torch.no_grad():
+        kv = block.project_kv(x)
+        cached = block.forward_with_kv(x, kv, positions)
+        dense = block(x)
+    assert torch.allclose(cached, dense, atol=1e-6), (cached - dense).abs().max()
+
+
+def test_forward_with_kv_restores_the_original_positions() -> None:
+    """A compacted query subset attends as if it sat at its original indices."""
+    torch.manual_seed(9)
+    model = DormouseModel(config(layers=2))
+    model.eval()
+    block: Block = model.blocks[0]  # type: ignore[assignment]
+    x = torch.randn(2, 16, SMALL["d_model"])
+    picked = torch.tensor([0, 2, 5, 9])
+    positions = picked.expand(2, -1)
+    with torch.no_grad():
+        kv = block.project_kv(x)
+        cached = block.forward_with_kv(x[:, picked], kv, positions)
+        dense = block(x)[:, picked]
+    assert torch.allclose(cached, dense, atol=1e-6), (cached - dense).abs().max()
+
+
+def test_mor_recursion_counts_are_one_plus_survived_passes() -> None:
+    torch.manual_seed(10)
+    model = DormouseModel(config(mor=True, loop_passes=3))
+    counters = Counters()
+    with torch.no_grad():
+        model(torch.randint(0, SMALL["vocab"], (2, 16)), counters)
+    recursions = model.last_recursion_count
+    assert recursions is not None
+    assert recursions.shape == (2, 16)
+    assert int(recursions.min()) == 1
+    assert int(recursions.max()) == 3
+    # One pass serves every token, the next two serve decreasing budgets.
+    assert int(recursions.sum()) == 2 * (16 + round(16 * 2 / 3) + round(16 * 1 / 3))
+    counters.check()
+    assert counters.counts["mor_fwd"] == 2
+    assert counters.counts["mor_kv_shared"] == 4
+    assert counters.counts["mor_tokens"] + counters.counts["mor_skip"] == 2 * 16 * 2
+
+
+def test_mor_auxiliary_losses_reach_the_router_through_the_stack() -> None:
+    torch.manual_seed(11)
+    model = DormouseModel(config(mor=True, loop_passes=2, mor_aux_coef=0.1))
+    x = torch.randint(0, SMALL["vocab"], (2, 16))
+    y = torch.randint(0, SMALL["vocab"], (2, 16))
+    model.loss(x, y).backward()
+    assert len(model._aux) == 1
+    router = model.mor_router
+    assert router is not None
+    grad = router.routers[0].weight.grad  # type: ignore[union-attr]
+    assert grad is not None
+    assert torch.isfinite(grad).all()
+    assert float(grad.abs().sum()) > 0.0
+    assert model.last_recursion_count is not None
+
+
+def test_mor_kda_window_falls_back_to_recompute() -> None:
+    """A KDA window has no K/V to share; the counter must say so, not claim zero work."""
+    torch.manual_seed(12)
+    model = DormouseModel(
+        config(
+            mor=True,
+            loop_passes=2,
+            attn_pattern=("gqa", "kda", "gqa", "kda"),
+            kda_chunk=8,
+        )
+    )
+    counters = Counters()
+    with torch.no_grad():
+        model(torch.randint(0, SMALL["vocab"], (2, 16)), counters)
+    counters.check()
+    assert counters.counts["mor_kv_shared"] == 0
+    assert counters.counts["kda_fwd"] > 0
+
+
+def test_mor_refuses_a_router_that_disagrees_with_the_loop() -> None:
+    torch.manual_seed(13)
+    model = DormouseModel(config(mor=True, loop_passes=3))
+    window = list(model.blocks[model.loop_start : model.loop_end])
+    router = model.mor_router
+    assert router is not None
+    h = torch.randn(2, 16, SMALL["d_model"])
+    inputs = [torch.randn(2, 16, SMALL["d_model"]) for _ in window]
+    with pytest.raises(LoudError, match="does not match"):
+        run_mor(h, window, router, inputs, passes=2)
+    with pytest.raises(LoudError, match="first-pass inputs"):
+        run_mor(h, window, router, inputs[:-1], passes=3)
+
+
+def test_mor_needs_an_extra_pass_in_the_config() -> None:
+    with pytest.raises(LoudError, match="mor needs"):
+        DormouseModel(config(mor=True, loop_passes=1))
+
+
+def test_mor_arm_holds_no_loop_gate_parameters() -> None:
+    """MoR routes per token; a blended loop gate would be parameters nothing reads."""
+    model = DormouseModel(config(mor=True, loop_passes=2))
+    assert model.loop_gates is None
+    assert not any(name.startswith("loop_gates") for name in model.state_dict())
+
+
+def test_mod_and_the_loop_compose_inside_the_window() -> None:
+    """A routed block in the loop window routes again on the extra pass."""
+    torch.manual_seed(14)
+    model = DormouseModel(config(mod=True, mod_capacity=0.5, mod_every=2, loop_passes=2))
+    x = torch.randint(0, SMALL["vocab"], (2, 16))
+    y = torch.randint(0, SMALL["vocab"], (2, 16))
+    counters = Counters()
+    model.loss(x, y, counters=counters).backward()
+    counters.check()
+    # Four layers, window [1, 3): block 2 is routed on both passes, block 0 once.
+    assert counters.counts["loop_fwd"] == 1
+    assert counters.counts["mod_tokens"] == 2 * 8 * 3
+    assert counters.counts["mod_skipped"] == 2 * 8 * 3
+    for index in (0, 2):
+        block = model.blocks[index]
+        assert isinstance(block, MoDBlock)
+        grad = block.router.linear.weight.grad
+        assert grad is not None
+        assert torch.isfinite(grad).all()
+        assert float(grad.abs().sum()) > 0.0

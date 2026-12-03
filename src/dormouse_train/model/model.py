@@ -29,21 +29,24 @@ nothing to recompute for.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import cast
 
 import torch
 from dormouse_core.counters import Counters
+from dormouse_core.errors import LoudError
 from torch import nn
-from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from ..config import ModelConfig
+from ..config import ModelConfig, expand_pattern
+from . import fused
 from .block import Block, RMSNorm
+from .loops import GATE_FLOOR, LoopGates
+from .loss import LOSS_CHUNK, chunked_loss
+from .mod import MoDBlock
+from .mor import MoRRouter, run_mor
 
 __all__ = ["DormouseModel"]
-
-#: Tokens per cross-entropy chunk: 256 MiB of fp32 logits at vocab 32 768.
-LOSS_CHUNK = 2048
 
 
 class DormouseModel(nn.Module):
@@ -54,12 +57,63 @@ class DormouseModel(nn.Module):
         super().__init__()
         self.config = config
         self.grad_checkpoint = grad_checkpoint
+        self.loop_passes = int(config.loop_passes)
+        self.adaptive_loop = bool(config.adaptive_loop)
+        self.adaptive_threshold = float(config.adaptive_threshold)
+        self.log_pass_loss = bool(config.loop_log_pass_loss)
+        self.last_pass_losses: list[float] = []
+        self.loop_start = round(config.loop_start_frac * config.layers)
+        self.loop_end = max(self.loop_start + 1, round(config.loop_end_frac * config.layers))
+        self.loop_start = min(self.loop_start, config.layers - 1)
+        self.loop_end = min(self.loop_end, config.layers)
+        self.mod = bool(config.mod)
+        self.mor = bool(config.mor)
+        self.loop_gates: LoopGates | None = None
+        if self.loop_passes > 1:
+            if not (0.0 <= config.loop_start_frac < config.loop_end_frac <= 1.0):
+                raise LoudError(
+                    f"loop window [{config.loop_start_frac}, {config.loop_end_frac}] "
+                    "is empty or outside the stack",
+                    "set loop_start_frac < loop_end_frac, both in [0, 1]",
+                )
+            if not self.mor:
+                # The MoR arm routes per token; a blended loop gate would be dead weight.
+                self.loop_gates = LoopGates(config.d_model, self.loop_passes)
+                self.loop_gates.set_exposure(float(config.loop_bias_end))
+        self.mod_aux_coef = float(config.mod_aux_coef)
+        self.mor_aux_coef = float(config.mor_aux_coef)
+        if self.mor and self.loop_passes < 2:
+            raise LoudError(
+                f"mor needs an extra pass, got loop_passes={self.loop_passes}",
+                "set loop_passes >= 2 when mor is on",
+            )
+        self.mor_router: MoRRouter | None = None
+        if self.mor:
+            self.mor_router = MoRRouter(config.d_model, self.loop_passes)
+        self._aux: list[tuple[torch.Tensor, float]] = []
+        self._mor_inputs: list[torch.Tensor] = []
+        self.last_recursion_count: torch.Tensor | None = None
         self.embed = nn.Embedding(config.vocab, config.d_model)
         nn.init.normal_(self.embed.weight, std=1.0 / math.sqrt(config.d_model))
-        self.blocks = nn.ModuleList(Block(config) for _ in range(config.layers))
+        kinds = expand_pattern(config.attn_pattern, config.layers)
+        self.blocks = nn.ModuleList(
+            MoDBlock(config, kind)
+            if self.mod and index % config.mod_every == 0
+            else Block(config, kind)
+            for index, kind in enumerate(kinds)
+        )
         self.norm = RMSNorm(config.d_model)
         self.head = nn.Linear(config.d_model, config.vocab, bias=False)
         self.head.weight = self.embed.weight
+
+    def set_loop_progress(self, fraction: float) -> None:
+        """Move the gate's exposure bias from `loop_bias_start` to `loop_bias_end`."""
+        if self.loop_gates is None:
+            return
+        progress = min(max(float(fraction), 0.0), 1.0)
+        start = float(self.config.loop_bias_start)
+        end = float(self.config.loop_bias_end)
+        self.loop_gates.set_exposure(start + (end - start) * progress)
 
     def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
         """`x [batch, seq]` token ids → `logits [batch, seq, vocab]`."""
@@ -70,29 +124,153 @@ class DormouseModel(nn.Module):
         x: torch.Tensor,
         y: torch.Tensor,
         *,
+        mask: torch.Tensor | None = None,
         chunk: int = LOSS_CHUNK,
         counters: Counters | None = None,
     ) -> torch.Tensor:
-        """Mean token-level cross-entropy of `y` under the stack, logits in chunks."""
-        hidden = self._hidden(x, counters).reshape(-1, self.config.d_model)
-        targets = y.reshape(-1)
-        total = hidden.new_zeros((), dtype=torch.float32)
-        for start in range(0, hidden.shape[0], chunk):
-            logits = cast(torch.Tensor, self.head(hidden[start : start + chunk]))
-            total = total + F.cross_entropy(logits, targets[start : start + chunk], reduction="sum")
-        return total / hidden.shape[0]
+        """Mean token-level cross-entropy of `y` under the stack, logits in chunks.
 
-    def _hidden(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
+        With `mask [batch, seq]` only the true positions enter the mean, which is how
+        the SFT path supervises assistant turns instead of prompts and role markers.
+        """
+        self.last_pass_losses = []
+        pass_sink: Callable[[int, torch.Tensor], None] | None = None
+        if self.log_pass_loss:
+            targets = y.reshape(-1)
+            weights = None if mask is None else mask.reshape(-1).to(torch.float32)
+
+            def _record(pass_index: int, hidden: torch.Tensor) -> None:
+                with torch.no_grad():
+                    flat = self.norm(hidden.detach()).reshape(-1, self.config.d_model)
+                    value = chunked_loss(self.head, flat, targets, weights=weights, chunk=chunk)
+                    self.last_pass_losses.append(float(value))
+                    if counters is not None:
+                        counters.count("loop_loss")
+
+            pass_sink = _record
+        hidden = self._hidden(x, counters, pass_sink).reshape(-1, self.config.d_model)
+        if mask is None:
+            value = chunked_loss(self.head, hidden, y.reshape(-1), chunk=chunk)
+        else:
+            weights = mask.reshape(-1).to(torch.float32)
+            value = chunked_loss(self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk)
+        if self.training:
+            for aux, coefficient in self._aux:
+                value = value + coefficient * aux
+        return value
+
+    def _hidden(
+        self,
+        x: torch.Tensor,
+        counters: Counters | None = None,
+        on_pass: Callable[[int, torch.Tensor], None] | None = None,
+    ) -> torch.Tensor:
         """`x [batch, seq]` → the final normalised stream `[batch, seq, d_model]`."""
+        self._aux = []
+        self._mor_inputs = []
+        self.last_recursion_count = None
+        if counters is not None:
+            if self.loop_passes > 1:
+                counters.enable(
+                    "loop",
+                    counter="loop_fwd",
+                    why="K>1: every extra pass through the middle window must run",
+                )
+            if self.mod:
+                counters.enable(
+                    "mod",
+                    counter="mod_tokens",
+                    why="each routed block must report the tokens it processed",
+                )
+            if self.mor:
+                counters.enable(
+                    "mor",
+                    counter="mor_fwd",
+                    why="each adaptive recursion must report the tokens it kept",
+                )
         h = cast(torch.Tensor, self.embed(x))
-        for block in self.blocks:
+        for index, block in enumerate(self.blocks):
+            if self.mor and self.loop_start <= index < self.loop_end:
+                self._mor_inputs.append(h)
             if self.grad_checkpoint and torch.is_grad_enabled():
                 if counters is not None:
                     counters.count("ckpt_blocks")
-                h = cast(
-                    torch.Tensor,
-                    checkpoint(block, h, counters, use_reentrant=False),
-                )
+                outcome = checkpoint(block, h, counters, use_reentrant=False)
             else:
-                h = block(h, counters)
+                outcome = block(h, counters)
+            if isinstance(block, MoDBlock):
+                stream, aux = cast(tuple[torch.Tensor, torch.Tensor], outcome)
+                h = stream
+                self._aux.append((aux, self.mod_aux_coef))
+            else:
+                h = cast(torch.Tensor, outcome)
+            if index + 1 == self.loop_end and self.loop_passes > 1:
+                if self.mor:
+                    h = self._run_mor(h, counters, on_pass)
+                else:
+                    h = self._run_loop(h, counters, on_pass)
         return cast(torch.Tensor, self.norm(h))
+
+    def _run_loop(
+        self,
+        h: torch.Tensor,
+        counters: Counters | None,
+        on_pass: Callable[[int, torch.Tensor], None] | None,
+    ) -> torch.Tensor:
+        """Run the middle window `loop_passes - 1` extra times, gate-blended."""
+        gates = self.loop_gates
+        assert gates is not None
+        adaptive = self.adaptive_loop and not torch.is_grad_enabled()
+        for pass_index in range(self.loop_passes - 1):
+            score = gates.score(h, pass_index)
+            beta = score.clamp(GATE_FLOOR, 1.0)
+            if counters is not None:
+                counters.count("loop_fwd")
+                if beta.requires_grad:
+
+                    def _bwd(grad: torch.Tensor, c: Counters = counters) -> torch.Tensor:
+                        c.count("loop_bwd")
+                        return grad
+
+                    # torch 2.15 ships `Tensor.register_hook` without annotations.
+                    beta.register_hook(_bwd)  # type: ignore[no-untyped-call]
+            inner = h
+            for block in self.blocks[self.loop_start : self.loop_end]:
+                if isinstance(block, MoDBlock):
+                    inner, aux = cast(tuple[torch.Tensor, torch.Tensor], block(inner, counters))
+                    self._aux.append((aux, self.mod_aux_coef))
+                else:
+                    inner = block(inner, counters)
+            h = fused.residual_scale(h, inner - h, beta, counters)
+            passes = pass_index + 1
+            if on_pass is not None:
+                on_pass(pass_index, h)
+            low = float(score.detach().mean()) < self.adaptive_threshold
+            if adaptive and low and passes < self.loop_passes - 1:
+                break
+        return h
+
+    def _run_mor(
+        self,
+        h: torch.Tensor,
+        counters: Counters | None,
+        on_pass: Callable[[int, torch.Tensor], None] | None,
+    ) -> torch.Tensor:
+        """Route the middle window's extra passes per token, sharing first-pass KV."""
+        router = self.mor_router
+        assert router is not None
+        window = cast(list[Block], list(self.blocks[self.loop_start : self.loop_end]))
+        stream, auxes, recursions = run_mor(
+            h,
+            window,
+            router,
+            self._mor_inputs,
+            passes=self.loop_passes,
+            counters=counters,
+            adaptive=self.adaptive_loop,
+            threshold=self.adaptive_threshold,
+            on_pass=on_pass,
+        )
+        self._aux.extend((aux, self.mor_aux_coef) for aux in auxes)
+        self.last_recursion_count = recursions
+        return stream

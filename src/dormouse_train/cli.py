@@ -9,7 +9,8 @@ from pathlib import Path
 
 import torch
 
-from dormouse_train.config import Config, load_config
+from dormouse_train.config import Config
+from dormouse_train.config_load import load_config
 from dormouse_train.data.bin import TokenBin
 from dormouse_train.eval.bpb import bpb, heldout_loss
 from dormouse_train.model.model import DormouseModel
@@ -32,6 +33,7 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--steps", type=int, default=None, help="absolute step budget")
     train.add_argument("--resume", action="store_true", help="continue from ckpt.pt")
     train.add_argument("--device", default=DEFAULT_DEVICE)
+    train.add_argument("--init-from", type=Path, default=None, help="warm start from ckpt.pt")
     evaluate = commands.add_parser("eval")
     evaluate.add_argument("--config", type=Path, required=True)
     evaluate.add_argument("--checkpoint", type=Path, default=None)
@@ -77,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
             device=args.device,
             steps=args.steps,
             resume=args.resume,
+            init_from=args.init_from,
         ).run()
         return 0
     checkpoint = args.checkpoint or config.train.out / FILENAME

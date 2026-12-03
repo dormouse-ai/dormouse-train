@@ -142,6 +142,61 @@ class GQA(nn.Module):
         cos, sin = self.cos[:seq].to(x.dtype), self.sin[:seq].to(x.dtype)
         return self._rotate(q, cos, sin), self._rotate(k, cos, sin), v
 
+    def project_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Rotated keys and values `[batch, n_kv_heads, seq, head_dim]` for sharing."""
+        batch, seq, _ = x.shape
+        k = self.k_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
+        v = self.v_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
+        cos, sin = self.cos[:seq].to(x.dtype), self.sin[:seq].to(x.dtype)
+        return self._rotate(k, cos, sin), v
+
+    def attend_from(
+        self,
+        x: torch.Tensor,
+        kv: tuple[torch.Tensor, torch.Tensor],
+        positions: torch.Tensor,
+        counters: Counters | None = None,
+    ) -> torch.Tensor:
+        """Queries at `positions` attend to cached `kv` of the first pass.
+
+        `x [batch, q, d_model]` and `positions [batch, q]` hold original indices;
+        `kv` is `[batch, n_kv_heads, seq, head_dim]` from `project_kv`. The mask
+        keeps a query causal with respect to the cached sequence.
+        """
+        batch, seq, _ = x.shape
+        k, v = kv
+        if positions.shape != (batch, seq):
+            raise LoudError(
+                f"positions {tuple(positions.shape)} do not match queries {tuple(x.shape)}",
+                "one original position per query token",
+            )
+        if k.shape[0] != batch or v.shape[0] != batch:
+            raise LoudError(
+                f"cached KV batch={k.shape[0]} does not match queries batch={batch}",
+                "share KV only inside one sequence batch",
+            )
+        q = self.q_proj(x).view(batch, seq, self.n_heads, self.head_dim).transpose(1, 2)
+        cos = self.cos[positions].to(x.dtype).unsqueeze(1)
+        sin = self.sin[positions].to(x.dtype).unsqueeze(1)
+        q = self._rotate(q, cos, sin)
+        key_pos = torch.arange(k.shape[-2], device=x.device)
+        mask = (key_pos.view(1, 1, -1) <= positions.unsqueeze(-1)).unsqueeze(1)
+        out = F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            attn_mask=mask,
+            scale=self.scale,
+            enable_gqa=self.n_kv_heads != self.n_heads,
+        )
+        y = cast(
+            torch.Tensor,
+            self.o_proj(out.transpose(1, 2).reshape(batch, seq, self.d_kv)),
+        )
+        if counters is not None:
+            counters.count("gqa_fwd", batch * seq)
+        return y
+
     @staticmethod
     def _rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
         """Rotate adjacent channel pairs of `x [b, h, t, head_dim]` by absolute position."""

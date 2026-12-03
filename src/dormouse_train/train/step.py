@@ -22,6 +22,8 @@ from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 
 from ..model.model import DormouseModel
+from ..model.quant import take_ste_backward
+from ..optim.eightbit import take_8bit_steps
 
 __all__ = ["StepResult", "train_step"]
 
@@ -42,6 +44,7 @@ def train_step(
     y: torch.Tensor,
     *,
     clip: float,
+    mask: torch.Tensor | None = None,
     counters: Counters | None = None,
 ) -> StepResult:
     """Take one optimizer step on `x`/`y [batch, seq]` and report loss, norm, tokens."""
@@ -58,13 +61,21 @@ def train_step(
         dtype=torch.bfloat16,
         enabled=device.type == "cuda",
     ):
-        loss = model.loss(x, y, counters=counters)
+        loss = model.loss(x, y, mask=mask, counters=counters)
     loss.backward()  # type: ignore[no-untyped-call]
+    if counters is not None:
+        #: The STE backward is the proof that the ternary forward was trained, not a
+        #: dense read under a ternary name. Read after backward, where it is produced.
+        counters.count("ternary_ste_bwd", take_ste_backward())
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
     optimizer.step()
     tokens = int(x.numel())
     if counters is not None:
+        counters.count("eightbit_steps", take_8bit_steps())
+        counters.count("optim_steps")
         counters.count("fwd", tokens)
         counters.count("bwd", tokens)
         counters.count("clip")
+        if mask is not None:
+            counters.count("sft_tokens", int(mask.sum()))
     return StepResult(loss=float(loss.detach()), grad_norm=float(norm), tokens=tokens)

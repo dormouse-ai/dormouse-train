@@ -2,6 +2,8 @@
 
 from dormouse_train.model.block import Block, RMSNorm, SwiGLU
 from dormouse_train.model.gqa import GQA
+from dormouse_train.model.kda import KDA
 from dormouse_train.model.model import DormouseModel
+from dormouse_train.model.projections import LatentProjections
 
-__all__ = ["GQA", "Block", "DormouseModel", "RMSNorm", "SwiGLU"]
+__all__ = ["GQA", "KDA", "Block", "DormouseModel", "LatentProjections", "RMSNorm", "SwiGLU"]

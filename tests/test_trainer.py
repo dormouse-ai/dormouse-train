@@ -7,9 +7,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
+from tokenizers import Tokenizer as HFTokenizer
+from tokenizers import models
 
 from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
-from dormouse_train.train.checkpoint import load
+from dormouse_train.model.model import DormouseModel
+from dormouse_train.train.checkpoint import load, save
 from dormouse_train.train.trainer import Trainer
 
 MODEL = ModelConfig(
@@ -24,7 +28,16 @@ MODEL = ModelConfig(
 )
 
 
-def tiny_config(tmp_path: Path, *, name: str = "run", steps: int = 4) -> Config:
+def tiny_config(
+    tmp_path: Path,
+    *,
+    name: str = "run",
+    steps: int = 4,
+    kind: str = "pretrain",
+    init_from: Path | None = None,
+    lr: float = 1e-3,
+    optimizer: str = "adamw",
+) -> Config:
     """A four-step config over deterministic tokens written next to the run."""
     data = tmp_path / "data"
     data.mkdir(exist_ok=True)
@@ -39,11 +52,12 @@ def tiny_config(tmp_path: Path, *, name: str = "run", steps: int = 4) -> Config:
             heldout=heldout,
             tokenizer=data / "tokenizer.json",
             dtype="uint16",
+            kind=kind,
         ),
         train=TrainConfig(
             tokens=steps * 2 * MODEL.seq_len,
             batch=2,
-            lr=1e-3,
+            lr=lr,
             warmup=0.0,
             schedule="wsd",
             seed=7,
@@ -54,6 +68,8 @@ def tiny_config(tmp_path: Path, *, name: str = "run", steps: int = 4) -> Config:
             grad_clip=1.0,
             bytes_per_token=4.0,
             grad_checkpoint=True,
+            init_from=init_from,
+            optimizer=optimizer,
         ),
     )
 
@@ -86,6 +102,15 @@ def test_two_steps_write_journal_checkpoint_and_bpb(tmp_path: Path) -> None:
     assert 0.0 < float(evals[-1]["bpb"]) < 16.0
 
 
+def test_adamw8bit_step_reports_the_engine_that_ran(tmp_path: Path) -> None:
+    """The run only completes if `AdamW8Bit.step` itself counted the quantised moments."""
+    config = tiny_config(tmp_path, name="8bit", optimizer="adamw8bit")
+    Trainer(config, steps=2, device="cpu").run()
+    start = next(r for r in records(config) if r["kind"] == "start")
+    assert start["optimizer_engine"] == "AdamW8Bit"
+    assert load(config.train.out / "ckpt.pt").step == 2
+
+
 def test_resume_continues_the_same_trajectory(tmp_path: Path) -> None:
     full_config = tiny_config(tmp_path, name="full")
     split_config = tiny_config(tmp_path, name="split")
@@ -99,3 +124,80 @@ def test_resume_continues_the_same_trajectory(tmp_path: Path) -> None:
     assert step_losses(split_config) == pytest.approx(step_losses(full_config), abs=1e-6)
     assert [r["step"] for r in records(split_config) if r["kind"] == "step"] == [0, 1, 2, 3]
     assert load(split_config.train.out / "ckpt.pt").step == 4
+
+
+def write_sft_tokenizer(path: Path) -> Path:
+    """A minimal vocabulary that names the two role ids the SFT stream uses."""
+    inner = HFTokenizer(
+        models.WordLevel(
+            {"<|end|>": 4, "<|assistant|>": 7, "[UNK]": 0},
+            unk_token="[UNK]",
+        )
+    )
+    path.write_text(inner.to_str(), encoding="utf-8")
+    return path
+
+
+def sft_config(
+    tmp_path: Path, *, name: str = "sft", init_from: Path | None = None, lr: float = 1e-3
+) -> Config:
+    """A two-step SFT config over alternating user/assistant turns."""
+    data = tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    pattern = np.asarray([6, 30, 7, 40, 41, 4], dtype=np.uint16)
+    np.tile(pattern, 100).tofile(data / "train.bin")
+    np.tile(pattern, 20).tofile(data / "heldout.bin")
+    return Config(
+        model=MODEL,
+        data=DataConfig(
+            train=data / "train.bin",
+            heldout=data / "heldout.bin",
+            tokenizer=write_sft_tokenizer(data / "tokenizer.json"),
+            dtype="uint16",
+            kind="sft",
+        ),
+        train=TrainConfig(
+            tokens=2 * 2 * MODEL.seq_len,
+            batch=2,
+            lr=lr,
+            warmup=0.0,
+            schedule="wsd",
+            seed=7,
+            out=tmp_path / name,
+            eval_batches=1,
+            eval_every=1,
+            ckpt_every=1,
+            grad_clip=1.0,
+            bytes_per_token=4.0,
+            grad_checkpoint=True,
+            init_from=init_from,
+        ),
+    )
+
+
+def test_sft_run_masks_assistant_tokens_and_warm_starts(tmp_path: Path) -> None:
+    """`data.kind=sft` trains on assistant turns and `init_from` copies the weights."""
+    base_config = sft_config(tmp_path, name="base")
+    torch.manual_seed(11)
+    base = DormouseModel(MODEL)
+    base_optimizer = torch.optim.AdamW(base.parameters())
+    initial = save(
+        tmp_path / "base.pt",
+        model=base,
+        optimizer=base_optimizer,
+        step=0,
+        config=base_config,
+    )
+
+    config = sft_config(tmp_path, name="sft", init_from=initial, lr=1e-12)
+    Trainer(config, steps=2, device="cpu").run()
+
+    start = next(r for r in records(config) if r["kind"] == "start")
+    assert start["init_from"] == str(initial)
+    losses = step_losses(config)
+    assert len(losses) == 2
+    assert all(0.0 < loss < 16.0 for loss in losses)
+    trained = load(config.train.out / "ckpt.pt")
+    assert torch.allclose(
+        trained.model["embed.weight"], base.state_dict()["embed.weight"], atol=1e-5
+    )

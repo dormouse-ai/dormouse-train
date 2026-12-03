@@ -1,0 +1,14 @@
+[Unit]
+Description=dormouse 100M GQA 2B pretrain
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sehaxe/dormouse2/train
+Environment=PYTHONPATH=src:../core/src:../dormouse-kernels/src
+ExecStart=/home/sehaxe/dormouse2/app/.venv-cuda/bin/python -m dormouse_train.cli train --config configs/train_100m_gqa.toml
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target

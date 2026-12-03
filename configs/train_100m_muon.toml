@@ -1,0 +1,35 @@
+# S1 dense GQA with Muon on matrices and AdamW on the table and norms.
+# Same model/data as train_100m_gqa.toml; only the optimizer differs.
+[model]
+layers = 18
+d_model = 576
+n_heads = 9
+n_kv_heads = 3
+head_dim = 64
+d_ffn = 2304
+vocab = 32768
+seq_len = 8192
+
+[data]
+train = "../wt/arch-csa-hca/data-100m/train.bin"
+heldout = "../wt/arch-csa-hca/data-100m/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 2
+lr = 2.5e-4
+lr_muon = 2.5e-4
+lr_adamw = 2e-4
+optimizer = "muon"
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/gqa_100m_muon"
+eval_batches = 8
+eval_every = 2600
+ckpt_every = 5000
+grad_clip = 1.0
+bytes_per_token = 4.529084
+grad_checkpoint = true

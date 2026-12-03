@@ -1,0 +1,232 @@
+"""Ternary weights and low-rank FFN: dequant parity, STE gradients, checkpoint, wiring.
+
+The checks a quantised arm can fail silently, and how each is caught here:
+
+* the forward must equal the manual `scale·{-1,0,+1}` read (a dequant bug that only
+  swaps a scale for a shadow passes every shape check);
+* scaling the fp32 shadow must not move the output (the code is scale-invariant at a
+  fixed scale, so a changing output means a raw weight value reached the GEMM);
+* the STE must hand the shadow exactly the dense matrix's gradient and the scale
+  `Σ grad·t` (a wrong sign or a detached scale still trains, just not to ternary);
+* `weight_qat` must swap the block projections and leave the tied head alone;
+* `ffn_tsct_rank > 0` must replace all three FFN matrices, and rank 0 must stay the
+  dense `nn.Linear` bit for bit.
+"""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+import torch
+from dormouse_core.errors import LoudError
+from torch import nn
+from torch.nn import functional as F
+
+from dormouse_train.config import ModelConfig
+from dormouse_train.model import DormouseModel
+from dormouse_train.model.quant import (
+    NativeTernaryLinear,
+    native_ternarize,
+    take_ste_backward,
+    ternarized,
+)
+from dormouse_train.model.tsct import (
+    FactorLinear,
+    NativeFactorLinear,
+    factor_std,
+    project,
+)
+
+SMALL = ModelConfig(
+    layers=2,
+    d_model=32,
+    n_heads=4,
+    n_kv_heads=2,
+    head_dim=8,
+    d_ffn=64,
+    vocab=256,
+    seq_len=16,
+)
+
+TERNARY = ModelConfig(
+    layers=2,
+    d_model=32,
+    n_heads=4,
+    n_kv_heads=2,
+    head_dim=8,
+    d_ffn=64,
+    vocab=256,
+    seq_len=16,
+    weight_qat="ternary_native",
+    ffn_tsct_rank=8,
+)
+
+
+def codes(shadow: torch.Tensor) -> torch.Tensor:
+    """The `{-1,0,+1}` code the module's forward must read."""
+    threshold = shadow.detach().abs().mean().clamp_min(1e-8)
+    return (shadow.detach() / threshold).round().clamp(-1, 1)
+
+
+def test_forward_equals_the_manual_ternary_read() -> None:
+    torch.manual_seed(0)
+    layer = NativeTernaryLinear(8, 4)
+    x = torch.randn(3, 8)
+    want = F.linear(x, layer.scale.detach() * codes(layer.weight))
+    assert torch.allclose(layer(x), want, atol=1e-6)
+    assert set(torch.unique(codes(layer.weight)).tolist()) <= {-1.0, 0.0, 1.0}
+
+
+def test_scaling_the_shadow_does_not_move_the_forward() -> None:
+    """The read is the code at a fixed scale; a raw fp32 value in the GEMM would move."""
+    torch.manual_seed(1)
+    layer = NativeTernaryLinear(8, 4)
+    x = torch.randn(3, 8)
+    before = layer(x)
+    with torch.no_grad():
+        layer.weight.mul_(1.7)
+    assert torch.equal(before, layer(x))
+
+
+def test_the_initial_scale_restores_the_shadow_rms() -> None:
+    torch.manual_seed(2)
+    layer = NativeTernaryLinear(16, 8)
+    code = layer.scale.detach() * codes(layer.weight)
+    assert torch.allclose(
+        code.square().mean().sqrt(),
+        layer.weight.detach().square().mean().sqrt(),
+        rtol=1e-6,
+    )
+
+
+def test_ste_gradients_match_the_dense_matrix_with_the_same_codes() -> None:
+    torch.manual_seed(3)
+    take_ste_backward()
+    layer = NativeTernaryLinear(8, 4)
+    x = torch.randn(3, 8)
+    out = layer(x)
+    (out * out).sum().backward()
+
+    t = codes(layer.weight)
+    grad_out = 2 * out.detach()
+    grad_code = grad_out.transpose(0, 1) @ x
+    assert torch.allclose(layer.weight.grad, grad_code, atol=1e-6)
+    assert torch.allclose(layer.scale.grad, (grad_code * t).sum(), atol=1e-6)
+    assert layer.scale.ndim == 0
+    assert take_ste_backward() > 0
+
+
+def test_ternarized_is_the_forward_read_with_ste() -> None:
+    torch.manual_seed(4)
+    shadow = torch.randn(4, 4)
+    scale = torch.tensor(0.5)
+    assert torch.allclose(ternarized(shadow, scale), 0.5 * codes(shadow))
+
+
+def test_weight_qat_swaps_block_projections_and_leaves_the_head() -> None:
+    torch.manual_seed(5)
+    model = DormouseModel(TERNARY)
+    block = model.blocks[0]
+    assert isinstance(block.attn.q_proj, NativeTernaryLinear)
+    assert isinstance(block.attn.o_proj, NativeTernaryLinear)
+    assert isinstance(block.mlp.gate, NativeFactorLinear)
+    assert type(model.head) is nn.Linear
+    assert model.head.weight is model.embed.weight
+
+
+def test_ternary_model_backward_is_finite_and_reports_ste() -> None:
+    torch.manual_seed(6)
+    take_ste_backward()
+    model = DormouseModel(TERNARY)
+    x = torch.randint(0, TERNARY.vocab, (2, 8))
+    y = torch.randint(0, TERNARY.vocab, (2, 8))
+    model.loss(x, y).backward()
+    for name, param in model.named_parameters():
+        assert param.grad is not None, name
+        assert torch.isfinite(param.grad).all(), name
+    assert take_ste_backward() > 0
+
+
+def test_factor_std_reproduces_the_dense_variance() -> None:
+    for rank in (1, 4, 16):
+        sigma = factor_std(0.02, rank)
+        assert math.isclose(rank * sigma**4, 0.02**2, rel_tol=1e-12)
+
+
+def test_rank_zero_is_the_dense_linear() -> None:
+    module = project(8, 4, 0, std=0.02)
+    assert type(module) is nn.Linear
+
+
+def test_a_positive_rank_stores_the_factor_pair() -> None:
+    module = project(32, 64, 8, std=0.02)
+    assert isinstance(module, FactorLinear)
+    assert type(module) is FactorLinear
+    assert module.u.shape == (32, 8)
+    assert module.v.shape == (8, 64)
+    assert module.u.numel() + module.v.numel() == 8 * (32 + 64)
+
+
+@pytest.mark.parametrize("rank", [0, 33])
+def test_a_rank_outside_the_short_side_is_refused(rank: int) -> None:
+    with pytest.raises(LoudError, match="rank"):
+        FactorLinear(32, 64, rank, std=0.02)
+
+
+def test_ffn_rank_replaces_all_three_matrices() -> None:
+    torch.manual_seed(7)
+    model = DormouseModel(
+        ModelConfig(
+            layers=1,
+            d_model=32,
+            n_heads=4,
+            n_kv_heads=2,
+            head_dim=8,
+            d_ffn=64,
+            vocab=256,
+            seq_len=16,
+            ffn_tsct_rank=8,
+        )
+    )
+    mlp = model.blocks[0].mlp
+    assert isinstance(mlp.gate, FactorLinear)
+    assert isinstance(mlp.up, FactorLinear)
+    assert isinstance(mlp.down, FactorLinear)
+    assert mlp.gate.rank == 8 and mlp.down.rank == 8
+    assert type(mlp.gate) is FactorLinear, "rank alone must not ternarise"
+
+
+def test_native_factor_reads_codes_and_keeps_the_shadow() -> None:
+    torch.manual_seed(8)
+    module = NativeFactorLinear(8, 6, 4, std=0.02)
+    x = torch.randn(2, 8)
+    want = (x @ (module.scale_u.detach() * codes(module.u))) @ (
+        module.scale_v.detach() * codes(module.v)
+    )
+    assert torch.allclose(module(x), want, atol=1e-6)
+    before = module(x)
+    with torch.no_grad():
+        module.u.mul_(1.3)
+    assert torch.equal(before, module(x))
+
+
+def test_checkpoint_state_dict_round_trips_the_new_parameters() -> None:
+    torch.manual_seed(9)
+    model = DormouseModel(TERNARY)
+    state = model.state_dict()
+    assert "blocks.0.attn.q_proj.scale" in state
+    assert "blocks.0.mlp.gate.scale_u" in state
+    assert "blocks.0.mlp.gate.scale_v" in state
+
+    restored = DormouseModel(TERNARY)
+    restored.load_state_dict(state)
+    x = torch.randint(0, TERNARY.vocab, (2, 8))
+    assert torch.equal(model(x), restored(x))
+
+
+def test_native_ternarize_counts_the_swapped_linears() -> None:
+    torch.manual_seed(10)
+    block = DormouseModel(SMALL).blocks[0]
+    linears = sum(type(module) is nn.Linear for module in block.modules())
+    assert native_ternarize(block) == linears

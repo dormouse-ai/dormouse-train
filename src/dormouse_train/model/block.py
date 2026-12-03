@@ -24,11 +24,13 @@ from typing import cast
 
 import torch
 from dormouse_core.counters import Counters
+from dormouse_core.errors import LoudError
 from torch import nn
-from torch.nn import functional as F
 
-from ..config import ModelConfig
+from ..config import ATTENTION_KINDS, ModelConfig
+from . import fused, quant, tsct
 from .gqa import GQA
+from .kda import KDA
 
 __all__ = ["Block", "RMSNorm", "SwiGLU"]
 
@@ -60,45 +62,108 @@ class RMSNorm(nn.Module):
 
 
 class SwiGLU(nn.Module):
-    """`down(silu(gate(x)) · up(x))`: the parameter-neutral dense FFN."""
+    """`down(silu(gate(x)) · up(x))`: the parameter-neutral dense FFN.
 
-    def __init__(self, d_model: int, d_ffn: int, *, write_std: float = INIT_STD) -> None:
-        """Build gate, up and down; `down` is a residual write."""
+    `rank > 0` stores each of the three matrices as the factor pair `u·v`; `rank=0`
+    is the dense `nn.Linear` arm, at the same draw and the same output variance.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        d_ffn: int,
+        *,
+        rank: int = 0,
+        write_std: float = INIT_STD,
+    ) -> None:
+        """Build gate, up and down; `down` is a residual write, factorised at `rank`."""
         super().__init__()
         self.d_model = d_model
         self.d_ffn = d_ffn
-        self.gate = nn.Linear(d_model, d_ffn, bias=False)
-        self.up = nn.Linear(d_model, d_ffn, bias=False)
-        self.down = nn.Linear(d_ffn, d_model, bias=False)
-        nn.init.normal_(self.gate.weight, std=INIT_STD)
-        nn.init.normal_(self.up.weight, std=INIT_STD)
-        nn.init.normal_(self.down.weight, std=write_std)
+        self.rank = rank
+        self.gate = tsct.project(d_model, d_ffn, rank, std=INIT_STD)
+        self.up = tsct.project(d_model, d_ffn, rank, std=INIT_STD)
+        self.down = tsct.project(d_ffn, d_model, rank, std=write_std)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
         """`x [batch, seq, d_model]` → the FFN write, same shape."""
-        return cast(torch.Tensor, self.down(F.silu(self.gate(x)) * self.up(x)))
+        return cast(torch.Tensor, self.down(fused.glu(self.gate(x), self.up(x), counters)))
 
 
 class Block(nn.Module):
-    """`x + attn(norm1(x))`, then `x + ffn(norm2(x))`."""
+    """`x + attn(norm1(x))`, then `x + ffn(norm2(x))`.
 
-    def __init__(self, config: ModelConfig) -> None:
+    `kind` selects the attention slot: `gqa` is the dense baseline, `kda` is the
+    diagonal-decay delta rule. The rest of the layer is identical, which is what
+    makes a pattern an A/B over one mechanism instead of two architectures.
+    """
+
+    def __init__(self, config: ModelConfig, kind: str = "gqa") -> None:
         """Build both pre-norms and both sublayers from the same config."""
         super().__init__()
+        if kind not in ATTENTION_KINDS:
+            raise LoudError(
+                f"block kind={kind!r} is not an attention mechanism",
+                f"use one of: {', '.join(ATTENTION_KINDS)}",
+            )
         write_std = INIT_STD / (2.0 * config.layers) ** 0.5
         self.norm1 = RMSNorm(config.d_model)
-        self.attn = GQA(
-            config.d_model,
-            config.n_heads,
-            config.n_kv_heads,
-            config.head_dim,
-            max_seq=config.seq_len,
-            write_std=write_std,
-        )
+        self.attn: GQA | KDA
+        if kind == "kda":
+            self.attn = KDA(
+                config.d_model,
+                config.n_heads,
+                config.head_dim,
+                n_kv_heads=config.n_kv_heads,
+                c_lat=config.c_lat or config.d_model,
+                chunk=config.kda_chunk,
+                write_std=write_std,
+            )
+        else:
+            self.attn = GQA(
+                config.d_model,
+                config.n_heads,
+                config.n_kv_heads,
+                config.head_dim,
+                max_seq=config.seq_len,
+                write_std=write_std,
+            )
         self.norm2 = RMSNorm(config.d_model)
-        self.mlp = SwiGLU(config.d_model, config.d_ffn, write_std=write_std)
+        self.mlp = SwiGLU(
+            config.d_model, config.d_ffn, rank=config.ffn_tsct_rank, write_std=write_std
+        )
+        if config.weight_qat == "ternary_native":
+            quant.native_ternarize(self)
+            tsct.native_ternarize(self)
 
     def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
         """`x [batch, seq, d_model]` in, the residual stream out, same shape."""
-        x = x + self.attn(self.norm1(x), counters)
-        return cast(torch.Tensor, x + self.mlp(self.norm2(x)))
+        attn_out = self.attn(self.norm1(x), counters)
+        x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)
+        return cast(torch.Tensor, x + self.mlp(normed, counters))
+
+    def project_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """First-pass keys and values for recursive KV sharing (GQA only)."""
+        if not isinstance(self.attn, GQA):
+            raise LoudError(
+                "recursive KV sharing needs GQA",
+                "a KDA block keeps a recurrent state, not a K/V pair; run MoR on GQA",
+            )
+        return self.attn.project_kv(self.norm1(x))
+
+    def forward_with_kv(
+        self,
+        x: torch.Tensor,
+        kv: tuple[torch.Tensor, torch.Tensor],
+        positions: torch.Tensor,
+        counters: Counters | None = None,
+    ) -> torch.Tensor:
+        """Run the block with queries `x` attending to first-pass `kv`."""
+        if not isinstance(self.attn, GQA):
+            raise LoudError(
+                "recursive KV sharing needs GQA",
+                "a KDA block cannot attend to a cached K/V pair; run MoR on GQA",
+            )
+        attn_out = self.attn.attend_from(self.norm1(x), kv, positions, counters)
+        x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)
+        return cast(torch.Tensor, x + self.mlp(normed, counters))

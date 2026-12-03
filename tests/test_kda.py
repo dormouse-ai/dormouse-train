@@ -1,0 +1,292 @@
+"""KDA: the chunk form against the recurrence, the hybrid stack, counters, state.
+
+The numeric anchor is the delta rule itself, written twice: once as the layer's
+`recurrent` (the paper's eq. 1, one token at a time) and once as a local loop in
+this file that shares no code with the layer. The chunk path has to reproduce
+both, forward and backward, in float64. A chunked algorithm that agrees with
+itself but not with the recurrence is the defect class this project already paid
+for once.
+
+The stack checks are the ones a hybrid can fail silently: a pattern that puts the
+wrong mechanism in a layer, a KDA counter that never fires, a checkpoint that
+loads into a different architecture, and a GQA slot that the port changed.
+"""
+
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+
+import pytest
+import torch
+from dormouse_core.counters import Counters
+from dormouse_core.errors import LoudError
+from torch.nn import functional as F
+
+from dormouse_train.config import ModelConfig, expand_pattern
+from dormouse_train.model import GQA, KDA, DormouseModel
+
+#: Small enough to run the O(T) recurrence in a test, wide enough to have heads.
+HEADS, KV_HEADS, HEAD_DIM = 4, 2, 8
+D_MODEL, D_FFN = 32, 64
+CHUNK = 8
+SEQ = 16
+
+HYBRID = ModelConfig(
+    layers=4,
+    d_model=D_MODEL,
+    n_heads=HEADS,
+    n_kv_heads=KV_HEADS,
+    head_dim=HEAD_DIM,
+    d_ffn=D_FFN,
+    vocab=512,
+    seq_len=SEQ,
+    attn_pattern=("kda", "kda", "gqa", "kda"),
+    c_lat=8,
+    kda_chunk=CHUNK,
+)
+
+
+def kda_layer(**overrides: object) -> KDA:
+    """A float64 KDA with the test geometry; callers may override any width."""
+    kwargs: dict[str, object] = {
+        "n_kv_heads": KV_HEADS,
+        "c_lat": 8,
+        "chunk": CHUNK,
+        "device": torch.device("cpu"),
+    }
+    kwargs.update(overrides)
+    return KDA(D_MODEL, HEADS, HEAD_DIM, **kwargs).double()
+
+
+def kernel_inputs(batch: int = 2, seed: int = 0) -> tuple[torch.Tensor, ...]:
+    """`q, k, v, alpha [b, h, s, d]` and `beta [b, h, s]`, all in float64."""
+    generator = torch.Generator().manual_seed(seed)
+    shape = (batch, HEADS, SEQ, HEAD_DIM)
+    q = torch.randn(shape, generator=generator, dtype=torch.float64)
+    k = torch.randn(shape, generator=generator, dtype=torch.float64)
+    v = torch.randn(shape, generator=generator, dtype=torch.float64)
+    alpha = torch.exp(-F.softplus(torch.randn(shape, generator=generator, dtype=torch.float64)))
+    beta = torch.sigmoid(torch.randn((batch, HEADS, SEQ), generator=generator, dtype=torch.float64))
+    return q, k, v, alpha, beta
+
+
+def split_chunks(tile: torch.Tensor) -> torch.Tensor:
+    """`[b, h, seq, ·]` → `[b, h, chunks, chunk, ·]`."""
+    return tile.reshape(*tile.shape[:2], SEQ // CHUNK, CHUNK, tile.shape[-1])
+
+
+def reference_rule(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, alpha: torch.Tensor, beta: torch.Tensor
+) -> torch.Tensor:
+    """Eq. 1 as an explicit loop, written here so the layer is not its own oracle."""
+    state = torch.zeros(*q.shape[:2], HEAD_DIM, HEAD_DIM, dtype=q.dtype)
+    out = []
+    for t in range(SEQ):
+        kt, vt = k[:, :, t], v[:, :, t]
+        step = beta[:, :, t].unsqueeze(-1).unsqueeze(-1)
+        state = state * alpha[:, :, t].unsqueeze(-1)
+        state = state - step * kt.unsqueeze(-1) * (kt.unsqueeze(-2) @ state)
+        state = state + step * kt.unsqueeze(-1) * vt.unsqueeze(-2)
+        out.append(torch.einsum("bhdv,bhd->bhv", state, q[:, :, t]))
+    return torch.stack(out, dim=2)
+
+
+def test_the_chunk_form_matches_the_explicit_delta_rule() -> None:
+    layer = kda_layer()
+    q, k, v, alpha, beta = kernel_inputs()
+    got, got_state = layer._chunks(
+        split_chunks(q),
+        split_chunks(k),
+        split_chunks(v),
+        split_chunks(alpha),
+        beta.reshape(2, HEADS, SEQ // CHUNK, CHUNK),
+    )
+    want = reference_rule(q, k, v, alpha, beta)
+    assert torch.allclose(got.reshape(2, HEADS, SEQ, HEAD_DIM), want, atol=1e-10)
+    # The final state is the same recurrence's last step, not a separate code path.
+    _, want_state = layer.recurrent(q, k, v, alpha, beta)
+    assert torch.allclose(got_state, want_state, atol=1e-10)
+
+
+def test_the_chunk_form_matches_the_recurrent_path_forward() -> None:
+    layer = kda_layer()
+    q, k, v, alpha, beta = kernel_inputs(seed=1)
+    chunked, chunked_state = layer._chunkwise(q, k, v, alpha, beta)
+    recurrent, recurrent_state = layer.recurrent(q, k, v, alpha, beta)
+    assert torch.allclose(chunked, recurrent, atol=1e-10)
+    assert torch.allclose(chunked_state, recurrent_state, atol=1e-10)
+
+
+def test_the_chunk_gradients_match_the_explicit_rule() -> None:
+    """Backward parity: the same five operands, gradients from two code paths."""
+    layer = kda_layer()
+    base = kernel_inputs(seed=2)
+
+    chunk_inputs = [t.clone().requires_grad_(True) for t in base]
+    out, _ = layer._chunks(
+        split_chunks(chunk_inputs[0]),
+        split_chunks(chunk_inputs[1]),
+        split_chunks(chunk_inputs[2]),
+        split_chunks(chunk_inputs[3]),
+        chunk_inputs[4].reshape(2, HEADS, SEQ // CHUNK, CHUNK),
+    )
+    chunk_grads = torch.autograd.grad(out.square().sum(), chunk_inputs)
+
+    loop_inputs = [t.clone().requires_grad_(True) for t in base]
+    loop_grads = torch.autograd.grad(reference_rule(*loop_inputs).square().sum(), loop_inputs)
+    for index, (got, want) in enumerate(zip(chunk_grads, loop_grads, strict=True)):
+        assert torch.allclose(got, want, atol=1e-9), index
+
+
+def test_a_collapsed_decay_is_refused_by_name() -> None:
+    layer = kda_layer()
+    with torch.no_grad():
+        layer.a_bias.fill_(30.0)
+    x = torch.randn(2, SEQ, D_MODEL, dtype=torch.float64)
+    with pytest.raises(LoudError, match="alpha fell below"):
+        layer(x)
+
+
+def test_the_fused_path_stays_eager_on_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dormouse_train.model.kda import fla_requested
+
+    assert fla_requested() is False
+    monkeypatch.setenv("DORMOUSE_KDA_FLA", "1")
+    assert fla_requested() is True
+    layer = kda_layer()
+    counters = Counters()
+    y = layer(torch.randn(2, SEQ, D_MODEL, dtype=torch.float64), counters)
+    assert torch.isfinite(y).all()
+    # No CUDA tensor, so no FLA call; the eager counters are the proof.
+    assert counters.counts["kda_fwd"] == 2 * SEQ
+    assert counters.counts["kda_fla"] == 0
+
+
+def test_gqa_heads_share_one_state_through_the_broadcast() -> None:
+    layer = kda_layer(n_kv_heads=1)
+    y, state = layer.run(torch.randn(2, SEQ, D_MODEL, dtype=torch.float64))
+    assert y.shape == (2, SEQ, D_MODEL)
+    assert state.shape == (2, HEADS, HEAD_DIM, HEAD_DIM)
+    assert torch.isfinite(y).all()
+
+
+def test_the_hybrid_stack_places_the_pattern() -> None:
+    torch.manual_seed(0)
+    model = DormouseModel(HYBRID)
+    kinds = [type(block.attn).__name__ for block in model.blocks]
+    assert kinds == ["KDA", "KDA", "GQA", "KDA"]
+
+
+def test_an_empty_pattern_is_the_unchanged_dense_gqa_stack() -> None:
+    torch.manual_seed(1)
+    plain = DormouseModel(
+        ModelConfig(
+            layers=2,
+            d_model=D_MODEL,
+            n_heads=HEADS,
+            n_kv_heads=KV_HEADS,
+            head_dim=HEAD_DIM,
+            d_ffn=D_FFN,
+            vocab=512,
+            seq_len=SEQ,
+        )
+    )
+    explicit = DormouseModel(
+        ModelConfig(
+            layers=2,
+            d_model=D_MODEL,
+            n_heads=HEADS,
+            n_kv_heads=KV_HEADS,
+            head_dim=HEAD_DIM,
+            d_ffn=D_FFN,
+            vocab=512,
+            seq_len=SEQ,
+            attn_pattern=("gqa", "gqa"),
+        )
+    )
+    for block in plain.blocks:
+        assert type(block.attn) is GQA
+    x = torch.randint(0, 512, (1, SEQ))
+    plain.load_state_dict(explicit.state_dict())
+    assert torch.equal(plain(x), explicit(x))
+
+
+def test_the_hybrid_forward_counts_both_mechanisms() -> None:
+    torch.manual_seed(2)
+    model = DormouseModel(HYBRID)
+    counters = Counters()
+    counters.enable("kda", counter="kda_fwd", why="three of four layers are KDA")
+    x = torch.randint(0, 512, (2, SEQ))
+    model(x, counters)
+    assert counters.counts["kda_fwd"] == 2 * SEQ * 3
+    assert counters.counts["kda_chunks"] == 2 * (SEQ // CHUNK) * 3
+    assert counters.counts["gqa_fwd"] == 2 * SEQ * 1
+    counters.check()
+
+
+def test_the_kda_backward_reports_itself() -> None:
+    torch.manual_seed(3)
+    model = DormouseModel(HYBRID)
+    counters = Counters()
+    x = torch.randint(0, 512, (2, SEQ))
+    model(x, counters).square().sum().backward()
+    assert counters.counts["kda_bwd"] == 2 * SEQ * 3
+
+
+def test_the_hybrid_is_causal() -> None:
+    torch.manual_seed(4)
+    model = DormouseModel(HYBRID)
+    x = torch.randint(0, 512, (1, SEQ))
+    before = model(x)
+    moved = x.clone()
+    moved[:, -1] = (moved[:, -1] + 1) % 512
+    after = model(moved)
+    assert torch.equal(before[:, :-1], after[:, :-1])
+    assert not torch.equal(before[:, -1], after[:, -1])
+
+
+def test_the_hybrid_checkpoint_round_trips() -> None:
+    torch.manual_seed(5)
+    model = DormouseModel(HYBRID).double()
+    state = model.state_dict()
+    assert not any("_alpha_floor_hit" in name for name in state)
+    assert "blocks.0.attn.conv.weight" in state
+    clone = DormouseModel(HYBRID).double()
+    clone.load_state_dict(state)
+    x = torch.randint(0, 512, (1, SEQ))
+    assert torch.equal(model(x), clone(x))
+
+
+def test_gradient_checkpointing_matches_the_hybrid_eager_step() -> None:
+    torch.manual_seed(6)
+    eager = DormouseModel(HYBRID)
+    recomputed = DormouseModel(HYBRID, grad_checkpoint=True)
+    recomputed.load_state_dict(eager.state_dict())
+    x = torch.randint(0, 512, (2, SEQ))
+    y = torch.randint(0, 512, (2, SEQ))
+    eager.loss(x, y).backward()
+    recomputed.loss(x, y).backward()
+    for name, param in eager.named_parameters():
+        other = dict(recomputed.named_parameters())[name]
+        assert other.grad is not None, name
+        assert torch.allclose(param.grad, other.grad, atol=1e-6), name
+
+
+def test_the_shipped_18_layer_pattern_is_14_kda_and_4_gqa() -> None:
+    config_path = Path(__file__).parents[1] / "configs" / "train_100m_v2_kda_gqa.toml"
+    model = tomllib.loads(config_path.read_text(encoding="utf-8"))["model"]
+    pattern = tuple(model["attn_pattern"])
+    assert len(pattern) == model["layers"] == 18
+    assert pattern.count("kda") == 14 and pattern.count("gqa") == 4
+    # App order: KDA carries the stack, the full slots sit at the end.
+    assert pattern == ("kda",) * 14 + ("gqa",) * 4
+    assert expand_pattern(pattern, model["layers"]) == pattern
+
+
+def test_the_pattern_must_tile_and_name_real_mechanisms() -> None:
+    with pytest.raises(ValueError, match="not a multiple"):
+        expand_pattern(("kda", "gqa", "kda"), 4)
+    with pytest.raises(ValueError, match="not an attention mechanism"):
+        expand_pattern(("kda", "csa"), 2)
+    assert expand_pattern((), 5) == ("gqa",) * 5

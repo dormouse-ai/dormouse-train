@@ -1,0 +1,35 @@
+# SFT on the 10M-turn mix: 18L x 576 GQA, warm start from the pretrain checkpoint.
+# One epoch over data-sft/train.bin (100,021,581 tokens); loss covers assistant turns
+# only, and the reasoning block inside a turn is part of the assistant span.
+[model]
+layers = 18
+d_model = 576
+n_heads = 9
+n_kv_heads = 3
+head_dim = 64
+d_ffn = 2304
+vocab = 32768
+seq_len = 8192
+
+[data]
+train = "../wt/arch-csa-hca/data-sft/train.bin"
+heldout = "../wt/arch-csa-hca/data-sft/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+kind = "sft"
+
+[train]
+tokens = 100_021_581
+batch = 6
+lr = 2.5e-4
+warmup = 0.03
+schedule = "wsd"
+seed = 7
+out = "runs/gqa_100m_sft"
+eval_batches = 8
+eval_every = 100
+ckpt_every = 100
+grad_clip = 1.0
+bytes_per_token = 4.013682
+grad_checkpoint = true
+init_from = "runs/gqa_100m/ckpt.pt"

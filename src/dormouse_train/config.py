@@ -6,21 +6,25 @@ second answer to the same question; `DEFAULT_VOCAB` is the only one.
 
 from __future__ import annotations
 
-import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 __all__ = [
+    "ATTENTION_KINDS",
     "DEFAULT_VOCAB",
     "Config",
     "DataConfig",
     "ModelConfig",
     "TrainConfig",
-    "load_config",
+    "expand_pattern",
 ]
 
 #: The only vocabulary size S1 accepts; the tokenizer was trained to it.
 DEFAULT_VOCAB = 32_768
+
+#: Names an `attn_pattern` entry may take. `gqa` is the dense baseline slot.
+ATTENTION_KINDS: tuple[str, ...] = ("gqa", "kda")
 
 #: Four sections of one file, declared as concepts because `config.py` holds four.
 __concepts__ = ("ModelConfig", "DataConfig", "TrainConfig", "Config")
@@ -38,6 +42,41 @@ class ModelConfig:
     d_ffn: int
     vocab: int
     seq_len: int
+    #: `none` is the dense fp32 arm; `ternary_native` reads `scale·{-1,0,+1}` from
+    #: step 0, with the fp32 weights kept as the optimizer's shadow.
+    weight_qat: str = "none"
+    #: `>0` stores each FFN projection as the factor pair `u·v` of that rank.
+    ffn_tsct_rank: int = 0
+    #: Shared-block recurrence over the middle of the stack. Fractions, not layer
+    #: indices, so the same architecture scales with depth without a code change.
+    loop_passes: int = 1
+    loop_start_frac: float = 0.25
+    loop_end_frac: float = 0.75
+    #: Stop an inference pass once the gate writes less than the threshold.
+    adaptive_loop: bool = False
+    adaptive_threshold: float = 0.5
+    #: Logit bias the trainer moves over the run, so exposure grows gradually.
+    loop_bias_start: float = -2.2
+    loop_bias_end: float = 2.2
+    #: Measure the held-out loss after every loop pass, not only the last.
+    loop_log_pass_loss: bool = False
+    #: One period of the attention slot, tiled to `layers`. Empty is the dense GQA
+    #: baseline; `("kda",)*14 + ("gqa",)*4` is the 100M-v2 hybrid.
+    attn_pattern: tuple[str, ...] = ()
+    #: KDA's q/kv bottleneck. 0 means `d_model`, i.e. the compression turned off.
+    c_lat: int = 0
+    #: KDA's chunk length; `seq_len` must tile it.
+    kda_chunk: int = 64
+    #: Mixture-of-Depths: every `mod_every`-th block routes top-k tokens through
+    #: itself and skips the rest. `mod_capacity` is the top-k fraction C/S.
+    mod: bool = False
+    mod_capacity: float = 0.5
+    mod_every: int = 2
+    mod_aux_coef: float = 0.01
+    #: Mixture-of-Recursions over the middle-window loop: per-token recursion
+    #: counts, shared first-pass KV. Needs `loop_passes >= 2`.
+    mor: bool = False
+    mor_aux_coef: float = 0.01
 
 
 @dataclass(frozen=True)
@@ -48,6 +87,7 @@ class DataConfig:
     heldout: Path
     tokenizer: Path
     dtype: str = "uint16"
+    kind: str = "pretrain"
 
 
 @dataclass(frozen=True)
@@ -67,6 +107,10 @@ class TrainConfig:
     grad_clip: float
     bytes_per_token: float
     grad_checkpoint: bool
+    init_from: Path | None = None
+    optimizer: str = "adamw"
+    lr_muon: float = 2.5e-4
+    lr_adamw: float = 2e-4
 
 
 @dataclass(frozen=True)
@@ -78,130 +122,16 @@ class Config:
     train: TrainConfig
 
 
-def _table(raw: dict[str, object], name: str) -> dict[str, object]:
-    """Return one TOML table, naming the table when it is missing."""
-    value = raw.get(name)
-    if not isinstance(value, dict):
-        raise ValueError(f"config: missing [{name}] table")
-    return value
-
-
-def _field(table: dict[str, object], section: str, key: str) -> object:
-    """Return one required key, naming the path when it is missing."""
-    if key not in table:
-        raise ValueError(f"config: missing {section}.{key}")
-    return table[key]
-
-
-def _int(table: dict[str, object], section: str, key: str) -> int:
-    value = _field(table, section, key)
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise ValueError(f"config: {section}.{key} must be an integer, got {value!r}")
-    return value
-
-
-def _float(table: dict[str, object], section: str, key: str) -> float:
-    value = _field(table, section, key)
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise ValueError(f"config: {section}.{key} must be a number, got {value!r}")
-    return float(value)
-
-
-def _str(table: dict[str, object], section: str, key: str) -> str:
-    value = _field(table, section, key)
-    if not isinstance(value, str):
-        raise ValueError(f"config: {section}.{key} must be a string, got {value!r}")
-    return value
-
-
-def _bool(table: dict[str, object], section: str, key: str) -> bool:
-    value = _field(table, section, key)
-    if not isinstance(value, bool):
-        raise ValueError(f"config: {section}.{key} must be true or false, got {value!r}")
-    return value
-
-
-def _path(table: dict[str, object], section: str, key: str) -> Path:
-    return Path(_str(table, section, key))
-
-
-def _validate(config: Config) -> None:
-    """Refuse values that were wrong before the first step ran."""
-    model = config.model
-    data = config.data
-    train = config.train
-    if model.seq_len <= 0:
-        raise ValueError(f"model.seq_len must be > 0, got {model.seq_len}")
-    if train.batch <= 0:
-        raise ValueError(f"train.batch must be > 0, got {train.batch}")
-    if model.vocab != DEFAULT_VOCAB:
-        raise ValueError(f"model.vocab must be {DEFAULT_VOCAB}, got {model.vocab}")
-    if train.tokens <= 0:
-        raise ValueError(f"train.tokens must be > 0, got {train.tokens}")
-    if train.eval_batches <= 0:
-        raise ValueError(f"train.eval_batches must be > 0, got {train.eval_batches}")
-    if train.eval_every <= 0:
-        raise ValueError(f"train.eval_every must be > 0, got {train.eval_every}")
-    if train.ckpt_every <= 0:
-        raise ValueError(f"train.ckpt_every must be > 0, got {train.ckpt_every}")
-    if train.grad_clip <= 0:
-        raise ValueError(f"train.grad_clip must be > 0, got {train.grad_clip}")
-    if train.bytes_per_token <= 0:
-        raise ValueError(f"train.bytes_per_token must be > 0, got {train.bytes_per_token}")
-    if not 0.0 <= train.warmup < 1.0:
-        raise ValueError(f"train.warmup must be in [0, 1), got {train.warmup}")
-    if train.schedule not in ("wsd", "constant"):
-        raise ValueError(f"train.schedule must be one of wsd, constant, got {train.schedule!r}")
-    for label, path in (
-        ("data.train", data.train),
-        ("data.heldout", data.heldout),
-        ("data.tokenizer", data.tokenizer),
-    ):
-        if not path.exists():
-            raise ValueError(f"{label} does not exist: {path}")
-
-
-def load_config(path: str | Path) -> Config:
-    """Read one TOML file and refuse anything the trainer cannot use."""
-    source = Path(path)
-    if not source.exists():
-        raise ValueError(f"config does not exist: {source}")
-    raw = tomllib.loads(source.read_text(encoding="utf-8"))
-    model = _table(raw, "model")
-    data = _table(raw, "data")
-    train = _table(raw, "train")
-    config = Config(
-        model=ModelConfig(
-            layers=_int(model, "model", "layers"),
-            d_model=_int(model, "model", "d_model"),
-            n_heads=_int(model, "model", "n_heads"),
-            n_kv_heads=_int(model, "model", "n_kv_heads"),
-            head_dim=_int(model, "model", "head_dim"),
-            d_ffn=_int(model, "model", "d_ffn"),
-            vocab=_int(model, "model", "vocab"),
-            seq_len=_int(model, "model", "seq_len"),
-        ),
-        data=DataConfig(
-            train=_path(data, "data", "train"),
-            heldout=_path(data, "data", "heldout"),
-            tokenizer=_path(data, "data", "tokenizer"),
-            dtype=_str(data, "data", "dtype"),
-        ),
-        train=TrainConfig(
-            tokens=_int(train, "train", "tokens"),
-            batch=_int(train, "train", "batch"),
-            lr=_float(train, "train", "lr"),
-            warmup=_float(train, "train", "warmup"),
-            schedule=_str(train, "train", "schedule"),
-            seed=_int(train, "train", "seed"),
-            out=Path(_str(train, "train", "out")),
-            eval_batches=_int(train, "train", "eval_batches"),
-            eval_every=_int(train, "train", "eval_every"),
-            ckpt_every=_int(train, "train", "ckpt_every"),
-            grad_clip=_float(train, "train", "grad_clip"),
-            bytes_per_token=_float(train, "train", "bytes_per_token"),
-            grad_checkpoint=_bool(train, "train", "grad_checkpoint"),
-        ),
-    )
-    _validate(config)
-    return config
+def expand_pattern(pattern: Sequence[str], layers: int) -> tuple[str, ...]:
+    """Tile one period of the attention slot to `layers`; empty is dense GQA."""
+    if not pattern:
+        return ("gqa",) * layers
+    unknown = [name for name in pattern if name not in ATTENTION_KINDS]
+    if unknown:
+        raise ValueError(f"attn_pattern names {unknown[0]!r}, which is not an attention mechanism")
+    if layers % len(pattern):
+        raise ValueError(
+            f"layers={layers} is not a multiple of the {len(pattern)}-layer attention "
+            f"pattern {list(pattern)}: {layers % len(pattern)} layers are left over"
+        )
+    return tuple(pattern) * (layers // len(pattern))

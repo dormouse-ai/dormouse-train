@@ -8,6 +8,9 @@ average is a constant that is simply wrong for code or non-ASCII text.
 
 `loss / ln 2 / bytes_per_token` is exact for a uniform 256-token vocabulary at one
 byte per token: `ln(256) / ln(2) / 1 = 8` bits, which is the anchor the test pins.
+
+An SFT stream is scored by `sft_heldout_loss`: the mean is over assistant targets, not
+over prompts, so the two data kinds are not reported on the same denominator.
 """
 
 from __future__ import annotations
@@ -18,7 +21,9 @@ import torch
 from dormouse_core.errors import LoudError
 
 from ..data.bin import TokenBin
+from ..data.sft import SFTBin
 from ..model.model import DormouseModel
+from .sft import sft_heldout_loss
 
 __all__ = ["bpb", "heldout_loss"]
 
@@ -43,7 +48,7 @@ def bpb(loss_nats_per_token: float, bytes_per_token: float) -> float:
 
 def heldout_loss(
     model: DormouseModel,
-    tokens: TokenBin,
+    tokens: TokenBin | SFTBin,
     *,
     batches: int,
     batch: int,
@@ -52,6 +57,16 @@ def heldout_loss(
     device: torch.device | str = "cpu",
 ) -> float:
     """Mean token-level cross-entropy over `batches` deterministic held-out windows."""
+    if isinstance(tokens, SFTBin):
+        return sft_heldout_loss(
+            model,
+            tokens,
+            batches=batches,
+            batch=batch,
+            seq_len=seq_len,
+            seed=seed,
+            device=device,
+        )
     if batches < 1:
         raise LoudError(
             f"batches={batches} evaluates nothing",

@@ -24,6 +24,11 @@ class TokenBin:
         self.dtype = np.dtype(dtype)
         self._buf = np.memmap(self.path, dtype=self.dtype, mode="r")
 
+    @property
+    def tokens(self) -> np.ndarray:
+        """The read-only array, for loaders that derive a mask from the ids."""
+        return self._buf
+
     def __len__(self) -> int:
         """How many tokens the file holds."""
         return int(self._buf.size)
