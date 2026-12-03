@@ -6,6 +6,7 @@ import re
 
 import pytest
 
+from dormouse_train.data.grounding import REFUSAL
 from dormouse_train.eval.verifier import ClaimVerifier
 from dormouse_train.posttrain.reward import Reward, Rule, RuleReward
 
@@ -36,13 +37,24 @@ def test_rule_reward_can_score_an_absent_pattern_and_clip() -> None:
 
 def test_a_verifier_is_a_reward_plugin() -> None:
     verifier = ClaimVerifier()
+    reward: Reward = verifier.reward_score
+    assert reward("Paris", "Paris is in France.") == 1.0
+    assert reward("Berlin", "Paris is in France.") == -1.0
+    assert reward(REFUSAL, "Paris is in France.") == 0.0
 
-    def verifier_reward(prompt: str, completion: str) -> float:
-        return 1.0 if verifier.check(completion, prompt).supported else 0.0
 
-    reward: Reward = verifier_reward
-    assert reward("Paris is in France.", "Paris") == 1.0
-    assert reward("Paris is in France.", "Berlin") == 0.0
+def test_a_refusal_is_not_paid_so_es_cannot_learn_to_always_refuse() -> None:
+    """`check` calls a refusal supported; rewarding that trains the degenerate policy."""
+    verifier = ClaimVerifier()
+    assert verifier.check(REFUSAL, "").supported
+    assert verifier.reward_score(REFUSAL, "") == 0.0
+    supported = verifier.reward_score("Paris", "Paris is in France.")
+    refusal = verifier.reward_score(REFUSAL, "Paris is in France.")
+    unsupported = verifier.reward_score("Berlin", "Paris is in France.")
+    assert supported == 1.0
+    assert refusal == 0.0
+    assert unsupported == -1.0
+    assert supported > refusal > unsupported
 
 
 def test_bad_rules_fail_before_a_rollout() -> None:

@@ -193,8 +193,13 @@ class AbstentionReport:
 
     @property
     def check_pass_rate(self) -> float:
-        """Individual instruction checks that passed."""
-        return self.checks_passed / self.checks_total if self.checks_total else 1.0
+        """Individual instruction checks that passed; zero checks is a refusal."""
+        if not self.checks_total:
+            raise LoudError(
+                "no instruction check ran, so the pass rate is undefined",
+                "give the eval set at least one must_cite, must_refuse or max_words item",
+            )
+        return self.checks_passed / self.checks_total
 
 
 def _instruction_passes(instruction: Instruction, prediction: Prediction) -> bool:
@@ -265,7 +270,9 @@ def evaluate(
         ]
         checks_total += len(results)
         checks_passed += sum(results)
-        if all(results):
+        # An item with no instruction has nothing to pass; counting it as a pass
+        # would make a set with no instructions score 1.0 on IFEval.
+        if results and all(results):
             ifeval_passed += 1
     return AbstentionReport(
         samples=len(samples),

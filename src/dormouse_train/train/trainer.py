@@ -17,8 +17,10 @@ of the activation memory.
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from pathlib import Path
+from typing import Any
 
 import torch
 from dormouse_core.counters import Counters
@@ -31,14 +33,59 @@ from ..data.sft import SFTBin
 from ..eval.bpb import bpb, heldout_loss
 from ..model import fused
 from ..model.model import DormouseModel
-from ..optim import BETAS, WEIGHT_DECAY, build_optimizer
-from .checkpoint import FILENAME, load, save
+from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
+from .checkpoint import FILENAME, load, save, truncate_journal
 from .graph import GraphStep
 from .schedule import lr_at
 from .steering import HallucinationSteering
 from .step import train_step
 
 __all__ = ["Trainer"]
+
+#: Keys a resume must not change: they move the optimizer or the data windows.
+_RESUME_KEYS = (
+    ("train", "lr"),
+    ("train", "optimizer"),
+    ("train", "tokens"),
+    ("train", "batch"),
+    ("train", "accum"),
+    ("model", "seq_len"),
+    ("data", "train"),
+    ("data", "heldout"),
+    ("data", "tokenizer"),
+)
+
+
+def _graph_optimizer(
+    model: DormouseModel, *, lr: float, device: torch.device
+) -> torch.optim.Optimizer:
+    """The captured step's AdamW: eager betas and decay, tensor lr, capturable."""
+    # capturable=True keeps AdamW's step counter in a tensor; `.item()` during
+    # capture synchronises, which capture refuses. The learning rate has to be a
+    # tensor for the same reason: a float is baked into the captured arguments and
+    # would freeze the schedule at capture.
+    return torch.optim.AdamW(
+        model.parameters(),
+        lr=torch.tensor(lr, device=device),
+        betas=ADAMW_BETAS,
+        weight_decay=WEIGHT_DECAY,
+        capturable=True,
+    )
+
+
+def _changed_config(saved: dict[str, Any], config: Config) -> list[str]:
+    """Name every resume-critical key whose checkpoint value differs from `config`."""
+    now = dataclasses.asdict(config)
+    changes: list[str] = []
+    for section, key in _RESUME_KEYS:
+        table = saved.get(section)
+        old = table.get(key) if isinstance(table, dict) else None
+        new = now[section][key]
+        if isinstance(new, Path):
+            old, new = None if old is None else str(old), str(new)
+        if old != new:
+            changes.append(f"{section}.{key}: checkpoint={old!r}, config={new!r}")
+    return changes
 
 
 class Trainer:
@@ -113,16 +160,8 @@ class Trainer:
         if initial is not None:
             model.load_state_dict(load(initial).model)
         if config.train.cuda_graph:
-            # capturable=True keeps AdamW's step counter in a tensor; `.item()`
-            # during capture synchronises, which capture refuses. The learning
-            # rate has to be a tensor for the same reason: a float is baked into
-            # the captured arguments and would freeze the schedule at capture.
-            optimizer: torch.optim.Optimizer = torch.optim.AdamW(
-                model.parameters(),
-                lr=torch.tensor(config.train.lr, device=self.device),
-                betas=BETAS,
-                weight_decay=WEIGHT_DECAY,
-                capturable=True,
+            optimizer: torch.optim.Optimizer = _graph_optimizer(
+                model, lr=config.train.lr, device=self.device
             )
         else:
             optimizer = build_optimizer(model, config, total)
@@ -132,9 +171,21 @@ class Trainer:
         checkpoint_path = out / FILENAME
         if self.resume:
             checkpoint = load(checkpoint_path)
+            changes = _changed_config(checkpoint.config, config)
+            if changes:
+                raise LoudError(
+                    "resume would mix two configs:\n  " + "\n  ".join(changes),
+                    "resume with the config that wrote the checkpoint, or start a "
+                    "new run in another directory",
+                )
             model.load_state_dict(checkpoint.model)
             optimizer.load_state_dict(checkpoint.optimizer)
             start = checkpoint.step
+            if start > 0:
+                # A crash can journal a step after its checkpoint; the resumed run
+                # writes that step again. Drop what this run is about to repeat.
+                truncate_journal(out / "run.jsonl", start)
+                journal = Journal.open(out / "run.jsonl")
 
         if config.train.torch_compile:
             # The chunked loss is the whole forward and backward, so compiling it is

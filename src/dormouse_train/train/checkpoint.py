@@ -12,17 +12,21 @@ refused by name instead of being half-restored.
 from __future__ import annotations
 
 import dataclasses
+import json
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
 import torch
 from dormouse_core.errors import LoudError
+from dormouse_core.journal import Journal
 from torch import nn
 
 from ..config import Config
 
-__all__ = ["FILENAME", "VERSION", "Checkpoint", "load", "save"]
+__all__ = ["FILENAME", "VERSION", "Checkpoint", "load", "save", "truncate_journal"]
 
 #: Bump when the payload's meaning changes; old files are then refused.
 VERSION = 1
@@ -62,8 +66,46 @@ def save(
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
     }
-    torch.save(payload, target)
+    # Write beside the target, then rename: a crash mid-write leaves the previous
+    # checkpoint whole instead of a truncated file the run cannot resume from.
+    handle, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    os.close(handle)
+    temporary = Path(name)
+    try:
+        torch.save(payload, temporary)
+        os.replace(temporary, target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return target
+
+
+def truncate_journal(path: str | Path, step: int) -> None:
+    """Drop journal events at or after `step` so a resume does not repeat them.
+
+    A crash can journal step N after its checkpoint is written; resuming from the
+    checkpoint then re-runs N and would append it a second time.
+    """
+    target = Path(path)
+    if not target.exists():
+        return
+    keep = [record for record in Journal.open(target).records if not _at_or_after(record, step)]
+    text = "".join(json.dumps(record, sort_keys=True) + "\n" for record in keep)
+    handle, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    os.close(handle)
+    temporary = Path(name)
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _at_or_after(record: dict[str, Any], step: int) -> bool:
+    """True when the event belongs to a step the resumed run will write again."""
+    recorded = record.get("step")
+    return isinstance(recorded, int) and recorded >= step
 
 
 def load(path: str | Path) -> Checkpoint:

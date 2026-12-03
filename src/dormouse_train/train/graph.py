@@ -10,8 +10,9 @@ whose control flow reads the device cannot be recorded: a `float(tensor)` in the
 forward synchronises and capture stops. `GraphStep` therefore refuses the arms that
 do that rather than capturing something else: SFT's mask (the trainer refuses it),
 `loop_log_pass_loss` (a `float()` per pass), MoD and MoR (data-dependent routing),
-ternary weights (the STE counter is a python side effect of backward), and any
-optimizer but AdamW (Muon's Newton-Schulz and the 8-bit state are not the captured
+the sleep arm (`sleep_chunks>1` re-enters the stack per chunk with carried KDA
+state), ternary weights (the STE counter is a python side effect of backward), and
+any optimizer but AdamW (Muon's Newton-Schulz and the 8-bit state are not the captured
 step). The KDA chunk core is already capture-safe: it writes the decay-floor flag
 into a device buffer instead of reading it, and the FLA adapter is refused by its
 own missing dependency unless installed.
@@ -116,6 +117,13 @@ def _refuse(model: DormouseModel) -> None:
             f"cuda_graph cannot record routing (mod={config.mod}, mor={config.mor})",
             "MoD and MoR choose tokens from device values inside the forward; capture "
             "would record one routing and replay it for every batch",
+        )
+    if config.sleep_chunks > 1:
+        raise LoudError(
+            f"cuda_graph cannot record sleep_chunks={config.sleep_chunks}",
+            "the sleep arm re-enters the stack once per chunk and carries KDA's state "
+            "between them; the captured step is the single-window step. Run "
+            "sleep_chunks<=1 with cuda_graph.",
         )
     if config.loop_log_pass_loss:
         raise LoudError(

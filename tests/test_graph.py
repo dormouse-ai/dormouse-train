@@ -29,7 +29,15 @@ from dormouse_core.errors import LoudError
 
 from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
 from dormouse_train.model.model import DormouseModel
-from dormouse_train.train.graph import FLOOR, GraphStep, _rate, _restore_in_place, _to_host
+from dormouse_train.optim import ADAMW_BETAS
+from dormouse_train.train.graph import (
+    FLOOR,
+    GraphStep,
+    _rate,
+    _refuse,
+    _restore_in_place,
+    _to_host,
+)
 from dormouse_train.train.step import train_step
 from dormouse_train.train.trainer import Trainer
 
@@ -61,6 +69,8 @@ HYBRID = dataclasses.replace(
 FLA_HYBRID = dataclasses.replace(HYBRID, seq_len=64, kda_chunk=64)
 BATCH = 2
 LR = 1e-3
+#: The sleep arm splits the window and carries KDA state; the captured step is not it.
+SLEEP = dataclasses.replace(SMALL, attn_pattern=("kda", "kda"), kda_chunk=8, sleep_chunks=2)
 
 
 def _pair(seed: int, config: ModelConfig = SMALL) -> tuple[DormouseModel, torch.optim.Optimizer]:
@@ -70,7 +80,7 @@ def _pair(seed: int, config: ModelConfig = SMALL) -> tuple[DormouseModel, torch.
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=torch.tensor(LR, device=DEVICE),
-        betas=(0.9, 0.95),
+        betas=ADAMW_BETAS,
         weight_decay=0.1,
         capturable=True,
     )
@@ -198,7 +208,7 @@ def test_a_zero_learning_rate_step_is_a_no_op_not_a_nan() -> None:
     graph_model, graph_optimizer = _pair(17)
     eager_model, _ = _pair(17)
     eager_optimizer = torch.optim.AdamW(
-        eager_model.parameters(), lr=0.0, betas=(0.9, 0.95), weight_decay=0.1
+        eager_model.parameters(), lr=0.0, betas=ADAMW_BETAS, weight_decay=0.1
     )
     graph = GraphStep(
         graph_model,
@@ -223,11 +233,19 @@ def test_a_zero_learning_rate_step_is_a_no_op_not_a_nan() -> None:
         torch.testing.assert_close(now, other, atol=0.0, rtol=0.0)
 
 
+def test_capture_refuses_the_sleep_arm() -> None:
+    """`sleep_chunks>1` re-enters the stack per chunk; capture records one schedule."""
+    torch.manual_seed(19)
+    model = DormouseModel(SLEEP)
+    with pytest.raises(LoudError, match=r"sleep_chunks=2"):
+        _refuse(model)
+
+
 def test_capture_refuses_a_device_without_cuda() -> None:
     torch.manual_seed(15)
     model = DormouseModel(SMALL)
     optimizer = torch.optim.AdamW(
-        model.parameters(), lr=torch.tensor(LR), betas=(0.9, 0.95), capturable=True
+        model.parameters(), lr=torch.tensor(LR), betas=ADAMW_BETAS, capturable=True
     )
     with pytest.raises(LoudError, match="needs a CUDA device"):
         GraphStep(

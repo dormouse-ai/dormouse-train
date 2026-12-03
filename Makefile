@@ -5,6 +5,8 @@ export PYTHONPATH := src:../core/src:../dormouse-kernels/src
 .PHONY: check test smoke
 
 check:
+	bash tools/file-size.sh
+	$(PYTHON) tools/anti_slop.py
 	$(PYTHON) -m ruff check .
 	$(PYTHON) -m ruff format --check .
 	$(PYTHON) -m mypy src

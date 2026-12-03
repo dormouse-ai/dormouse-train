@@ -113,6 +113,32 @@ def test_same_seed_replays_the_same_population_and_update() -> None:
     assert other_result.rewards != first_result.rewards
 
 
+def test_a_raising_reward_leaves_every_parameter_at_the_base() -> None:
+    """A member that raises must not leave the population's perturbation in place."""
+    torch.manual_seed(6)
+    first = torch.randn(4, 3)
+    second = torch.randn(3, 2)
+    before = {name: value.clone() for name, value in (("a", first), ("b", second))}
+    engine = EGGROLL(
+        ESConfig(population=8, sigma=0.1, alpha=0.1, rank=2),
+        {"a": first, "b": second},
+    )
+    calls = 0
+
+    def reward() -> float:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise RuntimeError("reward exploded")
+        return 0.0
+
+    with pytest.raises(RuntimeError, match="reward exploded"):
+        engine.step(reward)
+    assert calls == 2
+    for name, parameter in engine.parameters.items():
+        assert torch.equal(parameter, before[name]), name
+
+
 def test_small_sigma_flips_few_ternary_codes() -> None:
     torch.manual_seed(0)
     shadow = torch.randn(64, 64) * 0.02

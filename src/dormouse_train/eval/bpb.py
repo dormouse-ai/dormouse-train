@@ -38,7 +38,12 @@ def bpb(loss_nats_per_token: float, bytes_per_token: float) -> float:
             f"loss is {loss_nats_per_token}, not a finite number",
             "the run diverged; check the last step's gradient norm",
         )
-    if bytes_per_token <= 0.0:
+    if loss_nats_per_token < 0.0:
+        raise LoudError(
+            f"loss is {loss_nats_per_token}, but cross-entropy cannot be negative",
+            "the number is not a cross-entropy; check what was passed in",
+        )
+    if not math.isfinite(bytes_per_token) or bytes_per_token <= 0.0:
         raise LoudError(
             f"bytes_per_token={bytes_per_token} cannot carry any bytes",
             "read the measured value from the data manifest",
@@ -73,14 +78,18 @@ def heldout_loss(
             "evaluate at least one batch; BPB over zero tokens is not a measurement",
         )
     target = torch.device(device)
+    was_training = model.training
     model.eval()
     total = 0.0
     seen = 0
-    with torch.no_grad():
-        for index in range(batches):
-            x, y = tokens.batch(index, batch, seq_len, seed)
-            x, y = x.to(target), y.to(target)
-            total += float(model.loss(x, y)) * x.numel()
-            seen += x.numel()
-    model.train()
+    try:
+        with torch.no_grad():
+            for index in range(batches):
+                x, y = tokens.batch(index, batch, seq_len, seed)
+                x, y = x.to(target), y.to(target)
+                total += float(model.loss(x, y)) * x.numel()
+                seen += x.numel()
+    finally:
+        # `heldout_loss` may be called mid-run; report the caller's mode back to it.
+        model.train(was_training)
     return total / seen

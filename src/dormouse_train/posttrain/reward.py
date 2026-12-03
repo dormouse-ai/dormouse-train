@@ -4,7 +4,9 @@ A reward is a callable with the `Reward` shape. `RuleReward` is the rule-based a
 regex matches add or subtract a weight, so a task supplies its own answer pattern,
 length penalty or stop-marker check without this module importing the task. A
 verifier is the same protocol with more logic, e.g. the callable
-`lambda p, c: float(verifier.check(c, p).supported)`.
+`lambda p, c: verifier.reward_score(c, p)`: +1 for a supported claim, 0 for a refusal,
+-1 for an unsupported one. `verifier.check(...).supported` must not be wrapped as a
+reward, because it calls a refusal supported and the population would learn to refuse.
 """
 
 from __future__ import annotations

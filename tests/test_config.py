@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from dormouse_core.errors import LoudError
 
 from dormouse_train.config_load import load_config
 
@@ -353,24 +354,34 @@ def test_the_antihalluc_switches_are_parsed(tmp_path: Path) -> None:
     calibration.write_bytes(b"")
     add_antihalluc(
         path,
-        eval=True,
         eval_set=str(eval_set),
-        sft_grounding=True,
-        verifier=True,
         hallucination_steering=True,
         steering_strength=0.25,
         steering_layer=0,
         calibration=str(calibration),
     )
     anti = load_config(path).antihalluc
-    assert anti.eval is True
+    assert anti.eval is False
     assert anti.eval_set == eval_set
-    assert anti.sft_grounding is True
-    assert anti.verifier is True
+    assert anti.sft_grounding is False
+    assert anti.verifier is False
     assert anti.hallucination_steering is True
     assert anti.steering_strength == 0.25
     assert anti.steering_layer == 0
     assert anti.calibration == calibration
+
+
+@pytest.mark.parametrize("flag", ["eval", "sft_grounding", "verifier"])
+def test_an_unwired_antihalluc_switch_is_refused(tmp_path: Path, flag: str) -> None:
+    """A parsed-but-unused switch would let a report claim a pipeline that never ran."""
+    fields: dict[str, object] = {flag: True}
+    if flag == "eval":
+        eval_set = tmp_path / "eval.jsonl"
+        eval_set.write_text("{}\n", encoding="utf-8")
+        fields["eval_set"] = str(eval_set)
+    path = add_antihalluc(write_config(tmp_path), **fields)
+    with pytest.raises(LoudError, match=rf"antihalluc\.{flag} is true but it is not wired"):
+        load_config(path)
 
 
 def test_a_negative_steering_strength_is_refused(tmp_path: Path) -> None:
@@ -450,4 +461,27 @@ def test_a_non_boolean_antihalluc_flag_is_refused(tmp_path: Path) -> None:
     with path.open("a", encoding="utf-8") as handle:
         handle.write("\n[antihalluc]\neval = 1\n")
     with pytest.raises(ValueError, match=r"antihalluc\.eval must be true or false"):
+        load_config(path)
+
+
+def test_a_key_in_the_wrong_table_is_refused(tmp_path: Path) -> None:
+    """The silent bug: `cuda_graph` under `[model]` parsed as if it were on."""
+    path = write_config(tmp_path, loop={"cuda_graph": True})
+    with pytest.raises(LoudError, match=r"\[model\]: cuda_graph"):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("cuda_graphs = true", r"\[train\]: cuda_graphs"),
+        ("\n[antihalluc]\nbogus_switch = true", r"\[antihalluc\]: bogus_switch"),
+        ("\n[model2]\nlayers = 2", r"unknown table\(s\) model2"),
+    ],
+)
+def test_every_table_refuses_an_unknown_key(tmp_path: Path, text: str, match: str) -> None:
+    path = write_config(tmp_path)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(text + "\n")
+    with pytest.raises(LoudError, match=match):
         load_config(path)

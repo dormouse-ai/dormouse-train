@@ -12,6 +12,7 @@ import torch
 from dormouse_train.config import Config
 from dormouse_train.config_load import load_config
 from dormouse_train.data.bin import TokenBin
+from dormouse_train.data.sft import SFTBin
 from dormouse_train.eval.bpb import bpb, heldout_loss
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.train.checkpoint import FILENAME, load
@@ -41,11 +42,22 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def heldout_loader(config: Config) -> TokenBin | SFTBin:
+    """Return the held-out loader that matches the run's training denominator.
+
+    The trainer scores an SFT run by its assistant-only loss (`model.loss(..., mask=)`),
+    so eval must read the same loader or its BPB is not the number `run.jsonl` holds.
+    """
+    if config.data.kind == "sft":
+        return SFTBin.from_tokenizer(config.data.heldout, config.data.tokenizer, config.data.dtype)
+    return TokenBin(config.data.heldout, config.data.dtype)
+
+
 def _evaluate(config: Config, checkpoint: Path, device: torch.device) -> float:
     """Load one checkpoint, score the held-out stream, print and return BPB."""
     model = DormouseModel(config.model).to(device)
     model.load_state_dict(load(checkpoint).model)
-    tokens = TokenBin(config.data.heldout, config.data.dtype)
+    tokens = heldout_loader(config)
     loss = heldout_loss(
         model,
         tokens,

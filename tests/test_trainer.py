@@ -13,8 +13,9 @@ from tokenizers import models
 
 from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
 from dormouse_train.model.model import DormouseModel
+from dormouse_train.optim import ADAMW_BETAS, build_optimizer
 from dormouse_train.train.checkpoint import load, save
-from dormouse_train.train.trainer import Trainer
+from dormouse_train.train.trainer import Trainer, _graph_optimizer
 
 MODEL = ModelConfig(
     layers=2,
@@ -124,6 +125,47 @@ def test_resume_continues_the_same_trajectory(tmp_path: Path) -> None:
     assert step_losses(split_config) == pytest.approx(step_losses(full_config), abs=1e-6)
     assert [r["step"] for r in records(split_config) if r["kind"] == "step"] == [0, 1, 2, 3]
     assert load(split_config.train.out / "ckpt.pt").step == 4
+
+
+def test_resume_refuses_a_changed_config(tmp_path: Path) -> None:
+    """A resume that changed lr would mix two trajectories under one checkpoint."""
+    import dataclasses
+
+    from dormouse_core.errors import LoudError
+
+    config = tiny_config(tmp_path, steps=2)
+    Trainer(config, steps=2, device="cpu").run()
+    changed = dataclasses.replace(config, train=dataclasses.replace(config.train, lr=2e-3))
+    with pytest.raises(LoudError, match=r"train\.lr: checkpoint=0\.001, config=0\.002"):
+        Trainer(changed, steps=4, device="cpu", resume=True).run()
+
+
+def test_resume_drops_steps_the_journal_already_recorded(tmp_path: Path) -> None:
+    """A crash after a step was journaled but before its checkpoint repeats it."""
+    config = tiny_config(tmp_path, steps=2)
+    Trainer(config, steps=2, device="cpu").run()
+
+    journal = config.train.out / "run.jsonl"
+    with journal.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"kind": "step", "step": 2, "loss": 0.0}) + "\n")
+
+    Trainer(config, steps=4, device="cpu", resume=True).run()
+
+    assert [r["step"] for r in records(config) if r["kind"] == "step"] == [0, 1, 2, 3]
+
+
+def test_the_graph_arm_uses_the_eager_adamw_betas(tmp_path: Path) -> None:
+    """The captured optimizer must be the eager rule, not a second set of betas."""
+    torch.manual_seed(3)
+    eager_model = DormouseModel(MODEL)
+    eager = build_optimizer(eager_model, tiny_config(tmp_path))
+
+    torch.manual_seed(3)
+    graph_model = DormouseModel(MODEL)
+    graph = _graph_optimizer(graph_model, lr=1e-3, device=torch.device("cpu"))
+
+    assert graph.param_groups[0]["betas"] == eager.param_groups[0]["betas"]
+    assert graph.param_groups[0]["betas"] == ADAMW_BETAS == (0.9, 0.999)
 
 
 def write_sft_tokenizer(path: Path) -> Path:

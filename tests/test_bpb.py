@@ -62,3 +62,26 @@ def test_heldout_loss_averages_its_batches(tmp_path: Path) -> None:
             total += float(model.loss(x, y)) * x.numel()
             seen += x.numel()
     assert got == pytest.approx(total / seen)
+
+
+def test_heldout_loss_restores_the_caller_mode(tmp_path: Path) -> None:
+    path = tmp_path / "heldout.bin"
+    (np.arange(1000, dtype=np.uint16) % SMALL.vocab).tofile(path)
+    model = DormouseModel(SMALL)
+    model.train()
+    heldout_loss(model, TokenBin(path), batches=1, batch=2, seq_len=8, seed=7)
+    assert model.training
+    model.eval()
+    heldout_loss(model, TokenBin(path), batches=1, batch=2, seq_len=8, seed=7)
+    assert not model.training
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 0.0, -1.0])
+def test_a_denominator_that_cannot_carry_bytes_is_refused(bad: float) -> None:
+    with pytest.raises(LoudError):
+        bpb(1.0, bad)
+
+
+def test_a_negative_loss_is_refused() -> None:
+    with pytest.raises(LoudError):
+        bpb(-5.0, 4.0)

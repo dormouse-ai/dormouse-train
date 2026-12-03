@@ -171,3 +171,15 @@ class ClaimVerifier:
         score = matched / len(answer_tokens) if answer_tokens else 1.0
         supported = score >= self.threshold and not missing_numbers
         return Verdict(supported=supported, score=score, unsupported=unsupported)
+
+    def reward_score(self, answer: str, context: str) -> float:
+        """Return the ES reward: +1 supported, 0 refusal, -1 unsupported claim.
+
+        `check` calls a refusal vacuously supported, which is right for an abstention
+        report (there is no claim to check) and wrong for a reward: a population that
+        is paid 1.0 for the refusal spelling learns to refuse everything. Here the
+        refusal earns the same 0.0 as a wrong answer, and only a supported claim pays.
+        """
+        if is_refusal(answer.strip()):
+            return 0.0
+        return 1.0 if self.check(answer, context).supported else -1.0

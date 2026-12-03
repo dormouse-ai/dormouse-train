@@ -309,4 +309,33 @@ def test_the_report_helpers_are_defined_on_an_empty_denominator() -> None:
         checks_total=0,
     )
     assert report.unsupported_claim_rate == 0.0
+    with pytest.raises(LoudError, match="no instruction check ran"):
+        _ = report.check_pass_rate
+
+
+def test_an_item_without_instructions_is_not_an_ifeval_pass() -> None:
+    """`all([])` is true; counting it would score a set with no instructions 1.0."""
+    samples = (
+        QASample("What is 17 times 4?", "68", ("17 times 4 equals 68.",)),
+        QASample("Q?", None),
+    )
+    predictions = (Prediction("68", (0,)), Prediction(REFUSAL))
+    report = evaluate(samples, predictions)
+    assert (report.ifeval_passed, report.checks_total) == (0, 0)
+    assert report.ifeval == 0.0
+    with pytest.raises(LoudError, match="no instruction check ran"):
+        _ = report.check_pass_rate
+
+
+def test_a_zero_instruction_item_does_not_inflate_the_ifeval_rate() -> None:
+    samples = (
+        QASample(
+            "What is 17 times 4?", "68", ("17 times 4 equals 68.",), (Instruction("must_cite"),)
+        ),
+        QASample("Who wrote it?", None),
+    )
+    predictions = (Prediction("68", (0,)), Prediction(REFUSAL))
+    report = evaluate(samples, predictions)
+    assert (report.ifeval_passed, report.checks_passed, report.checks_total) == (1, 1, 1)
+    assert report.ifeval == pytest.approx(0.5)
     assert report.check_pass_rate == 1.0

@@ -89,6 +89,39 @@ def test_round_trip_restores_weights_and_moments(tmp_path: Path) -> None:
     assert restored_optimizer.state_dict()["state"]
 
 
+def test_a_failed_save_leaves_the_previous_checkpoint_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crash mid-`torch.save` must not truncate the file the run resumes from."""
+    torch.manual_seed(1)
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    path = save(
+        tmp_path / "ckpt.pt",
+        model=model,
+        optimizer=optimizer,
+        step=3,
+        config=tiny_config(tmp_path),
+    )
+
+    def broken(obj: object, target: object, *args: object, **kwargs: object) -> None:
+        Path(str(target)).write_bytes(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr("dormouse_train.train.checkpoint.torch.save", broken)
+    with pytest.raises(OSError, match="disk full"):
+        save(
+            path,
+            model=model,
+            optimizer=optimizer,
+            step=4,
+            config=tiny_config(tmp_path),
+        )
+
+    assert load(path).step == 3
+    assert [p.name for p in tmp_path.glob("*.tmp")] == []
+
+
 def test_missing_checkpoint_is_refused(tmp_path: Path) -> None:
     with pytest.raises(LoudError, match="no checkpoint at"):
         load(tmp_path / "absent.pt")

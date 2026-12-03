@@ -6,8 +6,12 @@ schema stays one screen and the validation order stays one function.
 
 from __future__ import annotations
 
+import dataclasses
 import tomllib
 from pathlib import Path
+from typing import Any
+
+from dormouse_core.errors import LoudError
 
 from .config import (
     DEFAULT_VOCAB,
@@ -198,6 +202,19 @@ def _validate(config: Config) -> None:
         raise ValueError("antihalluc.eval is true but antihalluc.eval_set is missing")
     if anti.eval_set is not None and not anti.eval_set.exists():
         raise ValueError(f"antihalluc.eval_set does not exist: {anti.eval_set}")
+    # Parsed-but-unused switches are worse than absent ones: the run's report would
+    # claim the pipeline ran. Refuse at load instead of pretending to wire them later.
+    for name, enabled in (
+        ("eval", anti.eval),
+        ("sft_grounding", anti.sft_grounding),
+        ("verifier", anti.verifier),
+    ):
+        if enabled:
+            raise LoudError(
+                f"antihalluc.{name} is true but it is not wired into the trainer",
+                "nothing consumes this switch yet; set it false rather than trusting a "
+                "report it never produced",
+            )
     if anti.hallucination_steering:
         if anti.steering_strength <= 0.0:
             raise ValueError("antihalluc.hallucination_steering needs a positive strength")
@@ -261,12 +278,46 @@ def _validate(config: Config) -> None:
             raise ValueError(f"{label} does not exist: {path}")
 
 
+def _refuse_unknown(raw: dict[str, object]) -> None:
+    """Refuse a key no table declares: a typo must not become a silent no-op."""
+    tables: dict[str, type[Any]] = {
+        "model": ModelConfig,
+        "data": DataConfig,
+        "train": TrainConfig,
+        "antihalluc": AntiHallucConfig,
+    }
+    unknown_tables = sorted(set(raw) - set(tables))
+    if unknown_tables:
+        raise LoudError(
+            f"config: unknown table(s) {', '.join(unknown_tables)}",
+            f"the file declares {', '.join(tables)}",
+        )
+    declared = {
+        name: {field.name for field in dataclasses.fields(cls)} for name, cls in tables.items()
+    }
+    for name, allowed in declared.items():
+        table = raw.get(name)
+        if not isinstance(table, dict):
+            continue
+        extra = sorted(set(table) - allowed)
+        if extra:
+            owners = [
+                other for other, keys in declared.items() if other != name and set(extra) & keys
+            ]
+            if owners:
+                escape = f"{', '.join(extra)} is declared under [{owners[0]}], not [{name}]"
+            else:
+                escape = f"[{name}] declares: {', '.join(sorted(allowed))}"
+            raise LoudError(f"config: unknown key(s) in [{name}]: {', '.join(extra)}", escape)
+
+
 def load_config(path: str | Path) -> Config:
     """Read one TOML file and refuse anything the trainer cannot use."""
     source = Path(path)
     if not source.exists():
         raise ValueError(f"config does not exist: {source}")
     raw = tomllib.loads(source.read_text(encoding="utf-8"))
+    _refuse_unknown(raw)
     model = _table(raw, "model")
     data = _table(raw, "data")
     train = _table(raw, "train")

@@ -138,21 +138,26 @@ class EGGROLL:
         config = self.config
         with torch.no_grad():
             base = {name: parameter.clone() for name, parameter in self.parameters.items()}
-            rewards: list[float] = []
-            for member in range(config.population):
-                for index, (name, parameter) in enumerate(self.parameters.items()):
-                    delta = self._factors(parameter, step, member, index)
-                    parameter.copy_(base[name] + config.sigma * delta)
-                rewards.append(float(reward()))
-            score = {name: torch.zeros_like(value) for name, value in base.items()}
-            for member, value in enumerate(rewards):
-                for index, (name, parameter) in enumerate(self.parameters.items()):
-                    score[name].add_(self._factors(parameter, step, member, index), alpha=value)
-            gradient = {
-                name: value / (config.population * config.sigma) for name, value in score.items()
-            }
-            for name, parameter in self.parameters.items():
-                parameter.copy_(base[name])
+            try:
+                rewards: list[float] = []
+                for member in range(config.population):
+                    for index, (name, parameter) in enumerate(self.parameters.items()):
+                        delta = self._factors(parameter, step, member, index)
+                        parameter.copy_(base[name] + config.sigma * delta)
+                    rewards.append(float(reward()))
+                score = {name: torch.zeros_like(value) for name, value in base.items()}
+                for member, value in enumerate(rewards):
+                    for index, (name, parameter) in enumerate(self.parameters.items()):
+                        score[name].add_(self._factors(parameter, step, member, index), alpha=value)
+                gradient = {
+                    name: value / (config.population * config.sigma)
+                    for name, value in score.items()
+                }
+            finally:
+                # A reward that raises leaves the population's last member in place,
+                # so the restore has to run on the error path too.
+                for name, parameter in self.parameters.items():
+                    parameter.copy_(base[name])
         norm = math.sqrt(float(sum(gradient[name].square().sum() for name in gradient)))
         return base, gradient, ESResult(tuple(rewards), sum(rewards) / len(rewards), norm)
 
