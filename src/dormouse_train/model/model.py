@@ -255,6 +255,7 @@ class DormouseModel(nn.Module):
         masks = None if weights is None else weights.reshape(batch, seq)
         carry: list[torch.Tensor | None] | None = None
         total = x.new_zeros((), dtype=torch.float32)
+        weight_total = 0.0
         auxes: list[tuple[torch.Tensor, float]] = []
         for start in range(0, seq, size):
             stop = start + size
@@ -290,9 +291,18 @@ class DormouseModel(nn.Module):
                 weights=chunk_weights,
                 chunk=chunk,
             )
-            total = total + piece * (batch * size)
+            #: `chunked_loss` already divides by the weight of the chunk it scored, so
+            #: the mixture weight is that chunk's supervised mass, not its token count.
+            weight = float(batch * size) if chunk_weights is None else float(chunk_weights.sum())
+            total = total + piece * weight
+            weight_total = weight_total + weight
         self._aux = auxes
-        return total / x.numel(), auxes
+        if weight_total <= 0.0:
+            raise LoudError(
+                "sleep chunks have no supervised tokens",
+                "every chunk was masked out; check the SFT mask or the window",
+            )
+        return total / weight_total, auxes
 
     def _target_weights(self, mask: torch.Tensor | None, x: torch.Tensor) -> torch.Tensor | None:
         """Flatten the supervision mask and zero the placeholder positions."""

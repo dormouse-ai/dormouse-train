@@ -33,8 +33,10 @@ and substituting it into eq. 1 gives a lower-triangular system for the "pseudo" 
 The Γ division stays INSIDE one chunk, where `a` spans at most `chunk` decays
 (`0.982⁶⁴ ≈ 0.31` at the init), so `1/a ≤ 3.2` and no exponent range is reached.
 The one bound that matters is the chunk's cumulative decay: below fp32's normal
-minimum `1/a_i` is no longer representable, so a forward that reaches it is
-refused by name (`check_alpha_floor`) instead of returning a divergent chunk.
+minimum `1/a_i` is no longer representable. `alpha` is therefore clamped at
+`representable_alpha_floor`, the smallest per-token decay whose `chunk`-long product
+still fits; a channel faster than that forgets within a token and cannot be
+represented by the chunk form at all. The clamp is counted, not hidden.
 
 `recurrent` is eq. 1 verbatim, one token at a time. It is the anchor the chunk path
 is tested against, and it is what a sampler runs.
@@ -66,9 +68,9 @@ __all__ = ["KDA", "fla_requested"]
 #: grows with the window.
 A_BIAS_INIT = -4.0
 
-#: Per-channel decay floor. Below this the chunk's Gamma division reaches
-#: `1/alpha >= 1e6` and the triangular solve is ill-conditioned. A collapse is a
-#: defect in the decay projection/lr, not a precision edge case to clamp away.
+#: Lowest per-channel decay the model may use in an fp32 chunk. Kept as a name for
+#: callers that want the absolute floor; `representable_alpha_floor` raises it to the
+#: value the chunk product can actually hold.
 ALPHA_FLOOR = 1e-6
 
 
@@ -82,7 +84,8 @@ def representable_alpha_floor(chunk: int) -> float:
     """
     if chunk < 1:
         raise ValueError(f"chunk must be >= 1, got {chunk}")
-    floor = float(torch.finfo(torch.float32).tiny) ** (1.0 / chunk) * 2.0
+    margin = 2.0
+    floor = (margin * float(torch.finfo(torch.float32).tiny)) ** (1.0 / chunk)
     return float(max(ALPHA_FLOOR, floor))
 
 
@@ -91,7 +94,6 @@ class KDA(LatentProjections):
 
     #: Declared for the type checker: `register_buffer` returns nothing.
     _alpha_floor_hit: torch.Tensor
-    _chunk_decay_hit: torch.Tensor
 
     def __init__(
         self,
@@ -168,12 +170,6 @@ class KDA(LatentProjections):
             torch.zeros((), dtype=torch.bool, device=device),
             persistent=False,
         )
-        #: Same device-side record, one level up: the product over a whole chunk.
-        self.register_buffer(
-            "_chunk_decay_hit",
-            torch.zeros((), dtype=torch.bool, device=device),
-            persistent=False,
-        )
         self.beta = nn.Linear(d_model, n_heads, bias=True, device=device)
         #: Kimi's output gate: `sigmoid(W_g x)` before the write projection.
         self.gate = nn.Linear(d_model, self.d_kv, bias=False, device=device)
@@ -223,12 +219,11 @@ class KDA(LatentProjections):
                 "chunk that divides it",
             )
         q, k, v, alpha, beta = self._project(x)
-        #: Eager forwards refuse a collapsed decay before feeding 1/alpha into the
-        #: solve. A capture records the flag instead: no device read may sit inside it.
-        if not (torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()):
-            self.check_alpha_floor()
-            if counters is not None and bool(self._alpha_floor_hit):
-                counters.count("alpha_clamped")
+        #: The clamp already happened inside `_project`; the flag is read only where
+        #: no device sync can sit inside a capture.
+        capturing = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
+        if counters is not None and not capturing and bool(self._alpha_floor_hit):
+            counters.count("alpha_clamped")
         #: GQA: the kernel keeps one state per QUERY head, so a shared key/value head
         #: is broadcast to the heads that read it. `n_kv_heads == n_heads` skips this
         #: entirely, which is what makes the uncompressed layer bit-identical.
@@ -312,25 +307,7 @@ class KDA(LatentProjections):
         #: product; clamping it keeps the chunk form equal to the recurrence.
         self._alpha_floor_hit |= (alpha < self.alpha_floor).any()
         alpha = alpha.clamp_min(self.alpha_floor)
-        #: The chunk form divides by the cumulative decay at every position of a
-        #: chunk, so the chunk PRODUCT is the operand that has to stay in range.
-        #: `alpha <= 1`, so the product's minimum is its last element.
-        chunked = alpha.reshape(batch, seq // self.chunk, self.chunk, self.n_heads, self.head_dim)
-        self._chunk_decay_hit |= (
-            chunked.cumprod(dim=2)[:, :, -1] < torch.finfo(alpha.dtype).tiny
-        ).any()
         return q, k, v, alpha, torch.sigmoid(self.beta(x))
-
-    def check_alpha_floor(self) -> None:
-        """Named refusal if a decay still underflows the chunk after the clamp."""
-        if bool(self._chunk_decay_hit):
-            raise LoudError(
-                "KDA's cumulative decay over one chunk fell below the arithmetic's "
-                "normal minimum: 1/a_i is not representable and the chunk form would "
-                "diverge from the recurrence it is tested against",
-                "a channel this fast has a half-life under a token; shorten kda_chunk, "
-                "raise alpha (lower a_bias), or bound a_up(a_down(x))",
-            )
 
     def _write(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
         """Head-wise RMSNorm, the output gate, then the residual-writing projection."""

@@ -21,7 +21,6 @@ import numpy as np
 import pytest
 import torch
 from dormouse_core.counters import Counters
-from dormouse_core.errors import LoudError
 from torch.nn import functional as F
 
 from dormouse_train.config import ModelConfig, expand_pattern
@@ -140,13 +139,15 @@ def test_the_chunk_gradients_match_the_explicit_rule() -> None:
         assert torch.allclose(got, want, atol=1e-9), index
 
 
-def test_a_collapsed_decay_is_refused_by_name() -> None:
+def test_a_collapsed_decay_is_clamped_to_the_floor() -> None:
+    """A channel that would forget inside a token is clamped, not allowed to poison Gamma."""
     layer = kda_layer()
     with torch.no_grad():
         layer.a_bias.fill_(30.0)
     x = torch.randn(2, SEQ, D_MODEL, dtype=torch.float64)
-    with pytest.raises(LoudError, match="alpha fell below"):
-        layer(x)
+    out, state = layer.run(x)
+    assert torch.isfinite(out).all() and torch.isfinite(state).all()
+    assert bool(layer._alpha_floor_hit)
 
 
 def test_the_fused_path_stays_eager_on_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -413,8 +414,8 @@ def test_the_eager_forward_runs_under_cuda_bf16_autocast() -> None:
         assert torch.isfinite(parameter.grad).all(), name
 
 
-def test_a_chunk_whose_decay_underflows_is_refused_by_name() -> None:
-    """alpha ~ 0.05 over a 64-token chunk is 1e-83: the Gamma division cannot run."""
+def test_a_fast_chunk_decay_is_clamped_before_it_underflows() -> None:
+    """alpha ~ 0.05 over a 64-token chunk would be 1e-83, so the floor lifts it first."""
     layer = KDA(
         D_MODEL,
         HEADS,
@@ -425,9 +426,10 @@ def test_a_chunk_whose_decay_underflows_is_refused_by_name() -> None:
         device=torch.device("cpu"),
     )
     with torch.no_grad():
-        layer.a_bias.fill_(2.944)  # softplus(2.944) ~ 2.996, so alpha ~ 0.05
-    with pytest.raises(LoudError, match="cumulative decay"):
-        layer(torch.randn(1, 64, D_MODEL))
+        layer.a_bias.fill_(2.944)  # softplus(2.944) ~ 2.996, so alpha ~ 0.05 before the clamp
+    out, state = layer.run(torch.randn(1, 64, D_MODEL))
+    assert torch.isfinite(out).all() and torch.isfinite(state).all()
+    assert bool(layer._alpha_floor_hit)
 
 
 def test_a_zero_state_is_the_current_chunk_path() -> None:
@@ -530,4 +532,3 @@ def test_a_collapsing_decay_is_clamped_not_refused() -> None:
     out, state = layer.run(x)
     assert torch.isfinite(out).all() and torch.isfinite(state).all()
     assert bool(layer._alpha_floor_hit)
-    layer.check_alpha_floor()
