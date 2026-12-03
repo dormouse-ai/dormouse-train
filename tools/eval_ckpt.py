@@ -59,7 +59,7 @@ def options_for(bench: str, item: dict) -> list[str]:
         return [" " + str(item.get("answer", ""))]
     choices = item["choices"]
     if isinstance(choices, dict):
-        choices = choices.get("text") or choices.get("choices") or list(choices.values())[0]
+        choices = choices.get("text") or choices.get("choices") or next(iter(choices.values()))
     return [" " + str(choice) for choice in choices]
 
 
