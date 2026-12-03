@@ -1,0 +1,106 @@
+"""The stop-token density of a token stream.
+
+A pretrain stream separates documents with `<|end|>`; a stream without one never
+shows the model where a document ends, and a stream that is mostly stop tokens is
+not text. Both are visible from the file alone, so a long run can refuse before the
+first step instead of after a night of training.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+__all__ = ["EosReport", "check_eos"]
+
+#: `<|end|>` is the fifth reserved token in the 32k table, so its id is 4.
+EOS_ID = 4
+
+#: A text stream's stop share; 0.1% is one document in a thousand tokens.
+MIN_SHARE = 0.001
+
+#: Above this the stream is stop tokens, not text.
+MAX_SHARE = 0.05
+
+#: The longest run of non-stop tokens a stream may hold (the 8k window and slack).
+MAX_GAP = 20_000
+
+#: Tokens per read; 10M `uint16` is 20 MB resident.
+CHUNK = 10_000_000
+
+
+@dataclass(frozen=True)
+class EosReport:
+    """One stream's stop-token census and the rules it broke."""
+
+    bin_path: Path
+    tokens: int
+    eos: int
+    share: float
+    max_gap: int
+    violations: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        """True when the share and every gap are in range."""
+        return not self.violations
+
+
+def check_eos(
+    bin_path: str | Path,
+    *,
+    eos_id: int = EOS_ID,
+    min_share: float = MIN_SHARE,
+    max_share: float = MAX_SHARE,
+    max_gap: int = MAX_GAP,
+    dtype: str = "uint16",
+    chunk: int = CHUNK,
+) -> EosReport:
+    """Count `eos_id` in `<bin>`, its share, and the longest run between two of them."""
+    path = Path(bin_path)
+    violations: list[str] = []
+    tokens = 0
+    eos = 0
+    longest = 0
+    if not path.exists():
+        violations.append(f"no token file at {path}")
+    else:
+        stream = np.memmap(path, dtype=np.dtype(dtype), mode="r")
+        tokens = int(stream.size)
+        run = 0
+        for start in range(0, tokens, chunk):
+            window = np.asarray(stream[start : start + chunk])
+            hits = np.flatnonzero(window == eos_id)
+            eos += int(hits.size)
+            if hits.size == 0:
+                run += window.size
+                continue
+            longest = max(longest, run + int(hits[0]))
+            if hits.size > 1:
+                longest = max(longest, int(np.diff(hits).max()) - 1)
+            run = window.size - 1 - int(hits[-1])
+        longest = max(longest, run)
+
+    share = eos / tokens if tokens else 0.0
+    if tokens == 0:
+        violations.append(f"{path} holds no tokens")
+    if share < min_share:
+        violations.append(
+            f"eos share {share:.4%} is below {min_share:.2%} ({eos} of {tokens}); "
+            f"documents have no separator"
+        )
+    if share > max_share:
+        violations.append(f"eos share {share:.4%} is above {max_share:.2%} ({eos} of {tokens})")
+    if longest > max_gap:
+        violations.append(f"longest run without eos is {longest} tokens (gap limit {max_gap})")
+
+    return EosReport(
+        bin_path=path,
+        tokens=tokens,
+        eos=eos,
+        share=share,
+        max_gap=longest,
+        violations=tuple(violations),
+    )

@@ -83,7 +83,12 @@ def heldout_loss(
     seed: int,
     device: torch.device | str = "cpu",
 ) -> float:
-    """Mean token-level cross-entropy over `batches` deterministic held-out windows."""
+    """Mean token-level cross-entropy over `batches` deterministic held-out windows.
+
+    The windows do not overlap: batch `i` takes windows `i * batch .. (i + 1) * batch` of
+    the pass that tiles the stream with stride `seq_len + 1`. `seed` is kept because every
+    caller passes it, but it no longer takes part in window selection.
+    """
     if isinstance(tokens, SFTBin):
         return sft_heldout_loss(
             model,
@@ -107,7 +112,7 @@ def heldout_loss(
     try:
         with torch.no_grad():
             for index in range(batches):
-                x, y = tokens.batch(index, batch, seq_len, seed)
+                x, y = tokens.eval_batch(index, batch, seq_len)
                 x, y = x.to(target), y.to(target)
                 total += float(model.loss(x, y)) * x.numel()
                 seen += x.numel()

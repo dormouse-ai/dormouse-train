@@ -20,6 +20,7 @@ defect `Counters` exists to refuse. After `REDRAWS` attempts the loader raises i
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import torch
@@ -126,3 +127,40 @@ class SFTBin:
     def _masked(self, starts: np.ndarray, need: int) -> np.ndarray:
         """Target mask for each window: `mask[start + 1 : start + need]`."""
         return np.stack([self._mask[s + 1 : s + need] for s in starts])
+
+    def eval_batch(
+        self, index: int, batch_size: int, seq_len: int
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return batch `index` of the non-overlapping held-out pass.
+
+        Windows tile the stream from its start with stride `seq_len + 1`, so no position
+        is scored twice. A window with no assistant target is skipped rather than
+        redrawn: the pass stays deterministic and the denominator never becomes zero.
+        """
+        if index < 0:
+            raise ValueError(f"index must be >= 0, got {index}")
+        if batch_size <= 0:
+            raise ValueError(f"batch_size must be > 0, got {batch_size}")
+        if seq_len <= 0:
+            raise ValueError(f"seq_len must be > 0, got {seq_len}")
+        need = seq_len + 1
+        if len(self) < need:
+            raise ValueError(f"file holds {len(self)} tokens, a window needs {need}")
+        starts = self._supervised_starts(need)
+        first = index * batch_size
+        chosen = starts[first : first + batch_size]
+        if chosen.size < batch_size:
+            raise ValueError(
+                f"only {starts.size} non-overlapping windows carry a {ASSISTANT} target, "
+                f"batch {index} asks for windows {first}..{first + batch_size}"
+            )
+        windows = np.stack([np.asarray(self._bin.tokens[s : s + need]) for s in chosen])
+        window = torch.from_numpy(windows.astype(np.int64))
+        masks = self._masked(chosen, need)
+        return window[:, :-1], window[:, 1:], torch.from_numpy(masks.astype(np.int64))
+
+    def _supervised_starts(self, need: int) -> np.ndarray:
+        """Starts of the non-overlapping windows with at least one supervised target."""
+        starts: np.ndarray = np.arange(0, len(self) - need + 1, need)
+        keep = np.asarray([bool(self._mask[s + 1 : s + need].any()) for s in starts])
+        return cast(np.ndarray, starts[keep])

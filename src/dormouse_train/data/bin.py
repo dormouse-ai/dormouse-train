@@ -57,3 +57,35 @@ class TokenBin:
         windows = np.stack([np.asarray(self._buf[start : start + need]) for start in starts])
         window = torch.from_numpy(windows.astype(np.int64))
         return window[:, :-1], window[:, 1:]
+
+    def eval_batch(
+        self, index: int, batch_size: int, seq_len: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return batch `index` of the non-overlapping held-out pass.
+
+        Window `j` starts at `j * (seq_len + 1)`, so every position is scored at most
+        once and the first `batches * batch` windows tile the stream from its start.
+        """
+        need = self._window_need(batch_size, seq_len, index)
+        first = index * batch_size
+        starts = np.arange(first, first + batch_size) * need
+        windows = np.stack([np.asarray(self._buf[start : start + need]) for start in starts])
+        window = torch.from_numpy(windows.astype(np.int64))
+        return window[:, :-1], window[:, 1:]
+
+    def _window_need(self, batch_size: int, seq_len: int, index: int) -> int:
+        """Validate a held-out batch and return the tokens one window spans."""
+        if index < 0:
+            raise ValueError(f"index must be >= 0, got {index}")
+        if batch_size <= 0:
+            raise ValueError(f"batch_size must be > 0, got {batch_size}")
+        if seq_len <= 0:
+            raise ValueError(f"seq_len must be > 0, got {seq_len}")
+        need = seq_len + 1
+        end = (index + 1) * batch_size * need
+        if end > len(self):
+            raise ValueError(
+                f"batch {index} needs {end} tokens, the file holds {len(self)}; "
+                "the held-out pass cannot run past the stream"
+            )
+        return need

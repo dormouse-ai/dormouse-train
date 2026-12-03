@@ -26,7 +26,11 @@ def sft_heldout_loss(
     seed: int,
     device: torch.device | str = "cpu",
 ) -> float:
-    """Mean cross-entropy over the assistant targets of `batches` held-out windows."""
+    """Mean cross-entropy over the assistant targets of `batches` held-out windows.
+
+    The windows tile the stream without overlap and `seed` no longer selects them; it
+    stays in the signature because every caller already passes it.
+    """
     if batches < 1:
         raise LoudError(
             f"batches={batches} evaluates nothing",
@@ -40,7 +44,7 @@ def sft_heldout_loss(
     try:
         with torch.no_grad():
             for index in range(batches):
-                x, y, mask = tokens.batch_masked(index, batch, seq_len, seed)
+                x, y, mask = tokens.eval_batch(index, batch, seq_len)
                 x, y, mask = x.to(target), y.to(target), mask.to(target)
                 supervised = int(mask.sum())
                 total += float(model.loss(x, y, mask=mask)) * supervised

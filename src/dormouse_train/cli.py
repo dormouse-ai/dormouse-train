@@ -12,6 +12,8 @@ import torch
 from dormouse_train.config import Config
 from dormouse_train.config_load import load_config
 from dormouse_train.data.bin import TokenBin
+from dormouse_train.data.eos import check_eos
+from dormouse_train.data.manifest import check_manifest
 from dormouse_train.data.sft import SFTBin
 from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from dormouse_train.model.model import DormouseModel
@@ -26,7 +28,7 @@ DEFAULT_DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="dormouse-train")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("plan", "smoke"):
+    for name in ("plan", "smoke", "doctor"):
         command = commands.add_parser(name)
         command.add_argument("--config", type=Path, required=True)
     train = commands.add_parser("train")
@@ -51,6 +53,32 @@ def heldout_loader(config: Config) -> TokenBin | SFTBin:
     if config.data.kind == "sft":
         return SFTBin.from_tokenizer(config.data.heldout, config.data.tokenizer, config.data.dtype)
     return TokenBin(config.data.heldout, config.data.dtype)
+
+
+def _doctor(config: Config) -> int:
+    """Print the data invariants for both streams; 1 when any of them is broken."""
+    failures = 0
+    for label, path in (("train", config.data.train), ("heldout", config.data.heldout)):
+        manifest = check_manifest(path)
+        verdict = "ok" if manifest.ok else "BAD"
+        print(
+            f"{label}: manifest {verdict} tokens={manifest.actual_tokens} "
+            f"declared={manifest.tokens}"
+        )
+        for violation in manifest.violations:
+            print(f"{label}: manifest: {violation}")
+        failures += len(manifest.violations)
+        eos = check_eos(path)
+        verdict = "ok" if eos.ok else "BAD"
+        print(
+            f"{label}: eos {verdict} eos={eos.eos}/{eos.tokens} "
+            f"share={eos.share:.4%} max_gap={eos.max_gap}"
+        )
+        for violation in eos.violations:
+            print(f"{label}: eos: {violation}")
+        failures += len(eos.violations)
+    print(f"doctor: {failures} data violation(s)" if failures else "doctor: data ok")
+    return 1 if failures else 0
 
 
 def _evaluate(config: Config, checkpoint: Path, device: torch.device) -> float:
@@ -79,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "plan":
         print(json.dumps(dataclasses.asdict(config), default=str, indent=2))
         return 0
+    if args.command == "doctor":
+        return _doctor(config)
     if args.command == "smoke":
         tokens = TokenBin(config.data.train, config.data.dtype)
         x, y = tokens.batch(0, config.train.batch, config.model.seq_len, config.train.seed)

@@ -58,10 +58,47 @@ def test_heldout_loss_averages_its_batches(tmp_path: Path) -> None:
     seen = 0
     with torch.no_grad():
         for index in range(3):
-            x, y = tokens.batch(index, 2, 8, 7)
+            x, y = tokens.eval_batch(index, 2, 8)
             total += float(model.loss(x, y)) * x.numel()
             seen += x.numel()
     assert got == pytest.approx(total / seen)
+
+
+def test_heldout_loss_does_not_depend_on_seed(tmp_path: Path) -> None:
+    path = tmp_path / "heldout.bin"
+    (np.arange(1000, dtype=np.uint16) % SMALL.vocab).tofile(path)
+    tokens = TokenBin(path)
+    torch.manual_seed(0)
+    model = DormouseModel(SMALL)
+
+    first = heldout_loss(model, tokens, batches=3, batch=2, seq_len=8, seed=1)
+    second = heldout_loss(model, tokens, batches=3, batch=2, seq_len=8, seed=999)
+    assert first == pytest.approx(second)
+
+
+def test_eval_windows_tile_the_stream_without_overlap(tmp_path: Path) -> None:
+    path = tmp_path / "heldout.bin"
+    (np.arange(1000, dtype=np.uint16) % SMALL.vocab).tofile(path)
+    tokens = TokenBin(path)
+    batches, batch, seq_len = 3, 2, 8
+    need = seq_len + 1
+
+    rows = []
+    for index in range(batches):
+        x, y = tokens.eval_batch(index, batch, seq_len)
+        rows.append(torch.cat([x, y[:, -1:]], dim=1))
+    covered = torch.cat(rows).reshape(-1)
+
+    assert covered.numel() == batches * batch * need <= len(tokens)
+    assert torch.equal(covered, torch.arange(covered.numel()) % SMALL.vocab)
+
+
+def test_eval_pass_refuses_to_run_past_the_stream(tmp_path: Path) -> None:
+    path = tmp_path / "heldout.bin"
+    (np.arange(1000, dtype=np.uint16)).tofile(path)
+    tokens = TokenBin(path)
+    with pytest.raises(ValueError, match="cannot run past"):
+        tokens.eval_batch(index=100, batch_size=2, seq_len=8)
 
 
 def test_heldout_loss_restores_the_caller_mode(tmp_path: Path) -> None:

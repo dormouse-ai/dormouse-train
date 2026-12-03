@@ -185,3 +185,32 @@ def test_an_empty_mask_is_refused_not_divided_by_zero() -> None:
     y = torch.randint(0, SMALL.vocab, (2, 8))
     with pytest.raises(LoudError, match="assistant mask selects no targets"):
         model.loss(x, y, mask=torch.zeros(2, 8, dtype=torch.int64))
+
+
+# --------------------------------------------------- deterministic held-out pass
+#: Three tokens repeated: every 9-token window holds two supervised targets.
+TILING = [ASSISTANT, 80, END] * 200
+
+
+def test_eval_batch_is_deterministic_and_seed_free(tmp_path) -> None:
+    stream = SFTBin(write_stream(tmp_path, STREAM * 20), assistant_id=ASSISTANT, end_id=END)
+    first = stream.eval_batch(index=0, batch_size=4, seq_len=8)
+    second = stream.eval_batch(index=0, batch_size=4, seq_len=8)
+    for left, right in zip(first, second, strict=True):
+        assert torch.equal(left, right)
+
+
+def test_eval_batch_tiles_the_stream_without_overlap(tmp_path) -> None:
+    stream = SFTBin(write_stream(tmp_path, TILING), assistant_id=ASSISTANT, end_id=END)
+    batches, batch, seq_len = 4, 3, 8
+    need = seq_len + 1
+
+    rows = []
+    for index in range(batches):
+        x, y, mask = stream.eval_batch(index, batch, seq_len)
+        assert (mask.sum(dim=1) > 0).all()
+        rows.append(torch.cat([x, y[:, -1:]], dim=1))
+    covered = torch.cat(rows).reshape(-1)
+
+    assert covered.numel() == batches * batch * need <= len(stream)
+    assert torch.equal(covered, torch.tensor(TILING[: covered.numel()]))
