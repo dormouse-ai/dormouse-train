@@ -13,6 +13,7 @@ from pathlib import Path
 __all__ = [
     "ATTENTION_KINDS",
     "DEFAULT_VOCAB",
+    "FFN_ACTS",
     "Config",
     "DataConfig",
     "ModelConfig",
@@ -25,6 +26,9 @@ DEFAULT_VOCAB = 32_768
 
 #: Names an `attn_pattern` entry may take. `gqa` is the dense baseline slot.
 ATTENTION_KINDS: tuple[str, ...] = ("gqa", "kda")
+
+#: FFN gates: `swiglu` is `silu(g)·u`; `situ` is `g·tanh(sigmoid(g))·u`.
+FFN_ACTS: tuple[str, ...] = ("swiglu", "situ")
 
 #: Four sections of one file, declared as concepts because `config.py` holds four.
 __concepts__ = ("ModelConfig", "DataConfig", "TrainConfig", "Config")
@@ -47,6 +51,10 @@ class ModelConfig:
     weight_qat: str = "none"
     #: `>0` stores each FFN projection as the factor pair `u·v` of that rank.
     ffn_tsct_rank: int = 0
+    #: Apply RoPE to GQA q/k. `False` is NoPE; KDA carries no rotation either way.
+    rope: bool = True
+    #: FFN gate activation, one of `FFN_ACTS`.
+    ffn_act: str = "swiglu"
     #: Shared-block recurrence over the middle of the stack. Fractions, not layer
     #: indices, so the same architecture scales with depth without a code change.
     loop_passes: int = 1

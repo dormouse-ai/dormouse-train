@@ -1,8 +1,11 @@
 """Fused pointwise ops with an eager fallback: the chains a step repeats.
 
     residual_norm(x, delta, w)  → (x + delta, rmsnorm(x + delta))
-    glu(gate, up)               → silu(gate) * up
+    glu(gate, up, act)          → act(gate) * up
     residual_scale(x, d, s)     → x + d * s
+
+`glu` carries the FFN gate: `swiglu` is `silu`, `situ` is `x·tanh(sigmoid(x))`.
+Only `swiglu` has a Triton kernel; `situ` takes the torch path and counts it.
 
 The Triton kernels live in ``dormouse_kernels.fused``; this module is the engine's
 switch over them. ``DORMOUSE_TRAIN_FUSED=auto|on|off`` (default ``auto``) picks the
@@ -41,6 +44,7 @@ __all__ = [
     "residual_norm",
     "residual_scale",
     "set_fused",
+    "situ",
 ]
 
 #: Set on the torch path, per row, so a bench can prove which path produced the step.
@@ -161,10 +165,29 @@ def residual_norm(
     return residual, normed
 
 
-def glu(gate: torch.Tensor, up: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
-    """Return ``silu(gate) * up``; one launch or the torch chain."""
+def situ(x: torch.Tensor) -> torch.Tensor:
+    """SiTU gate: ``x * tanh(sigmoid(x))``."""
+    return x * torch.tanh(torch.sigmoid(x))
+
+
+def glu(
+    gate: torch.Tensor,
+    up: torch.Tensor,
+    counters: Counters | None = None,
+    *,
+    act: str = "swiglu",
+) -> torch.Tensor:
+    """Return ``act(gate) * up``; one launch for SwiGLU, the torch chain for SiTU."""
     _check_pair(gate, up, "glu")
     up = _cast_like(gate, up)
+    if act == "situ":
+        _eager(counters, gate.numel())
+        return situ(gate) * up
+    if act != "swiglu":
+        raise LoudError(
+            f"glu(act={act!r}) is not a gate activation",
+            "use swiglu or situ",
+        )
     if _use(gate):
         lib = cast(Any, _lib())
         return cast(torch.Tensor, lib.glu(gate, up, counters))

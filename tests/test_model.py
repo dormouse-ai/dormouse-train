@@ -21,6 +21,7 @@ so the TOML cannot enter a run silently.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import pytest
@@ -30,7 +31,7 @@ from dormouse_core.errors import LoudError
 from torch.nn import functional as F
 
 from dormouse_train.config import ModelConfig
-from dormouse_train.model import GQA, DormouseModel
+from dormouse_train.model import GQA, DormouseModel, SwiGLU
 
 SMALL = ModelConfig(
     layers=2,
@@ -126,6 +127,48 @@ def test_the_head_and_the_token_table_share_one_matrix() -> None:
     model = DormouseModel(SMALL)
     assert model.head.weight is model.embed.weight
     assert model.head.weight.data_ptr() == model.embed.weight.data_ptr()
+
+
+def test_gqa_without_rope_leaves_q_and_k_unrotated() -> None:
+    """`rope=False` skips `_rotate`; RoPE still rotates the same projections."""
+    torch.manual_seed(8)
+    x = torch.randn(2, 16, 64)
+    nope = GQA(64, 4, 2, 16, max_seq=16, rope=False)
+    q, k, v = nope._project(x)
+    assert torch.equal(q, nope.q_proj(x).view(2, 16, 4, 16).transpose(1, 2))
+    assert torch.equal(k, nope.k_proj(x).view(2, 16, 2, 16).transpose(1, 2))
+    assert torch.equal(v, nope.v_proj(x).view(2, 16, 2, 16).transpose(1, 2))
+
+    rope = GQA(64, 4, 2, 16, max_seq=16, rope=True)
+    rope.load_state_dict(nope.state_dict())
+    _, rotated, _ = rope._project(x)
+    assert not torch.equal(rotated, k)
+
+
+def test_nope_attention_matches_the_unrotated_reference() -> None:
+    torch.manual_seed(9)
+    gqa = GQA(64, 4, 2, 16, max_seq=16, rope=False)
+    x = torch.randn(1, 16, 64)
+    q, k, v = gqa._project(x)
+    want = F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=gqa.scale, enable_gqa=True)
+    want = gqa.o_proj(want.transpose(1, 2).reshape(1, 16, 64))
+    assert torch.allclose(gqa(x), want, atol=1e-6)
+
+
+def test_the_arch_flags_reach_every_block() -> None:
+    torch.manual_seed(10)
+    config = dataclasses.replace(SMALL, rope=False, ffn_act="situ")
+    model = DormouseModel(config)
+    for block in model.blocks:
+        assert block.attn.rope is False
+        assert block.mlp.act == "situ"
+    logits = model(torch.randint(0, SMALL.vocab, (2, 16)))
+    assert torch.isfinite(logits).all()
+
+
+def test_an_unknown_ffn_act_is_refused() -> None:
+    with pytest.raises(LoudError, match="not a gate activation"):
+        SwiGLU(64, 256, act="gelu")
 
 
 def test_a_head_split_that_does_not_tile_is_refused() -> None:

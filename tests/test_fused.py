@@ -60,6 +60,37 @@ def test_eager_glu_is_silu_times_up() -> None:
     assert torch.allclose(fused.glu(gate, up), F.silu(gate) * up)
 
 
+def test_eager_situ_is_x_tanh_sigmoid_x() -> None:
+    torch.manual_seed(11)
+    fused.set_fused(False)
+    gate = torch.randn(2, 4, 8)
+    up = torch.randn(2, 4, 8)
+    want = gate * torch.tanh(torch.sigmoid(gate)) * up
+    assert torch.allclose(fused.glu(gate, up, act="situ"), want)
+
+
+def test_situ_gradients_match_the_torch_chain() -> None:
+    torch.manual_seed(12)
+    fused.set_fused(False)
+    gate = torch.randn(2, 4, 8, requires_grad=True)
+    up = torch.randn(2, 4, 8, requires_grad=True)
+    fused.glu(gate, up, act="situ").sum().backward()
+
+    ag = gate.detach().clone().requires_grad_(True)
+    au = up.detach().clone().requires_grad_(True)
+    (ag * torch.tanh(torch.sigmoid(ag)) * au).sum().backward()
+    assert torch.allclose(gate.grad, ag.grad, atol=1e-6)
+    assert torch.allclose(up.grad, au.grad, atol=1e-6)
+
+
+def test_situ_counts_the_eager_rows() -> None:
+    fused.set_fused(False)
+    gate = torch.randn(2, 4, 8)
+    counters = Counters()
+    fused.glu(gate, gate, counters, act="situ")
+    assert counters.counts[fused.EAGER_COUNTER] == gate.numel()
+
+
 def test_eager_residual_scale_broadcasts_one_scalar_per_row() -> None:
     torch.manual_seed(2)
     fused.set_fused(False)

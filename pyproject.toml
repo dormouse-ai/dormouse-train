@@ -24,6 +24,7 @@ dormouse-core = { path = "../core", editable = true }
 [tool.ruff]
 line-length = 100
 target-version = "py313"
+extend-exclude = ["tools/architecture_*.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

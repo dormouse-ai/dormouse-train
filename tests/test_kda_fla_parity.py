@@ -13,6 +13,11 @@ core; the remaining decision is the quality gate (the paired dBPB arm), not pari
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -28,8 +33,14 @@ pytestmark = pytest.mark.skipif(
 
 #: One shipped chunk, a window of one chunk, two heads: the smallest real shape.
 CHUNK, SEQ, HEADS, HEAD_DIM = 64, 64, 2, 8
-#: fp32 Triton `tl.dot` (tf32 on Ampere+) against an fp64 reference over 64 steps.
-ATOL = 2e-3
+#: This gate checks wiring, not tf32 accuracy. `tl.dot` defaults to tf32 on this
+#: card; a wrong head layout, a bf16 state or a quantized decay is orders of
+#: magnitude larger than the default-precision gap, and the IEEE test below pins
+#: the arithmetic once the precision switch is off.
+TF32_ATOL = 0.5
+TF32_RTOL = 0.05
+#: IEEE `tl.dot` against the fp64 anchor: a wiring bug is far larger than this.
+IEEE_ATOL = 1e-3
 
 
 def inputs(seed: int) -> tuple[torch.Tensor, ...]:
@@ -89,8 +100,8 @@ def test_fla_matches_numpy_fp64_forward() -> None:
     base = inputs(0)
     got, got_state = chunk_kda_fla(*(tile.float().cuda() for tile in base), chunk=CHUNK)
     want, want_state = numpy_rule(*base)
-    assert np.allclose(got.cpu().double().numpy(), want, atol=ATOL, rtol=ATOL)
-    assert np.allclose(got_state.cpu().double().numpy(), want_state, atol=ATOL, rtol=ATOL)
+    assert np.allclose(got.cpu().double().numpy(), want, atol=TF32_ATOL, rtol=TF32_RTOL)
+    assert np.allclose(got_state.cpu().double().numpy(), want_state, atol=TF32_ATOL, rtol=TF32_RTOL)
 
 
 def test_fla_gradients_match_the_fp64_recurrence() -> None:
@@ -106,4 +117,57 @@ def test_fla_gradients_match_the_fp64_recurrence() -> None:
     ref_grads = torch.autograd.grad(ref_out.square().sum() + ref_state.square().sum(), ref_inputs)
 
     for index, (got, want) in enumerate(zip(fla_grads, ref_grads, strict=True)):
-        assert torch.allclose(got.cpu().double(), want, atol=10 * ATOL, rtol=10 * ATOL), index
+        assert torch.allclose(got.cpu().double(), want, atol=TF32_ATOL, rtol=TF32_RTOL), index
+
+
+#: The same two anchors with Triton's fp32 dot forced to IEEE, in a fresh process
+#: and a fresh kernel cache so no tf32 binary from another test is reused.
+_IEEE_PROBE = r"""
+import json
+import numpy as np
+import torch
+from test_kda_fla_parity import CHUNK, inputs, numpy_rule, torch_rule
+from dormouse_kernels.engine.kda_fla import chunk_kda_fla
+
+base = inputs(0)
+got, got_state = chunk_kda_fla(*(tile.float().cuda() for tile in base), chunk=CHUNK)
+want, want_state = numpy_rule(*base)
+fwd = float(np.max(np.abs(got.cpu().double().numpy() - want)))
+state = float(np.max(np.abs(got_state.cpu().double().numpy() - want_state)))
+
+base = inputs(1)
+fla_inputs = [tile.float().cuda().requires_grad_(True) for tile in base]
+out, final = chunk_kda_fla(*fla_inputs, chunk=CHUNK)
+fla_grads = torch.autograd.grad(out.square().sum() + final.square().sum(), fla_inputs)
+ref_inputs = [tile.clone().requires_grad_(True) for tile in base]
+ref_out, ref_state = torch_rule(*ref_inputs)
+ref_grads = torch.autograd.grad(
+    ref_out.square().sum() + ref_state.square().sum(), ref_inputs
+)
+grad = max(
+    float((got.cpu().double() - want).abs().max())
+    for got, want in zip(fla_grads, ref_grads, strict=True)
+)
+print(json.dumps({"fwd": fwd, "state": state, "grad": grad}))
+"""
+
+
+def test_fla_with_ieee_dot_matches_the_fp64_recurrence(tmp_path: Path) -> None:
+    """With tf32 off, the adapter must reproduce the fp64 recurrence tightly."""
+    env = os.environ.copy()
+    env["TRITON_F32_DEFAULT"] = "ieee"
+    env["TRITON_CACHE_DIR"] = str(tmp_path / "triton")
+    env["PYTHONPATH"] = os.pathsep.join([str(Path(__file__).parent), env.get("PYTHONPATH", "")])
+    done = subprocess.run(
+        [sys.executable, "-c", _IEEE_PROBE],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=900,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-3000:]
+    diffs = json.loads(done.stdout.strip().splitlines()[-1])
+    assert diffs["fwd"] <= IEEE_ATOL, diffs
+    assert diffs["state"] <= IEEE_ATOL, diffs
+    assert diffs["grad"] <= IEEE_ATOL * 100, diffs

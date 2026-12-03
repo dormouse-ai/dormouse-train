@@ -151,6 +151,23 @@ def test_missing_file_is_refused(tmp_path: Path) -> None:
         load_config(tmp_path / "absent.toml")
 
 
+def test_the_arch_flags_default_to_rope_and_swiglu(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path))
+    assert config.model.rope is True
+    assert config.model.ffn_act == "swiglu"
+
+
+def test_the_arch_flags_are_parsed(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, loop={"rope": False, "ffn_act": '"situ"'}))
+    assert config.model.rope is False
+    assert config.model.ffn_act == "situ"
+
+
+def test_an_unknown_ffn_act_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"ffn_act must be one of swiglu, situ"):
+        load_config(write_config(tmp_path, loop={"ffn_act": '"gelu"'}))
+
+
 def test_the_quantisation_slots_default_to_the_dense_arm(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path))
     assert config.model.weight_qat == "none"

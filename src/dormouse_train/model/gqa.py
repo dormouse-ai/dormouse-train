@@ -6,7 +6,7 @@ Su et al. 2021 eq. 1-3 for the rotation):
     q = W_q x            [batch, seq, n_heads,    head_dim]
     k = W_k x            [batch, seq, n_kv_heads, head_dim]
     v = W_v x            [batch, seq, n_kv_heads, head_dim]
-    q, k = RoPE(q), RoPE(k)
+    q, k = RoPE(q), RoPE(k)   # skipped when `rope=False` (NoPE)
     o_t  = softmax_{s<=t} (q_t · k_s / √head_dim) · v_s
     y    = W_o · o
 
@@ -53,6 +53,7 @@ class GQA(nn.Module):
         head_dim: int,
         *,
         max_seq: int,
+        rope: bool = True,
         rope_base: float = ROPE_BASE,
         write_std: float = INIT_STD,
     ) -> None:
@@ -74,10 +75,10 @@ class GQA(nn.Module):
                 "GQA shares one key/value head among a whole number of query heads: "
                 "pass n_kv_heads dividing n_heads (3 of 9 in the 100M recipe)",
             )
-        if head_dim % 2:
+        if rope and head_dim % 2:
             raise LoudError(
                 f"head_dim={head_dim} is odd: RoPE rotates pairs of channels",
-                "use an even head_dim (64 in the 100M recipe)",
+                "use an even head_dim (64 in the 100M recipe), or rope=false",
             )
         if max_seq < 1:
             raise LoudError(
@@ -88,6 +89,7 @@ class GQA(nn.Module):
         self.n_heads = n_heads
         self.n_kv_heads = n_kv_heads
         self.head_dim = head_dim
+        self.rope = rope
         self.d_kv = n_heads * head_dim
         self.scale = head_dim**-0.5
         self.max_seq = max_seq
@@ -139,6 +141,8 @@ class GQA(nn.Module):
         q = self.q_proj(x).view(batch, seq, self.n_heads, self.head_dim).transpose(1, 2)
         k = self.k_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
         v = self.v_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
+        if not self.rope:
+            return q, k, v
         cos, sin = self.cos[:seq].to(x.dtype), self.sin[:seq].to(x.dtype)
         return self._rotate(q, cos, sin), self._rotate(k, cos, sin), v
 
@@ -147,6 +151,8 @@ class GQA(nn.Module):
         batch, seq, _ = x.shape
         k = self.k_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
         v = self.v_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
+        if not self.rope:
+            return k, v
         cos, sin = self.cos[:seq].to(x.dtype), self.sin[:seq].to(x.dtype)
         return self._rotate(k, cos, sin), v
 
@@ -176,9 +182,10 @@ class GQA(nn.Module):
                 "share KV only inside one sequence batch",
             )
         q = self.q_proj(x).view(batch, seq, self.n_heads, self.head_dim).transpose(1, 2)
-        cos = self.cos[positions].to(x.dtype).unsqueeze(1)
-        sin = self.sin[positions].to(x.dtype).unsqueeze(1)
-        q = self._rotate(q, cos, sin)
+        if self.rope:
+            cos = self.cos[positions].to(x.dtype).unsqueeze(1)
+            sin = self.sin[positions].to(x.dtype).unsqueeze(1)
+            q = self._rotate(q, cos, sin)
         key_pos = torch.arange(k.shape[-2], device=x.device)
         mask = (key_pos.view(1, 1, -1) <= positions.unsqueeze(-1)).unsqueeze(1)
         out = F.scaled_dot_product_attention(

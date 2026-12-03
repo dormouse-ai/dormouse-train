@@ -9,7 +9,15 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
-from .config import DEFAULT_VOCAB, Config, DataConfig, ModelConfig, TrainConfig, expand_pattern
+from .config import (
+    DEFAULT_VOCAB,
+    FFN_ACTS,
+    Config,
+    DataConfig,
+    ModelConfig,
+    TrainConfig,
+    expand_pattern,
+)
 
 __all__ = ["load_config"]
 
@@ -122,6 +130,10 @@ def _validate(config: Config) -> None:
         )
     if model.ffn_tsct_rank < 0:
         raise ValueError(f"model.ffn_tsct_rank must be >= 0, got {model.ffn_tsct_rank}")
+    if model.ffn_act not in FFN_ACTS:
+        raise ValueError(
+            f"model.ffn_act must be one of {', '.join(FFN_ACTS)}, got {model.ffn_act!r}"
+        )
     short = min(model.d_model, model.d_ffn)
     if model.ffn_tsct_rank > short:
         raise ValueError(
@@ -200,6 +212,8 @@ def load_config(path: str | Path) -> Config:
             ffn_tsct_rank=(
                 _int(model, "model", "ffn_tsct_rank") if "ffn_tsct_rank" in model else 0
             ),
+            rope=_bool(model, "model", "rope") if "rope" in model else True,
+            ffn_act=_str(model, "model", "ffn_act") if "ffn_act" in model else "swiglu",
             loop_passes=(_int(model, "model", "loop_passes") if "loop_passes" in model else 1),
             loop_start_frac=(
                 _float(model, "model", "loop_start_frac") if "loop_start_frac" in model else 0.25

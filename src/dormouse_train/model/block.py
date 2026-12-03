@@ -12,6 +12,8 @@ every norm in the stack, 1e-6: small enough that a collapsed stream still reads 
 collapsed, large enough that `rsqrt` never divides by zero.
 
 SwiGLU (Shazeer 2020): `down(silu(gate(x)) · up(x))`; three bias-free projections.
+`ffn_act="situ"` swaps the gate for `x·tanh(sigmoid(x))` at the same parameters.
+NoPE (`rope=False`) is the same block with GQA's q/k rotation skipped.
 
 INITIALISATION. Projections draw `N(0, 0.02²)`; the two projections that write the
 residual (`attn.o_proj`, `mlp.down`) draw `N(0, (0.02/√(2L))²)` so 18 additions of
@@ -27,7 +29,7 @@ from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch import nn
 
-from ..config import ATTENTION_KINDS, ModelConfig
+from ..config import ATTENTION_KINDS, FFN_ACTS, ModelConfig
 from . import fused, quant, tsct
 from .gqa import GQA
 from .kda import KDA
@@ -74,20 +76,31 @@ class SwiGLU(nn.Module):
         d_ffn: int,
         *,
         rank: int = 0,
+        act: str = "swiglu",
         write_std: float = INIT_STD,
     ) -> None:
         """Build gate, up and down; `down` is a residual write, factorised at `rank`."""
         super().__init__()
+        if act not in FFN_ACTS:
+            raise LoudError(
+                f"ffn act={act!r} is not a gate activation",
+                f"use one of: {', '.join(FFN_ACTS)}",
+            )
         self.d_model = d_model
         self.d_ffn = d_ffn
         self.rank = rank
+        self.act = act
         self.gate = tsct.project(d_model, d_ffn, rank, std=INIT_STD)
         self.up = tsct.project(d_model, d_ffn, rank, std=INIT_STD)
         self.down = tsct.project(d_ffn, d_model, rank, std=write_std)
 
     def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
         """`x [batch, seq, d_model]` → the FFN write, same shape."""
-        return cast(torch.Tensor, self.down(fused.glu(self.gate(x), self.up(x), counters)))
+        gate = self.gate(x)
+        return cast(
+            torch.Tensor,
+            self.down(fused.glu(gate, self.up(x), counters, act=self.act)),
+        )
 
 
 class Block(nn.Module):
@@ -126,11 +139,16 @@ class Block(nn.Module):
                 config.n_kv_heads,
                 config.head_dim,
                 max_seq=config.seq_len,
+                rope=config.rope,
                 write_std=write_std,
             )
         self.norm2 = RMSNorm(config.d_model)
         self.mlp = SwiGLU(
-            config.d_model, config.d_ffn, rank=config.ffn_tsct_rank, write_std=write_std
+            config.d_model,
+            config.d_ffn,
+            rank=config.ffn_tsct_rank,
+            act=config.ffn_act,
+            write_std=write_std,
         )
         if config.weight_qat == "ternary_native":
             quant.native_ternarize(self)
