@@ -12,8 +12,8 @@ vocab = 32768
 seq_len = 8192
 
 [data]
-train = "../wt/arch-csa-hca/data-sft/train.bin"
-heldout = "../wt/arch-csa-hca/data-sft/heldout.bin"
+train = "../wt/arch-csa-hca/data-sft-v2/train.bin"
+heldout = "../wt/arch-csa-hca/data-sft-v2/heldout.bin"
 tokenizer = "../app/data-prep-2h/tokenizer32k.json"
 dtype = "uint16"
 kind = "sft"
