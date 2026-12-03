@@ -41,5 +41,5 @@ ckpt_every = 500
 grad_clip = 1.0
 bytes_per_token = 4.012873
 grad_checkpoint = true
-cuda_graph = true
+cuda_graph = false
 init_from = "runs/flagship_100m_loop2/ckpt.pt"

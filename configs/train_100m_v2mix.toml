@@ -1,0 +1,45 @@
+# Flagship 100M: the loop model. 18L x 576, 14 KDA + 4 GQA, two passes over the
+# middle half of the stack (layers 4..12 by default fractions), 8k context.
+# The second pass shares parameters, so capacity per parameter is what grows.
+[model]
+layers = 18
+d_model = 576
+n_heads = 9
+n_kv_heads = 3
+head_dim = 64
+d_ffn = 2304
+vocab = 32768
+seq_len = 8192
+attn_pattern = [
+  "kda", "kda", "kda", "kda", "kda", "kda", "kda", "kda", "kda",
+  "kda", "kda", "kda", "kda", "kda",
+  "gqa", "gqa", "gqa", "gqa",
+]
+c_lat = 64
+kda_chunk = 64
+loop_passes = 2
+loop_start_frac = 0.25
+loop_end_frac = 0.75
+loop_log_pass_loss = false
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 1
+lr = 2.5e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/flagship_100m_v2mix"
+eval_batches = 8
+eval_every = 2600
+ckpt_every = 5000
+grad_clip = 1.0
+bytes_per_token = 4.529084
+grad_checkpoint = true
+cuda_graph = true
