@@ -57,7 +57,9 @@ def box(ax, x, y, w, h, text, fill=BLUE, size=13, weight="normal"):
         zorder=2,
     )
     ax.add_patch(patch)
-    ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=size, weight=weight, zorder=3)
+    ax.text(
+        x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=size, weight=weight, zorder=3
+    )
     return patch
 
 
@@ -110,8 +112,14 @@ def figure_architecture() -> None:
     ax.text(0.653, 0.628, "4 x GQA", fontsize=12, ha="center")
 
     arrow(ax, (0.60, 0.83), (0.30, 0.83), color="#0b7285", width=1.6, curve=0.28)
-    ax.text(0.45, 0.885, "second pass over the middle ten, gate beta", fontsize=12,
-            color="#0b7285", ha="center")
+    ax.text(
+        0.45,
+        0.885,
+        "second pass over the middle ten, gate beta",
+        fontsize=12,
+        color="#0b7285",
+        ha="center",
+    )
 
     ax.text(0.01, 0.55, "(b) one block: what may sit in each slot", fontsize=15)
     box(ax, 0.02, 0.31, 0.125, 0.13, "RMSNorm", fill=GREY, size=11)
@@ -133,20 +141,26 @@ def figure_architecture() -> None:
     box(ax, 0.585, 0.10, 0.175, 0.12, "MoD: top-50% tokens,\nevery 2nd block", fill=YELLOW, size=9)
     arrow(ax, (0.667, 0.225), (0.667, 0.305), color="#c92a2a", width=1.1)
     ax.text(0.02, 0.19, "sleep: carry the KDA state between chunks,", fontsize=11, color="#5f3dc4")
-    ax.text(0.02, 0.14, "discard the hidden, keep the gradient through S", fontsize=11, color="#5f3dc4")
+    ax.text(
+        0.02, 0.14, "discard the hidden, keep the gradient through S", fontsize=11, color="#5f3dc4"
+    )
     arrow(ax, (0.30, 0.196), (0.257, 0.305), color="#5f3dc4", width=1.1, curve=-0.2)
     save(fig, "sk_arch.png")
 
 
 def figure_sleep() -> None:
     fig, ax = new_canvas(6.6, 3.4)
-    ax.text(0.01, 0.93, "loop2: re-read the window, state starts at zero", fontsize=15, weight="bold")
+    ax.text(
+        0.01, 0.93, "loop2: re-read the window, state starts at zero", fontsize=15, weight="bold"
+    )
     for index, label in enumerate(["chunk 1", "chunk 2", "chunk 3"]):
         x = 0.06 + index * 0.30
         box(ax, x, 0.62, 0.24, 0.16, f"{label}\nS₀ = 0", fill=PURPLE, size=11)
         if index < 2:
             arrow(ax, (x + 0.245, 0.70), (x + 0.295, 0.70))
-    ax.text(0.06, 0.52, "each chunk forgets what the previous one saw", fontsize=11, color="#a61e4d")
+    ax.text(
+        0.06, 0.52, "each chunk forgets what the previous one saw", fontsize=11, color="#a61e4d"
+    )
 
     ax.text(0.01, 0.40, "sleep: carry S, discard h", fontsize=15, weight="bold")
     for index, label in enumerate(["chunk 1", "chunk 2", "chunk 3"]):
@@ -155,8 +169,13 @@ def figure_sleep() -> None:
         if index < 2:
             arrow(ax, (x + 0.245, 0.18), (x + 0.295, 0.18), color="#2b8a3e", width=1.6)
             ax.text(x + 0.268, 0.205, "S", fontsize=14, color="#2b8a3e")
-    ax.text(0.06, 0.02, "the carried S is what the second pass currently throws away",
-            fontsize=9, color="#868e96")
+    ax.text(
+        0.06,
+        0.02,
+        "the carried S is what the second pass currently throws away",
+        fontsize=9,
+        color="#868e96",
+    )
     save(fig, "sk_sleep.png")
 
 
@@ -177,21 +196,45 @@ def figure_posttrain() -> None:
         if index:
             arrow(ax, (x - gap + 0.004, 0.67), (x - 0.006, 0.67))
 
-    box(ax, 0.55, 0.10, 0.30, 0.26,
+    box(
+        ax,
+        0.55,
+        0.10,
+        0.30,
+        0.26,
         "ES / EGGROLL\nforward only, no graph\nM <- M + alpha*g\npopulation from a seed",
-        fill=RED, size=9)
+        fill=RED,
+        size=9,
+    )
     arrow(ax, (0.70, 0.37), (0.70, 0.55), color="#c92a2a", width=1.3)
     ax.text(0.725, 0.43, "optional last stage", fontsize=9, color="#c92a2a")
 
-    box(ax, 0.06, 0.10, 0.30, 0.26, "abstention gate\ncoverage\nrefusal rate\nunsupported claims", fill=GREY, size=9)
+    box(
+        ax,
+        0.06,
+        0.10,
+        0.30,
+        0.26,
+        "abstention gate\ncoverage\nrefusal rate\nunsupported claims",
+        fill=GREY,
+        size=9,
+    )
     arrow(ax, (0.28, 0.37), (0.83, 0.55), color="#495057", width=1.1, curve=-0.25)
-    ax.text(0.015, 0.04, "a wrong answer costs a user; a refusal costs a turn.", fontsize=9, color="#868e96")
+    ax.text(
+        0.015,
+        0.04,
+        "a wrong answer costs a user; a refusal costs a turn.",
+        fontsize=9,
+        color="#868e96",
+    )
     save(fig, "sk_posttrain.png")
 
 
 def figure_levers() -> None:
     fig, ax = new_canvas(6.6, 3.0)
-    ax.text(0.01, 0.93, "what the step actually buys (measured, 8k window)", fontsize=15, weight="bold")
+    ax.text(
+        0.01, 0.93, "what the step actually buys (measured, 8k window)", fontsize=15, weight="bold"
+    )
     bars = [
         ("eager, fused KDA", 18805, GREY),
         ("+ CUDA graph", 21948, GREEN),
@@ -204,28 +247,59 @@ def figure_levers() -> None:
         x = 0.06 + index * 0.23
         h = height * value / span
         box(ax, x, base, 0.17, h, "", fill=fill)
-        ax.text(x + 0.085, base + h + 0.045, f"{value//1000}k", ha="center", fontsize=13, weight="bold")
+        ax.text(
+            x + 0.085,
+            base + h + 0.045,
+            f"{value // 1000}k",
+            ha="center",
+            fontsize=13,
+            weight="bold",
+        )
         ax.text(x + 0.085, base - 0.175, label, ha="center", fontsize=10)
-    ax.text(0.02, 0.02, "tok/s, whole step including AdamW; the MoD arm is a 20-step parity bench, not the full run",
-            fontsize=9, color="#868e96")
+    ax.text(
+        0.02,
+        0.02,
+        "tok/s, whole step including AdamW; MoD is a 20-step parity bench",
+        fontsize=9,
+        color="#868e96",
+    )
     save(fig, "sk_levers.png")
 
 
 def figure_mechanisms() -> None:
     fig, ax = new_canvas(7.2, 3.6)
-    ax.text(0.01, 0.94, "mechanism ledger: what is measured, what is not", fontsize=15, weight="bold")
+    ax.text(
+        0.01, 0.94, "mechanism ledger: what is measured, what is not", fontsize=15, weight="bold"
+    )
     columns = [
-        ("measured + kept", GREEN, ["KDA 14 + GQA 4", "loop2 + graph", "TSCT rank 256", "FLA fused delta rule"]),
-        ("implemented, unmeasured", YELLOW, ["sleep carry", "Parallax", "ES / EGGROLL", "grounding + verifier"]),
-        ("measured + rejected", RED, ["Muon (+0.016 BPB)", "FP8 (no step gain)", "LoopCD (worse)", "MoD at capacity 1.0"]),
+        (
+            "measured + kept",
+            GREEN,
+            ["KDA 14 + GQA 4", "loop2 + graph", "TSCT rank 256", "FLA fused delta rule"],
+        ),
+        (
+            "implemented, unmeasured",
+            YELLOW,
+            ["sleep carry", "Parallax", "ES / EGGROLL", "grounding + verifier"],
+        ),
+        (
+            "measured + rejected",
+            RED,
+            ["Muon (+0.016 BPB)", "FP8 (no step gain)", "LoopCD (worse)", "MoD at capacity 1.0"],
+        ),
     ]
     for index, (title, fill, items) in enumerate(columns):
         x = 0.02 + index * 0.33
         box(ax, x, 0.74, 0.30, 0.11, title, fill=fill, size=12, weight="bold")
         for row, item in enumerate(items):
             ax.text(x + 0.02, 0.62 - row * 0.13, f"• {item}", fontsize=11)
-    ax.text(0.02, 0.02, "nothing moves from the middle column to the left one without a paired A/B on the production path",
-            fontsize=9, color="#868e96")
+    ax.text(
+        0.02,
+        0.02,
+        "nothing moves left without a paired A/B on the production path",
+        fontsize=9,
+        color="#868e96",
+    )
     save(fig, "sk_mechanisms.png")
 
 

@@ -49,8 +49,22 @@ def main() -> None:
     kv_mb = [KV_BYTES_PER_TOKEN * n / 2**20 for n in lengths]
 
     fig, ax = plt.subplots(figsize=(3.3, 1.9))
-    ax.loglog(lengths, kv_mb, "o-", color="#b02418", linewidth=1.0, markersize=3, label="4 GQA layers: KV cache")
-    ax.axhline(KDA_STATE_MB, color="#1f4e79", linewidth=1.0, linestyle="--", label=f"14 KDA layers: state = {KDA_STATE_MB:.2f} MB")
+    ax.loglog(
+        lengths,
+        kv_mb,
+        "o-",
+        color="#b02418",
+        linewidth=1.0,
+        markersize=3,
+        label="4 GQA layers: KV cache",
+    )
+    ax.axhline(
+        KDA_STATE_MB,
+        color="#1f4e79",
+        linewidth=1.0,
+        linestyle="--",
+        label=f"14 KDA layers: state = {KDA_STATE_MB:.2f} MB",
+    )
     ax.set_xlabel("context length (tokens)")
     ax.set_ylabel("MB per sequence")
     ax.set_xticks(lengths)
@@ -66,7 +80,10 @@ def main() -> None:
         color="#b02418",
     )
     fig.savefig(OUT / "fig_memory.png")
-    print(f"KDA state {KDA_STATE_MB:.2f} MB; KV {KV_BYTES_PER_TOKEN} B/token; 256k {KV_BYTES_PER_TOKEN*262144/2**20:.0f} MB; 1M {kv_mb[-1]:.0f} MB")
+    print(
+        f"KDA state {KDA_STATE_MB:.2f} MB; KV {KV_BYTES_PER_TOKEN} B/token; "
+        f"256k {KV_BYTES_PER_TOKEN * 262144 / 2**20:.0f} MB; 1M {kv_mb[-1]:.0f} MB"
+    )
 
 
 if __name__ == "__main__":

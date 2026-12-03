@@ -72,13 +72,15 @@ def main() -> None:
         2, 1, figsize=(3.4, 2.6), sharex=True, gridspec_kw={"height_ratios": [3, 1]}
     )
     top.plot(steps, losses, color="0.75", linewidth=0.4, label="training loss")
-    top.plot(steps, smooth(losses, 200), color="#1f4e79", linewidth=0.9, label="loss, 200-step mean")
+    top.plot(
+        steps, smooth(losses, 200), color="#1f4e79", linewidth=0.9, label="loss, 200-step mean"
+    )
     if evals:
-        e_steps, e_values = zip(*evals)
+        e_steps, e_values = zip(*evals, strict=True)
         top.plot(e_steps, e_values, "o", color="#b02418", markersize=2.4, label="held-out BPB")
         for x, y in evals[-1:]:
             top.annotate(
-                f"BPB {y:.3f} @ {x//1000}k",
+                f"BPB {y:.3f} @ {x // 1000}k",
                 (x, y),
                 textcoords="offset points",
                 xytext=(4, 4),
