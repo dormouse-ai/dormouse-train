@@ -34,13 +34,12 @@ pytestmark = pytest.mark.skipif(
 #: One shipped chunk, a window of one chunk, two heads: the smallest real shape.
 CHUNK, SEQ, HEADS, HEAD_DIM = 64, 64, 2, 8
 #: This gate checks wiring, not tf32 accuracy. `tl.dot` defaults to tf32 on this
-#: card; a wrong head layout, a bf16 state or a quantized decay is orders of
-#: magnitude larger than the default-precision gap, and the IEEE test below pins
-#: the arithmetic once the precision switch is off.
-TF32_ATOL = 0.5
-TF32_RTOL = 0.05
-#: IEEE `tl.dot` against the fp64 anchor: a wiring bug is far larger than this.
-IEEE_ATOL = 1e-3
+#: card (about 5e-3 relative against the fp64 anchor); a wrong head layout, a bf16
+#: state or a quantized decay is orders of magnitude larger. The IEEE test below
+#: pins the arithmetic once the precision switch is off.
+TF32_REL = 1e-2
+#: IEEE `tl.dot` against the fp64 anchor: measured 7.5e-4 on the gradients.
+IEEE_REL = 1.5e-3
 
 
 def inputs(seed: int) -> tuple[torch.Tensor, ...]:
@@ -94,14 +93,20 @@ def torch_rule(
     return torch.stack(out, dim=2), state
 
 
+def _rel(got: np.ndarray, want: np.ndarray) -> float:
+    """Scale-free error: max abs difference over the reference's max magnitude."""
+    scale = max(float(np.max(np.abs(want))), 1e-12)
+    return float(np.max(np.abs(got - want))) / scale
+
+
 def test_fla_matches_numpy_fp64_forward() -> None:
     from dormouse_kernels.engine.kda_fla import chunk_kda_fla
 
     base = inputs(0)
     got, got_state = chunk_kda_fla(*(tile.float().cuda() for tile in base), chunk=CHUNK)
     want, want_state = numpy_rule(*base)
-    assert np.allclose(got.cpu().double().numpy(), want, atol=TF32_ATOL, rtol=TF32_RTOL)
-    assert np.allclose(got_state.cpu().double().numpy(), want_state, atol=TF32_ATOL, rtol=TF32_RTOL)
+    assert _rel(got.cpu().double().numpy(), want) <= TF32_REL
+    assert _rel(got_state.cpu().double().numpy(), want_state) <= TF32_REL
 
 
 def test_fla_gradients_match_the_fp64_recurrence() -> None:
@@ -117,7 +122,7 @@ def test_fla_gradients_match_the_fp64_recurrence() -> None:
     ref_grads = torch.autograd.grad(ref_out.square().sum() + ref_state.square().sum(), ref_inputs)
 
     for index, (got, want) in enumerate(zip(fla_grads, ref_grads, strict=True)):
-        assert torch.allclose(got.cpu().double(), want, atol=TF32_ATOL, rtol=TF32_RTOL), index
+        assert _rel(got.cpu().double().numpy(), want.numpy()) <= TF32_REL, index
 
 
 #: The same two anchors with Triton's fp32 dot forced to IEEE, in a fresh process
@@ -132,8 +137,13 @@ from dormouse_kernels.engine.kda_fla import chunk_kda_fla
 base = inputs(0)
 got, got_state = chunk_kda_fla(*(tile.float().cuda() for tile in base), chunk=CHUNK)
 want, want_state = numpy_rule(*base)
-fwd = float(np.max(np.abs(got.cpu().double().numpy() - want)))
-state = float(np.max(np.abs(got_state.cpu().double().numpy() - want_state)))
+
+def rel(a, b):
+    scale = max(float(np.max(np.abs(b))), 1e-12)
+    return float(np.max(np.abs(a - b))) / scale
+
+fwd = rel(got.cpu().double().numpy(), want)
+state = rel(got_state.cpu().double().numpy(), want_state)
 
 base = inputs(1)
 fla_inputs = [tile.float().cuda().requires_grad_(True) for tile in base]
@@ -145,7 +155,7 @@ ref_grads = torch.autograd.grad(
     ref_out.square().sum() + ref_state.square().sum(), ref_inputs
 )
 grad = max(
-    float((got.cpu().double() - want).abs().max())
+    rel(got.cpu().double().numpy(), want.numpy())
     for got, want in zip(fla_grads, ref_grads, strict=True)
 )
 print(json.dumps({"fwd": fwd, "state": state, "grad": grad}))
@@ -168,6 +178,6 @@ def test_fla_with_ieee_dot_matches_the_fp64_recurrence(tmp_path: Path) -> None:
     )
     assert done.returncode == 0, done.stderr[-3000:]
     diffs = json.loads(done.stdout.strip().splitlines()[-1])
-    assert diffs["fwd"] <= IEEE_ATOL, diffs
-    assert diffs["state"] <= IEEE_ATOL, diffs
-    assert diffs["grad"] <= IEEE_ATOL * 100, diffs
+    assert diffs["fwd"] <= IEEE_REL, diffs
+    assert diffs["state"] <= IEEE_REL, diffs
+    assert diffs["grad"] <= IEEE_REL, diffs

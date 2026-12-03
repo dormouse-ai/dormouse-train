@@ -152,6 +152,9 @@ def test_a_collapsed_decay_is_refused_by_name() -> None:
 def test_the_fused_path_stays_eager_on_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
     from dormouse_train.model.kda import fla_requested
 
+    #: FLA is the default since the shipped-shape gate; the env is the escape.
+    assert fla_requested() is True
+    monkeypatch.setenv("DORMOUSE_KDA_FLA", "0")
     assert fla_requested() is False
     monkeypatch.setenv("DORMOUSE_KDA_FLA", "1")
     assert fla_requested() is True

@@ -1,3 +1,4 @@
+# ruff: noqa: E501, RUF001
 """One-page poster of the Dormouse 100M hybrid.
 
 Everything about the model on one PNG: the data stack, the 18-layer pattern,

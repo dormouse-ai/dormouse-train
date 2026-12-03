@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Generate an Excalidraw scene of the Dormouse 100M hybrid.
 
 Writes ``docs/architecture.excalidraw``, which opens in excalidraw.com and

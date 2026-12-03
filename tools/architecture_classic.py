@@ -1,3 +1,4 @@
+# ruff: noqa: E501, RUF001
 """Classic transformer-figure style diagram of the Dormouse 100M hybrid.
 
 Same visual language as the canonical encoder/decoder figure: boxes, Add &

@@ -39,12 +39,11 @@ refused by name (`check_alpha_floor`) instead of returning a divergent chunk.
 `recurrent` is eq. 1 verbatim, one token at a time. It is the anchor the chunk path
 is tested against, and it is what a sampler runs.
 
-TWO BACKENDS. The eager chunk core always exists and runs on CPU and on a CUDA tensor
-without `DORMOUSE_KDA_FLA`. The fused adapter in `dormouse_kernels.engine.kda_fla` is
-selected by `DORMOUSE_KDA_FLA=1` on CUDA; a missing dependency is a LoudError, never a
-silent fall back to the eager timing. The default is OFF because the app's paired gate
-refuted it (dBPB +0.0986 at b2 x s1024, 200 steps), so turning it on is a decision,
-not a default.
+TWO BACKENDS. The eager chunk core runs on CPU and on any CUDA tensor with
+`DORMOUSE_KDA_FLA=0`. The fused adapter in `dormouse_kernels.engine.kda_fla` is
+the default on CUDA: the shipped-shape 200-step paired gate measured mean dBPB
+-0.0005 at 23x the eager step rate, so the old b2 x s1024 refutation does not
+transfer. A missing dependency is a LoudError, never a silent fall back.
 """
 
 from __future__ import annotations

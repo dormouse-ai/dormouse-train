@@ -1,3 +1,4 @@
+# ruff: noqa: E501, RUF001
 """The Dormouse 100M hybrid: overall stack, block detail, technology panel.
 
 Rendered to ``docs/architecture.png`` and ``docs/architecture.svg``.
