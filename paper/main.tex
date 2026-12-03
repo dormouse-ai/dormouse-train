@@ -1,0 +1,695 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,decorations.pathreplacing,fit,calc}
+\usepackage{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!45!black,citecolor=blue!45!black,urlcolor=blue!45!black]{hyperref}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+\usepackage{placeins}
+
+\newtheorem{proposition}{Proposition}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\sigmoid}{\sigma}
+\newcommand{\diag}{\operatorname{diag}}
+\newcommand{\softplus}{\operatorname{softplus}}
+\newcommand{\tok}{tok/s}
+\newcommand{\eg}{e.g.}
+\newcommand{\ie}{i.e.}
+
+\title{\bf Dormouse: A 127M-Parameter Hybrid of\\[1pt] Delta Attention, Depth Recurrence, and Low-Rank FFNs}
+
+\author{Dormouse Team\\
+\texttt{dormouse-ai}\\[2pt]
+\small Technical report, December 2026}
+
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We describe Dormouse, a 127M-parameter decoder-only language model built for a single
+16\,GB consumer GPU. The stack has 18 layers of width 640: 14 Kimi Delta Attention
+(KDA) layers and 4 grouped-query attention (GQA) layers, a second pass over the middle
+ten layers with a learned write gate, Mixture-of-Depths (MoD) token routing, and
+low-rank TSCT feed-forward projections with an optional ternary read. The mechanisms
+are composable; the full measured configuration is the 14:4 hybrid with the second
+pass, and MoD, MoR, and ternary TSCT are measured as separate arms. The recipe targets
+2B tokens at 8{,}192-token context. On one RTX 5070~Ti, a whole training step
+(forward, backward, and AdamW) sustains 18{,}805 \tok{} eagerly and 21{,}948 \tok{}
+under a captured CUDA graph, a 1.17$\times$ gain. An eight-arm matched-budget bench
+measures the cost of each mechanism at the same 127M geometry: dense 29{,}905,
+loop2 23{,}240, KDA+GQA 24{,}868, MoD 38{,}860, MoR 21{,}019, MoD+loop 28{,}620,
+and KDA+GQA+loop 18{,}443 \tok. Three seeded 200-step runs put Muon 0.0162 BPB behind
+AdamW at its best learning rate, so AdamW remains the optimizer. FP8 did not speed the
+step (14{,}282 versus 15{,}291 \tok{} for bf16) and cost 0.0023 BPB. Block-wise 8-bit
+AdamW stores its moments in 2.00 bytes per parameter against 8.00 for fp32, a 4.0
+$\times$ reduction, and is reported as a memory result only. We do not report a
+completed 2B-token held-out score for the hybrid; that run is not complete. The BPB
+numbers in the ablation are 20-step parity checks on identical random batches, not
+quality claims, and unmeasured items are marked as such.
+\end{abstract}
+
+\section{Introduction}
+
+The useful size of a language model is set as much by the hardware budget as by the
+token budget. A 16\,GB card cannot hold a 1B-parameter model in bf16 with activations,
+an optimizer, and a 8k window, and training such a model from scratch on one card is a
+matter of months, not days \citep{kaplan2020scaling}. The practical alternative is a
+small model whose architecture spends parameters and FLOPs unevenly: linear attention
+where exact softmax attention is unaffordable, recurrence where depth is scarce, routing
+where a token does not need the whole FFN, and low-rank or low-bit storage where the
+weight matrix is over-parameterized for the data.
+
+Dormouse is an attempt to put those four ideas into one 127M stack and to measure each
+one under the same harness. The attention pattern is 14 KDA layers followed by 4 GQA
+layers. KDA supplies a linear-time state with a delta rule and a per-channel decay
+\citep{yang2024gated,kimi2025linear,kimi2026k3}; the four GQA layers at the end restore
+exact causal attention and a compact KV cache \citep{ainslie2023gqa}. The middle ten
+layers run a second time with a scalar write gate, which raises the effective depth from
+18 to 28 without adding a layer. MoD routes the top half of tokens through every second
+block \citep{raposo2024mod}, and TSCT stores each SwiGLU projection as a rank-256 factor
+pair with optional ternary codes trained from step zero \citep{ma2024bitnet,wang2025paretoq}.
+
+The report is deliberately split into what was measured and what was not. Section~\ref{sec:exp}
+reports an eight-arm throughput and short-budget BPB bench, a three-seed optimizer
+comparison, an FP8 A/B, and the CUDA-graph gain. Section~\ref{sec:limits} lists the
+missing evidence: there is no completed 2B-token held-out result for the hybrid, no
+downstream evaluation, no multi-GPU run, and no quality result for the ternary arm.
+The negative results are part of the contribution: Muon lost to AdamW at both tested
+rates, FP8 bought no step time at these shapes, and the fused KDA backend carries a
+quality risk that keeps it off by default.
+
+Our contributions are:
+\begin{itemize}
+\item an integrated 127M architecture that combines KDA, GQA, a gated second pass,
+  MoD, and TSCT in one stack, with a parameter and FLOP accounting for each choice;
+\item a matched-budget eight-arm measurement on one GPU that separates the throughput
+  cost of loop, hybrid attention, MoD, and MoR at identical geometry and seeds;
+\item two systems results that transfer beyond this model: a CUDA-graph capture of the
+  full AdamW step (1.17$\times$) and a 4.0$\times$ cut in optimizer-state bytes from
+  block-wise int8 moments;
+\item a set of refused mechanisms with the measured reason for each refusal.
+\end{itemize}
+
+\section{Related Work}
+
+\paragraph{Linear attention and delta rules.}
+Mamba-2 recasts structured state-space models as a matrix recurrence and connects them
+to attention \citep{dao2024mamba2}. Gated DeltaNet adds a scalar gate and the delta rule,
+so the state is corrected toward each key-value pair instead of only accumulated
+\citep{yang2024gated}. Kimi Linear replaces the scalar gate with a per-channel diagonal
+decay and introduces KDA \citep{kimi2025linear}; Kimi K3, a 2.8T-parameter
+mixture-of-experts model with 104B activated parameters and a 1M-token window, builds on
+KDA and attention residuals \citep{kimi2026k3}. Dormouse uses the same KDA recurrence at
+a much smaller width and keeps four dense GQA layers, following the observation that a
+small number of full-attention layers recovers retrieval quality that pure linear
+stacks lose.
+
+\paragraph{Grouped-query attention.}
+GQA shares each key/value head among several query heads and reduces KV-cache traffic
+without materializing repeated copies \citep{ainslie2023gqa}. In Dormouse the four GQA
+layers use 10 query heads and 2 KV heads, a 5:1 group ratio. The placement is deliberate:
+the last four layers see the most abstract representation, and keeping full attention
+there bounds the quality risk of the 14 linear layers below them.
+
+\paragraph{Depth recurrence and adaptive computation.}
+Huginn repeats a block to trade parameters for test-time depth and shows that a recurrent
+depth can carry latent reasoning \citep{geiping2025huginn}. Dormouse uses one extra pass
+over a fixed middle window, not an unbounded recurrence, and gates the pass per token.
+MoD selects a fixed fraction of tokens per block with a top-$k$ router
+\citep{raposo2024mod}; MoR routes tokens across recursive passes with an expert-choice
+budget and shares the first pass's KV cache \citep{bae2025mor}. We implement both, keep
+them mutually exclusive, and measure them as separate arms.
+
+\paragraph{Low-bit and low-rank weights.}
+BitNet b1.58 trains ternary weights from scratch and shows that the forward can read
+$\{-1,0,+1\}$ without an fp32 matmul \citep{ma2024bitnet}; BitNet a4.8 extends the
+activation side to 4 bits \citep{ma2024bitnet48}. ParetoQ compares low-bit recipes and
+argues that the best bit width depends on the training regime \citep{wang2025paretoq}.
+TSCT is a low-rank factor pair whose two factors can be read as scaled ternary codes,
+which makes the storage and the arithmetic describe the same matrix. Dormouse keeps the
+ternary arm optional: the measured 127M throughput runs use the dense bf16 path, and the
+ternary quality result is not yet available.
+
+\paragraph{Optimizers and low-precision training.}
+AdamW decouples weight decay from the adaptive update \citep{loshchilov2019adamw}; WSD
+schedules a linear warmup, a long stable phase, and a short decay, so a run can be
+extended without restarting the schedule \citep{hagele2024wsd}. Muon orthogonalizes the
+momentum matrix with a Newton--Schulz iteration and has been scaled to LLM pretraining
+\citep{jordan2024muon,liu2025muon}. Block-wise 8-bit AdamW quantizes both moments to
+int8 in blocks of 2{,}048 with an fp32 absmax per block \citep{dettmers2022eightbit}.
+FP8 E4M3 is a hardware format for tensor-core GEMMs \citep{micikevicius2022fp8}.
+Dormouse uses AdamW with $\beta=(0.9,0.95)$ and weight decay 0.1, tests Muon and FP8,
+and reports both refusals.
+
+\paragraph{Long-context efficiency.}
+DeepSeek-V4.1-Flash targets the input-heavy workload of long-horizon agents and pushes
+KV-cache compression to reduce prefill and HBM pressure \citep{deepseek2026v41}. This is
+the same pressure that motivates the 14:4 KDA/GQA split: most layers carry a constant-size
+state, and only the last four layers pay for a KV cache.
+
+\section{Architecture}
+
+\subsection{Overview and parameter accounting}
+
+Dormouse is a pre-norm decoder with $L=18$ blocks, width $d=640$, SwiGLU feed-forward
+width $d_{\mathrm{ffn}}=2{,}560$, vocabulary $V=32{,}768$, and a tied embedding and
+output head. The attention pattern is 14 KDA layers followed by 4 GQA layers. All
+projections are bias-free. The embedding rows are drawn from $\mathcal{N}(0,1/d)$ and
+the residual-writing projections from $\mathcal{N}(0,(0.02/\sqrt{2L})^2)$, so 18 residual
+additions land near the initial variance instead of growing with depth. RMSNorm uses
+$\epsilon=10^{-6}$ and a learned gain \citep{zhang2019rmsnorm}.
+
+The dense GQA control has 127{,}163{,}520 parameters. The hybrid pattern adds 965{,}132
+parameters (128{,}128{,}652) because KDA's latent projections and per-channel decay
+heads are wider than the GQA projections they replace. MoD adds 5{,}769 parameters
+(one scalar router in every second block), and loop2 adds 641 (one write gate). The
+full hybrid with loop2 has 128{,}129{,}293 parameters. The tied head accounts for
+$32{,}768\times640=20.97$M parameters, 16.5\% of the model.
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\small,
+  >=Latex,
+  io/.style={draw, rounded corners=2pt, fill=gray!12, inner sep=3pt, minimum height=7mm},
+  kda/.style={draw, rounded corners=1.5pt, fill=blue!16, minimum width=6.2mm, minimum height=7mm, inner sep=0pt},
+  gqa/.style={draw, rounded corners=1.5pt, fill=orange!28, minimum width=6.2mm, minimum height=7mm, inner sep=0pt},
+  op/.style={draw, rounded corners=2pt, fill=white, inner sep=3pt, minimum height=7mm},
+  plus/.style={draw, circle, fill=white, inner sep=1.2pt},
+  arrow/.style={->, thick, draw=black!70}
+]
+% panel (a): the macro stack
+\node[io] (tok) at (0,0) {tokens};
+\node[op, right=6mm of tok] (emb) {embed};
+\node[kda, right=7mm of emb] (b1) {1};
+\foreach \i/\k in {2/kda,3/kda,4/kda,5/kda,6/kda,7/kda,8/kda,9/kda,10/kda,11/kda,12/kda,13/kda,14/kda,15/gqa,16/gqa,17/gqa,18/gqa} {
+  \pgfmathtruncatemacro{\j}{\i-1}
+  \ifnum\i<15
+    \node[kda, right=1.2mm of b\j] (b\i) {\i};
+  \else
+    \node[gqa, right=1.2mm of b\j] (b\i) {\i};
+  \fi
+}
+\draw[arrow] (tok) -- (emb);
+\draw[arrow] (emb) -- (b1);
+\foreach \i in {2,...,18} {
+  \pgfmathsetmacro\j{int(\i-1)}
+  \draw[arrow] (b\j.east) -- (b\i.west);
+}
+\node[op, right=6mm of b18] (head) {norm + tied head};
+\draw[arrow] (b18) -- (head);
+% braces
+\draw[decorate, decoration={brace, amplitude=4pt, raise=2pt}]
+  (b1.north west) -- (b14.north east) node[midway, above=5pt] {14 $\times$ KDA};
+\draw[decorate, decoration={brace, amplitude=4pt, raise=2pt}]
+  (b15.north west) -- (b18.north east) node[midway, above=5pt] {4 $\times$ GQA};
+% loop arrow
+\draw[->, thick, teal!70!black] (b14.south) to[out=-90, in=-90, looseness=0.42]
+  node[below, font=\footnotesize] {extra pass, gate $\beta$ (layers 5--14)} (b5.south);
+% panel (b): one block
+\begin{scope}[yshift=-4.3cm]
+\node[io] (x) at (0,0) {$x$};
+\node[op, right=4mm of x] (n1) {RMSNorm};
+\node[op, right=3mm of n1] (att) {KDA / GQA};
+\node[plus, right=3mm of att] (p1) {$+$};
+\node[op, right=4mm of p1] (n2) {RMSNorm};
+\node[op, right=3mm of n2] (ffn) {TSCT SwiGLU};
+\node[plus, right=3mm of ffn] (p2) {$+$};
+\node[io, right=4mm of p2] (y) {$y$};
+\draw[arrow] (x) -- (n1);
+\draw[arrow] (n1) -- (att);
+\draw[arrow] (att) -- (p1);
+\draw[arrow] (p1) -- (n2);
+\draw[arrow] (n2) -- (ffn);
+\draw[arrow] (ffn) -- (p2);
+\draw[arrow] (p2) -- (y);
+% residual arcs
+\draw[arrow, draw=black!45] (x.north) to[out=55, in=125] node[above, font=\scriptsize] {residual} (p1.north);
+\draw[arrow, draw=black!45] (p1.north) to[out=55, in=125] (p2.north);
+% MoD annotation
+\node[draw, dashed, draw=red!50!black, rounded corners=3pt, fit=(n2)(ffn), inner sep=1.5mm] (modbox) {};
+\node[above=1.5mm of modbox, font=\scriptsize, text=red!50!black] {MoD: top-50\% tokens, every 2nd block};
+\node[below=1.2mm of ffn, font=\scriptsize, align=center] {rank 256\\[-1pt]ternary optional};
+\end{scope}
+\end{tikzpicture}}
+\caption{Top: the 18-layer stack. Fourteen KDA layers carry the sequence; four GQA
+layers at the end restore exact causal attention. The middle ten layers (5--14) are
+visited a second time by the gated loop. Bottom: one block. Both sublayers are pre-norm,
+MoD routes a token subset through every second block, and the SwiGLU projections can be
+stored as a rank-256 TSCT factor pair with ternary codes.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Kimi Delta Attention (14 layers)}
+
+KDA is a per-head matrix state with a delta rule and a per-channel decay
+\citep{kimi2025linear,yang2024gated}. For head $h$ with state $S_t\in\R^{d_k\times d_v}$,
+\begin{align}
+S_t &= (I-\beta_t k_t k_t^{\top})\,\diag(\alpha_t)\,S_{t-1}+\beta_t k_t v_t^{\top},
+\label{eq:kda-state}\\
+o_t &= S_t^{\top} q_t, \label{eq:kda-out}\\
+\alpha_t &= \exp(-\softplus(W_\alpha x_t+b_\alpha))\in(0,1)^{d_k},
+\label{eq:kda-alpha}\\
+\beta_t &= \sigmoid(W_\beta x_t)\in(0,1),
+\label{eq:kda-beta}
+\end{align}
+with $q_t=\mathrm{L2Norm}(\mathrm{Swish}(\mathrm{ShortConv}(W_q x_t)))$ and $k_t$ defined
+the same way from $W_k x_t$. The factor $I-\beta_t k_t k_t^{\top}$ is one gradient step on
+$\tfrac12\|S^{\top}k_t-v_t\|^2$, so the state is corrected toward the current pair
+instead of only accumulated. The diagonal decay is what separates KDA from Gated
+DeltaNet: each key channel forgets at its own rate, and the layer needs no RoPE because
+the decay already encodes distance.
+
+We use $d_k=d_v=64$, 10 heads, a 64-wide latent bottleneck for $q,k,v$, and a short
+convolution of width 4. The state is $10\times64\times64=40{,}960$ floats per layer,
+independent of the sequence length. Training runs the chunkwise form with $C=64$: all
+products inside a chunk are matrix multiplications and only the state carry between
+chunks is sequential. The cumulative decay inside a chunk is bounded by $0.982^{64}
+\approx0.31$ at initialization, so the triangular solve stays well conditioned. A
+forward whose per-channel decay falls below $10^{-6}$ is refused by name rather than
+clipped silently, because such a collapse is a defect in the decay projection, not a
+precision edge case.
+
+The 14 KDA layers are the reason the 8k window fits: the KV cache of a softmax layer
+grows with sequence length, while a KDA layer carries a fixed 40{,}960-float state and
+a 64-token chunk of activations.
+
+\subsection{Grouped-query attention (4 layers)}
+
+The last four layers use causal GQA with 10 query heads, 2 KV heads, head dimension 64,
+and RoPE \citep{ainslie2023gqa,su2021rope}:
+\begin{equation}
+o_t=\operatorname{softmax}_{s\le t}\!\left(\frac{q_t^{\top}k_s}{\sqrt{64}}\right)v_s,
+\qquad
+y=W_o\,o .
+\label{eq:gqa}
+\end{equation}
+Each KV head is shared by five query heads. SDPA's grouped-query path broadcasts the
+heads without materializing the repeated copies. Keeping four full-attention layers
+costs a KV cache of $2\times64\times2=256$ values per token per layer, or 1{,}024
+values per token over four layers, which is small next to a 14-layer cache and small next to the 40{,}960
+floats per KDA layer at 8k. The placement follows a simple quality argument: the last
+layers operate on the most abstract representation, and exact attention there is the
+cheapest insurance against the retrieval failures of a purely linear stack.
+
+\subsection{Second pass with a learned gate}
+
+The middle window is layers 5--14 (the fractions 0.25--0.75 of the 18-layer stack,
+ten layers). After the first pass through layer 14, the model runs the same ten blocks
+again and blends the result with a scalar gate:
+\begin{align}
+h^{(0)} &= \mathrm{Stack}_{1:14}(x), \label{eq:loop-init}\\
+\beta_r &= \operatorname{clamp}\!\left(\sigmoid\!\left(w_r^{\top}h^{(r-1)}+b_r+e(t)\right),\,
+  \beta_{\min},\,1\right), \label{eq:loop-gate}\\
+h^{(r)} &= h^{(r-1)}+\beta_r\odot\left(\mathrm{Window}(h^{(r-1)})-h^{(r-1)}\right),
+\quad r=1,\ldots,R-1, \label{eq:loop-update}
+\end{align}
+with $R=2$ and one gate. The gate starts neutral ($w_r=0$, $b_r=0$), and the exposure
+bias $e(t)$ moves linearly from $-2.2$ to $+2.2$ over training, so the extra pass is
+introduced gradually instead of shocking the residual stream. At inference,
+\texttt{adaptive\_loop} stops after pass $r$ when the mean gate score falls below 0.5;
+training never reads the score on the host, so a captured step can still record the
+loop. The effective depth is $18+10=28$ layers at 128M parameters.
+
+The loop is not free: it adds ten block evaluations per step, and the measured cost is
+in Table~\ref{tab:arms}. It is also the mechanism with the smallest short-budget BPB
+change, which is consistent with a depth prior that needs more than 20 steps to pay off.
+
+\subsection{MoD and MoR}
+
+MoD places a scalar router in every second block (nine routed blocks):
+\begin{equation}
+r_i=\sigmoid(w^{\top}x_i+b),\qquad
+x_i'=\begin{cases}
+x_i+r_i\left(f(x_i)-x_i\right), & i\in\operatorname{top}\text{-}C,\\
+x_i, & \text{otherwise},
+\end{cases}
+\label{eq:mod}
+\end{equation}
+with capacity $C=\rho S$ and $\rho=0.5$. The router sits on the gradient path through
+$r_i$, and a binary cross-entropy between $r_i$ and the selection mask teaches the router
+to predict the top-$k$ decision from the token alone, which matters because top-$k$ over
+a sequence is non-causal at inference \citep{raposo2024mod}. Selected tokens are compacted
+in position order, not score order, so a KDA block still sees contiguous 64-token chunks.
+
+MoR routes the extra pass itself. With $R=2$ passes and one router, every token runs the
+first pass, and the router selects a budget
+\begin{equation}
+k_r=\operatorname{round}\!\left(S\,\frac{R-r+1}{R}\right)
+\label{eq:mor-budget}
+\end{equation}
+of the still-active tokens for pass $r+1$ \citep{bae2025mor}. The first pass's per-block
+K/V is cached and the extra pass's queries attend to it (recursive KV sharing). A KDA
+window has no K/V to share, so it recomputes the block on the active subset; this is why
+MoR is slower than loop2 in our measurement. MoD and MoR are alternative routers over
+the same compute budget, and the code refuses a configuration that enables both.
+
+\subsection{TSCT: low-rank and ternary projections}
+
+A dense SwiGLU block stores three $640\times2{,}560$ matrices, 4.92M parameters. TSCT
+stores each as a factor pair
+\begin{equation}
+W\approx UV,\qquad U\in\R^{d_{\mathrm{in}}\times r},\quad V\in\R^{r\times d_{\mathrm{out}}},
+\label{eq:tsct}
+\end{equation}
+with $r=256$. The storage is $r(d_{\mathrm{in}}+d_{\mathrm{out}})=819{,}200$ values per
+matrix against $1{,}638{,}400$ dense, a 2.0$\times$ reduction at this shape. The factors
+are initialized at $\sqrt{\sigma}\,r^{-1/4}$ so that $UV$ has the dense draw's variance
+without a calibration constant. At $r=0$ the module is the dense \texttt{nn.Linear} arm,
+which is the control used in every throughput number in this report.
+
+The ternary arm reads both factors as
+\begin{equation}
+\hat U=s_u\cdot\operatorname{round}(U/\tau_u)\in s_u\{-1,0,+1\},\qquad
+\hat V=s_v\cdot\operatorname{round}(V/\tau_v),
+\label{eq:ternary}
+\end{equation}
+where $\tau$ is the detached mean magnitude and $s_u,s_v$ are learnable scales
+initialized to restore the shadow's RMS. The forward is $(\hat U\hat V)$, so no fp32
+factor reaches the GEMM; the fp32 factors remain as the optimizer's shadow and receive
+the straight-through gradient \citep{ma2024bitnet}. The scales receive
+$\sum \nabla\!\cdot\!\hat U$ and $\sum\nabla\!\cdot\!\hat V$. At rank 256 and width 640,
+the ternary read describes a sum of 256 ternary outer products, not a dense matrix with
+independent entries.
+
+The measured 127M arm uses neither the factor pair nor the ternary read: the counters
+show no ternary backward steps and the dense 4.92M FFN, so the throughput table is a
+dense bf16 result. On an earlier stack, rank 64 cost 28.4\% BPB and rank 256 cost 2.2\%;
+that measurement is why the recipe uses 256, but it is not a result for the 127M model.
+
+\subsection{Training recipe}
+
+All runs use AdamW with $\beta_1=0.9$, $\beta_2=0.95$, weight decay 0.1, gradient clip
+1.0, and a peak learning rate of $2.5\times10^{-4}$. The schedule is WSD: a linear
+warmup over the first 1\% of steps, a flat stable phase to 90\%, and a linear decay to
+zero over the last 10\% \citep{hagele2024wsd}. The measured step is batch 1, sequence
+8{,}192, bf16 autocast, block-level gradient checkpointing, and a chunked cross-entropy
+that projects 2{,}048 tokens at a time so the $[B,S,V]$ logits tensor is never alive at
+once. The tied head and the embedding are one parameter, so the 20.97M table is not
+duplicated.
+
+The CUDA-graph path captures the host-to-device copy, \texttt{zero\_grad}, the forward
+with chunked cross-entropy, the backward, the global-norm clip, and
+\texttt{optimizer.step()} into one graph and replays it per step. The learning rate is a
+device tensor with \texttt{capturable=True}, because a Python float would be baked into
+the captured kernel arguments and freeze the schedule. The first warmup step has rate
+0, which \texttt{capturable=True} turns into a division by zero; the code writes the
+smallest normal fp32 instead, an update that rounds to zero in fp32. Capture refuses
+MoD and MoR (data-dependent routing reads the device), ternary weights (the STE counter
+is a Python side effect of backward), SFT masks, and any optimizer except AdamW. The
+graph result in Section~\ref{sec:graph} is therefore a result for the loop and hybrid
+attention path, not for the adaptive routers.
+
+The 8-bit optimizer stores both AdamW moments as int8 codes in blocks of 2{,}048 with
+one fp32 absmax per block \citep{dettmers2022eightbit}. At 127M parameters the two
+moments cost $2\times127{,}163{,}520$ bytes plus $2\times62{,}092\times4$ bytes of
+scales, or 2.00 bytes per parameter, against 8.00 for two fp32 moments: a 4.0$\times$
+reduction in optimizer state. This is a memory result, not a throughput result; the
+quantize/dequantize round trip runs on every step and is not free.
+
+\section{Experiments}
+\label{sec:exp}
+
+\subsection{Protocol}
+
+The eight-arm bench and the graph run are on one RTX 5070~Ti with 16\,GB, CUDA, bf16
+autocast, batch 1, and a 8{,}192-token window. Gradient checkpointing is on for every block. The
+eight-arm bench runs 20 steps per arm from the same initialization seed; the first step
+is dropped from the timing because it pays kernel build and cache warmup. Every arm reads
+the same synthetic token batches (the step seeds are $10{,}000+s$), so the BPB column
+compares the same tokens and the same number of optimizer steps. The budget is
+$D=B\cdot S=8{,}192$ tokens per step, and the model is 127M parameters, not a scaled-down
+proxy.
+
+The reported BPB is
+\begin{equation}
+\mathrm{BPB}=\frac{\text{cross-entropy in nats}}{\ln 2\cdot 4.529084},
+\label{eq:bpb}
+\end{equation}
+where 4.529084 is the corpus's measured bytes per token. The ablation uses random token
+ids, so its BPB sits near $\ln 32{,}768/(\ln 2\cdot4.529)\approx3.31$ and measures
+optimization parity, not language quality. Real-data BPB appears only in
+Section~\ref{sec:real-bpb}.
+
+The graph bench uses the whole training step (host-to-device copy, forward, backward,
+clip, and AdamW) from the same 127M hybrid-plus-loop configuration. It is a separate run
+from the eight-arm bench, not a re-timing of one arm.
+
+\subsection{Whole-step throughput and CUDA graphs}
+\label{sec:graph}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+Step mode & Tokens/s & Relative \\
+\midrule
+Eager, Python-dispatched & 18{,}805 & 1.00$\times$ \\
+Captured CUDA graph & 21{,}948 & 1.17$\times$ \\
+\bottomrule
+\end{tabular}
+\caption{Whole-step throughput for the 127M hybrid with the second pass over layers
+5--14. Both modes run the same AdamW update and the same 8{,}192-token batch. The graph
+captures the copy, forward, backward, clip, and optimizer step into one replay.}
+\label{tab:throughput}
+\end{table}
+
+Table~\ref{tab:throughput} reports 18{,}805 \tok{} eagerly and 21{,}948 \tok{} under a
+captured graph, a 1.17$\times$ gain. The gain is entirely host-launch overhead: the
+kernels and the arithmetic are the same, and the graph is replayed with a tensor learning
+rate. The result is smaller than the 1.5$\times$ once seen on a stack whose dense bank
+dominated the step, which is consistent with the present model being a chain of many
+small operators rather than a few large GEMMs. The captured step refuses MoD, MoR,
+ternary weights, SFT masks, and non-AdamW optimizers, so 21{,}948 is the ceiling for the
+dense-path hybrid, not for the adaptive stack.
+
+The bench prints a BPB parity check and fails when the modes spread by more than 0.01.
+We did not retain that output for this report, so we treat 1.17$\times$ as a throughput
+result and not as evidence that the graph is mathematically identical. A retained
+eager-versus-replay BPB comparison is planned.
+
+\subsection{Eight-arm ablation}
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrr}
+\toprule
+Arm & Parameters & ms/step & Tokens/s & Rel. & BPB \\
+\midrule
+plain        & 127{,}163{,}520 & 273.9 & 29{,}905 & 1.00$\times$ & 3.3744 \\
+fused        & 127{,}163{,}520 & 258.8 & 31{,}652 & 1.06$\times$ & 3.3736 \\
+loop2        & 127{,}164{,}161 & 352.5 & 23{,}240 & 0.78$\times$ & 3.3863 \\
+kda\_gqa     & 128{,}128{,}652 & 329.4 & 24{,}868 & 0.83$\times$ & 3.3808 \\
+mod          & 127{,}169{,}289 & 210.8 & 38{,}860 & 1.30$\times$ & 3.4004 \\
+mor          & 127{,}164{,}161 & 389.7 & 21{,}019 & 0.70$\times$ & 3.3916 \\
+mod\_loop    & 127{,}169{,}930 & 286.2 & 28{,}620 & 0.96$\times$ & 3.3992 \\
+kda\_loop    & 128{,}129{,}293 & 444.2 & 18{,}443 & 0.62$\times$ & 3.3812 \\
+\bottomrule
+\end{tabular}
+\caption{Eight arms at one 18-layer, width-640 geometry, batch 1, sequence 8{,}192,
+20 steps. \emph{plain} is dense GQA on the PyTorch pointwise path; \emph{fused} is the
+same math on the Triton pointwise path; \emph{kda\_gqa} is the 14 KDA + 4 GQA pattern;
+\emph{mod} routes the top 50\% of tokens through every second block; \emph{mor} routes
+the second pass; \emph{mod\_loop} and \emph{kda\_loop} combine the respective mechanism
+with loop2. The BPB column is a 20-step parity check on identical random batches, not a
+quality ranking.}
+\label{tab:arms}
+\end{table}
+
+Table~\ref{tab:arms} is the central cost measurement. At the same geometry:
+\begin{itemize}
+\item the Triton pointwise path is 5.8\% faster than the PyTorch chain at the same
+  BPB (31{,}652 versus 29{,}905 \tok), so the kernel path is a real but modest lever;
+\item loop2 costs 22.3\% throughput (23{,}240 versus 29{,}905 \tok) for ten extra block
+  evaluations and a gate;
+\item the 14 KDA + 4 GQA pattern costs 16.8\% against dense GQA (24{,}868 versus
+  29{,}905 \tok), while adding 0.97M parameters; the KDA chunk core is not yet faster
+  than SDPA at this width;
+\item MoD is the only arm that gains throughput: 38{,}860 \tok, 1.30$\times$ plain, from
+  processing half the tokens in nine of eighteen blocks;
+\item MoR is 29.7\% slower than plain and 9.6\% slower than loop2, because the loop
+  window is all KDA and there is no KV cache to share; the router and gather costs are
+  paid without the memory saving that MoR is designed around;
+\item MoD inside the loop recovers some of the loop cost (28{,}620 versus 23{,}240 \tok
+  for loop2 alone) but remains 4.3\% below plain;
+\item the full hybrid with loop2 is 18{,}443 \tok, 38.3\% below plain.
+\end{itemize}
+
+The BPB spread across arms is 3.3736 to 3.4004, a range of 0.027. After 20 steps on
+random labels these differences are not a quality signal, and we do not rank the
+architectures by them. The useful reading is that every arm takes the same optimizer
+steps and lands in the same neighborhood, which is the parity property the harness is
+built to check.
+
+\subsection{Real-data BPB}
+\label{sec:real-bpb}
+
+The only real-data BPB curve in this report comes from the dense 18-layer, width-576 GQA
+control on the 100M corpus, not from the 127M hybrid. It reached held-out BPB 1.4211 at
+step 2{,}599, 1.1891 at step 5{,}199, and 1.0856 at step 7{,}799 (127.8M tokens seen).
+The corpus is SYNTH-heavy, so the absolute number is not comparable to web-only
+benchmarks; the curve is useful as a control that the data, tokenizer, and evaluation
+path are wired correctly. The 127M hybrid's 2B-token run is planned. We do not
+report a final held-out BPB for it, and we do not extrapolate the control's curve to the
+hybrid.
+
+\subsection{Muon is refused}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{llrrr}
+\toprule
+Optimizer & LR & Seed BPB (7/8/9) & Mean $\pm$ std & $\Delta$ \\
+\midrule
+AdamW & $2.5\times10^{-4}$ & 2.1078 / 2.2075 / 2.1370 & 2.1507 $\pm$ 0.0512 & -- \\
+Muon & $2.5\times10^{-4}$ & 2.1176 / 2.2093 / 2.1739 & 2.1669 $\pm$ 0.0463 & +0.0162 \\
+Muon & $2.0\times10^{-2}$ & 2.1376 / 2.2287 / 2.1928 & 2.1864 $\pm$ 0.0459 & +0.0356 \\
+\bottomrule
+\end{tabular}
+\caption{Three-seed 200-step optimizer gate on the dense 18$\times$576 control,
+batch 2, sequence 8{,}192, held-out BPB. Muon uses Newton--Schulz with five iterations,
+momentum 0.95, and the same weight decay. The best Muon rate is still 0.0162 BPB behind
+AdamW, and it is 36\% slower per step (1.457 versus 1.072 s).}
+\label{tab:muon}
+\end{table}
+
+Table~\ref{tab:muon} reports the optimizer gate. At $2.5\times10^{-4}$, the rate that
+gave the best Muon result, the three-seed mean is 2.1669 against 2.1507 for AdamW, a
+difference of +0.0162 BPB. At $2.0\times10^{-2}$ the gap widens to +0.0356. The wall
+clock is also against Muon: 1.457 s per step against 1.072 s for AdamW at 16{,}384
+tokens per step, a 36\% slowdown from the Newton--Schulz iterations. The recipe therefore
+keeps AdamW. This is a refusal at two rates on one geometry, not a claim that Muon cannot
+win at another scale or with a different orthogonalization budget; it is enough to keep
+Muon out of the default path.
+
+\subsection{FP8 is speed-neutral to negative}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+Arm & Tokens/s & BPB & $\Delta$ BPB \\
+\midrule
+bf16 & 15{,}291 & 2.7063 & -- \\
+FP8 E4M3, arm A & 14{,}282 & 2.7087 & +0.0023 \\
+FP8 E4M3, arm B & 12{,}115 & 2.7099 & +0.0035 \\
+\bottomrule
+\end{tabular}
+\caption{Twenty-step FP8 A/B on the dense 18$\times$576 control, batch 2, sequence
+8{,}192. The FP8 arms wrap the projections in \texttt{\_scaled\_mm} with fast
+accumulation. Quality is within 0.004 BPB, but the step is 6.6\% to 20.8\% slower.}
+\label{tab:fp8}
+\end{table}
+
+Table~\ref{tab:fp8} shows why FP8 is disabled. The quality cost is small (+0.0023 and
++0.0035 BPB), but there is no speed gain: 14{,}282 and 12{,}115 \tok{} against 15{,}291
+for bf16. The microbenchmark that motivated the arm used a $8{,}192\times768\times3{,}072$
+GEMM; the measured control's projections are width 576/2{,}304, and the per-call
+quantization and scale update eat the GEMM saving. FP8 is a format result, not a step-time
+result at this scale.
+
+\subsection{Optimizer state and the FLA risk}
+
+Block-wise 8-bit AdamW stores the two moments in 2.00 bytes per parameter against 8.00
+for fp32, a 4.0$\times$ cut: 254.8\,MB of state instead of 1{,}017.3\,MB at 127M
+parameters. The scales add 0.5\,MB. This is measured by \texttt{state\_bytes}, which sums
+the actual state tensors, not by counting the parameter list. It is not a claim about
+total VRAM, where activations dominate at 8k.
+
+The fused KDA backend (FLA) is a separate risk. On the earlier stack it cut a KDA layer's
+forward and backward from 55.7 to 6.8\,ms and a 9-layer step from 2{,}703 to
+2{,}436\,ms, but a paired 200-step gate measured +0.0986 BPB at batch 2 and sequence
+1{,}024. The adapter is therefore off by default. The \emph{kda\_gqa} and
+\emph{kda\_loop} arms in Table~\ref{tab:arms} run with FLA on and the counter grows, so
+their throughput includes the fused path; their quality at 8k was not re-gated, and the
+0.0986 BPB gap is the reason the default stays eager. Closing that gap is future work,
+not a solved problem.
+
+\section{Discussion and Limitations}
+\label{sec:limits}
+
+\paragraph{What the measurements support.}
+The graph gain (1.17$\times$), the MoD gain (1.30$\times$ in the short bench), the 4.0
+$\times$ optimizer-state cut, and the optimizer choice are direct measurements at the
+stated geometry. The 14:4 KDA/GQA split fits an 8k window with a constant-size state in
+14 layers and a 256-value KV cache per token per layer in the four GQA layers. The parameter accounting is exact:
+127{,}163{,}520 for the dense arm, 128{,}129{,}293 for the full hybrid with loop2.
+
+\paragraph{What is not measured.}
+There is no completed 2B-token held-out BPB for the 127M hybrid, no downstream score
+(MMLU, GSM8K, ARC, HellaSwag), no comparison against SmolLM2-135M, Monad-56M, or
+Qwen3-0.6B, and no multi-seed full run. The 20-step BPBs in Table~\ref{tab:arms} are
+parity checks. The ternary TSCT arm has no quality result at 127M, and the measured
+throughput arm is dense bf16, not ternary. The low-rank arm's rank sensitivity was
+measured on an earlier stack, not here. Muon was tested at two rates, FP8 at one shape,
+and the graph path only with AdamW and without MoD, MoR, or ternary weights.
+
+\paragraph{Architectural risks.}
+MoD and MoR use top-$k$ over a sequence, which is non-causal at inference; the router's
+BCE is a training-time approximation, and a deployed sampler cannot know whether a later
+token would have outranked the current one. MoR's shared-KV benefit does not materialize
+when the loop window is all KDA, which is the shipped pattern; the measured MoR arm is
+therefore a pessimistic case for MoR rather than a refutation of the method. The KDA
+state is fixed-size and its decay can collapse; the code refuses a per-channel decay
+below $10^{-6}$ instead of clipping it, so a bad run fails loudly rather than training a
+different recurrence. The ternary factors keep an fp32 shadow, so the memory saving of
+ternary storage is not realized in the current implementation even when the read is
+ternary.
+
+\paragraph{Systems risks.}
+The graph excludes exactly the mechanisms that make the stack adaptive, so its
+1.17$\times$ does not compose with MoD or MoR. FP8 does not pay at these shapes. The
+8-bit optimizer's 4.0$\times$ is state bytes only; its quantize/dequantize round trip
+adds work per step, and a wall-clock A/B is planned. The FLA quality gap (+0.0986 BPB on
+the earlier stack) is unresolved, and enabling FLA for the throughput arms means their
+speed numbers are not directly comparable to the eager default at equal quality.
+
+\paragraph{Planned work.}
+The immediate next measurements are the completed 2B-token hybrid run with held-out BPB,
+a three-seed 2B-token comparison against the dense control, downstream probes, a ternary
+TSCT arm trained from step zero at 127M, and an eager-versus-graph BPB parity check.
+Only then can the architecture claim a quality result rather than a cost result.
+
+\section{Conclusion}
+
+Dormouse is a 127M-parameter hybrid that fits an 8k window on a 16\,GB card: 14 KDA
+layers, 4 GQA layers, a gated second pass over ten layers, MoD routing, and low-rank
+TSCT feed-forwards. The measured cost profile is clear. The full hybrid with loop2 runs
+at 18{,}443 \tok{} in the matched bench, a CUDA graph lifts the dense-path step from
+18{,}805 to 21{,}948 \tok, and MoD is the one mechanism that buys throughput (38{,}860
+\tok) at the price of a short-budget BPB increase that is not yet a quality result.
+Muon loses 0.0162 BPB at its best rate, FP8 buys no step time, and block-wise 8-bit
+AdamW cuts optimizer state by 4.0$\times$ without a throughput claim. The honest summary
+is a systems result with a measured cost for each mechanism, not a quality claim for the
+2B-token model. The 2B run, the ternary arm, and the downstream evaluation are the work
+that turns this report into one.
+
+\section*{Reproducibility}
+
+The eight-arm bench is \texttt{tools/adaptive\_bench.py} in the training repository; it
+runs with \texttt{--fla} to enable the fused KDA backend and prints one JSON object per
+arm. The graph bench is \texttt{tools/bench\_step.py}, the optimizer gate is the
+\texttt{runs/bpb\_gate} harness, and the FP8 A/B is the \texttt{train-fp8} worktree. The
+paper's numbers are the console outputs of those tools, not a separate re-computation.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}
