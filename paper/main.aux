@@ -74,33 +74,37 @@
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Whole-step throughput and CUDA graphs}{7}{subsection.4.2}\protected@file@percent }
 \newlabel{sec:graph}{{4.2}{7}{Whole-step throughput and CUDA graphs}{subsection.4.2}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.3}Eight-arm ablation}{7}{subsection.4.3}\protected@file@percent }
-\@writefile{lot}{\contentsline {table}{\numberline {3}{\ignorespaces Three-seed 200-step optimizer gate on the dense 18$\times $576 control, batch 2, sequence 8{,}192, held-out BPB. Muon uses Newton--Schulz with five iterations, momentum 0.95, and the same weight decay. The best Muon rate is still 0.0162 BPB behind AdamW, and it is 36\% slower per step (1.457 versus 1.072 s).}}{8}{table.caption.10}\protected@file@percent }
-\newlabel{tab:muon}{{3}{8}{Three-seed 200-step optimizer gate on the dense 18$\times $576 control, batch 2, sequence 8{,}192, held-out BPB. Muon uses Newton--Schulz with five iterations, momentum 0.95, and the same weight decay. The best Muon rate is still 0.0162 BPB behind AdamW, and it is 36\% slower per step (1.457 versus 1.072 s)}{table.caption.10}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Whole-step throughput for the eight arms at the same $18\times 640$ geometry. MoD is the only arm that gains throughput; loop2 and the full KDA+GQA hybrid pay 22\% and 38\% respectively. Numbers are from Table~\ref {tab:arms}.}}{8}{figure.caption.10}\protected@file@percent }
+\newlabel{fig:throughput}{{2}{8}{Whole-step throughput for the eight arms at the same $18\times 640$ geometry. MoD is the only arm that gains throughput; loop2 and the full KDA+GQA hybrid pay 22\% and 38\% respectively. Numbers are from Table~\ref {tab:arms}}{figure.caption.10}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.4}Real-data BPB}{8}{subsection.4.4}\protected@file@percent }
 \newlabel{sec:real-bpb}{{4.4}{8}{Real-data BPB}{subsection.4.4}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.5}Muon is refused}{8}{subsection.4.5}\protected@file@percent }
-\@writefile{lot}{\contentsline {table}{\numberline {4}{\ignorespaces Twenty-step FP8 A/B on the dense 18$\times $576 control, batch 2, sequence 8{,}192. The FP8 arms wrap the projections in \texttt  {\_scaled\_mm} with fast accumulation. Quality is within 0.004 BPB, but the step is 6.6\% to 20.8\% slower.}}{9}{table.caption.11}\protected@file@percent }
-\newlabel{tab:fp8}{{4}{9}{Twenty-step FP8 A/B on the dense 18$\times $576 control, batch 2, sequence 8{,}192. The FP8 arms wrap the projections in \texttt {\_scaled\_mm} with fast accumulation. Quality is within 0.004 BPB, but the step is 6.6\% to 20.8\% slower}{table.caption.11}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {3}{\ignorespaces Three-seed 200-step optimizer gate on the dense 18$\times $576 control, batch 2, sequence 8{,}192, held-out BPB. Muon uses Newton--Schulz with five iterations, momentum 0.95, and the same weight decay. The best Muon rate is still 0.0162 BPB behind AdamW, and it is 36\% slower per step (1.457 versus 1.072 s).}}{9}{table.caption.11}\protected@file@percent }
+\newlabel{tab:muon}{{3}{9}{Three-seed 200-step optimizer gate on the dense 18$\times $576 control, batch 2, sequence 8{,}192, held-out BPB. Muon uses Newton--Schulz with five iterations, momentum 0.95, and the same weight decay. The best Muon rate is still 0.0162 BPB behind AdamW, and it is 36\% slower per step (1.457 versus 1.072 s)}{table.caption.11}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {4}{\ignorespaces Twenty-step FP8 A/B on the dense 18$\times $576 control, batch 2, sequence 8{,}192. The FP8 arms wrap the projections in \texttt  {\_scaled\_mm} with fast accumulation. Quality is within 0.004 BPB, but the step is 6.6\% to 20.8\% slower.}}{9}{table.caption.12}\protected@file@percent }
+\newlabel{tab:fp8}{{4}{9}{Twenty-step FP8 A/B on the dense 18$\times $576 control, batch 2, sequence 8{,}192. The FP8 arms wrap the projections in \texttt {\_scaled\_mm} with fast accumulation. Quality is within 0.004 BPB, but the step is 6.6\% to 20.8\% slower}{table.caption.12}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.5}Muon is refused}{9}{subsection.4.5}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.6}FP8 is speed-neutral to negative}{9}{subsection.4.6}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.7}Optimizer state and the FLA risk}{9}{subsection.4.7}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {5}Discussion and Limitations}{9}{section.5}\protected@file@percent }
-\newlabel{sec:limits}{{5}{9}{Discussion and Limitations}{section.5}{}}
-\@writefile{toc}{\contentsline {paragraph}{What the measurements support.}{9}{section*.12}\protected@file@percent }
-\@writefile{toc}{\contentsline {paragraph}{What is not measured.}{9}{section*.13}\protected@file@percent }
-\@writefile{toc}{\contentsline {paragraph}{Architectural risks.}{9}{section*.14}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Training pipeline. Pretrain (solid) is the measured path; post-train (dashed) is the planned recipe and is marked as not measured. The pretrained checkpoint initialises SFT, which feeds factuality DPO, then RLVR on verifiable tasks, with a claim verifier and retrieval at inference.}}{10}{figure.caption.14}\protected@file@percent }
+\newlabel{fig:pipeline}{{3}{10}{Training pipeline. Pretrain (solid) is the measured path; post-train (dashed) is the planned recipe and is marked as not measured. The pretrained checkpoint initialises SFT, which feeds factuality DPO, then RLVR on verifiable tasks, with a claim verifier and retrieval at inference}{figure.caption.14}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {5}Discussion and Limitations}{10}{section.5}\protected@file@percent }
+\newlabel{sec:limits}{{5}{10}{Discussion and Limitations}{section.5}{}}
+\@writefile{toc}{\contentsline {paragraph}{What the measurements support.}{10}{section*.13}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{What is not measured.}{10}{section*.15}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Architectural risks.}{10}{section*.16}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Systems risks.}{10}{section*.17}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Planned work.}{10}{section*.18}\protected@file@percent }
 \bibstyle{plainnat}
 \bibdata{refs}
 \bibcite{ainslie2023gqa}{{1}{2023}{{Ainslie et~al.}}{{Ainslie, Lee-Thorp, de~Jong, Zemlyanskiy, Lebr{\'o}n, and Sanghai}}}
 \bibcite{bae2025mor}{{2}{2025}{{Bae et~al.}}{{Bae, Kim, Bayat, Kim, Ha, Schuster, Fisch, Harutyunyan, Ji, Courville, and Yun}}}
 \bibcite{dao2024mamba2}{{3}{2024}{{Dao and Gu}}{{}}}
-\@writefile{toc}{\contentsline {paragraph}{Systems risks.}{10}{section*.15}\protected@file@percent }
-\@writefile{toc}{\contentsline {paragraph}{Planned work.}{10}{section*.16}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {6}Conclusion}{10}{section.6}\protected@file@percent }
 \bibcite{deepseek2026v41}{{4}{2026}{{DeepSeek-AI}}{{}}}
 \bibcite{dettmers2022eightbit}{{5}{2022}{{Dettmers et~al.}}{{Dettmers, Lewis, Shleifer, and Zettlemoyer}}}
 \bibcite{geiping2025huginn}{{6}{2025}{{Geiping et~al.}}{{Geiping, McLeish, Jain, Kirchenbauer, Singh, Bartoldson, Kailkhura, Bhatele, and Goldstein}}}
 \bibcite{hagele2024wsd}{{7}{2024}{{H{\"a}gele et~al.}}{{H{\"a}gele, Bakouch, Kosson, Ben~Allal, Von~Werra, and Jaggi}}}
 \bibcite{jordan2024muon}{{8}{2024}{{Jordan}}{{}}}
+\@writefile{toc}{\contentsline {section}{\numberline {6}Conclusion}{11}{section.6}\protected@file@percent }
 \bibcite{kaplan2020scaling}{{9}{2020}{{Kaplan et~al.}}{{Kaplan, McCandlish, Henighan, Brown, Chess, Child, Gray, Radford, Wu, and Amodei}}}
 \bibcite{kimi2025linear}{{10}{2025}{{Kimi Team}}{{}}}
 \bibcite{kimi2026k3}{{11}{2026}{{Kimi Team}}{{}}}

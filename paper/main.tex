@@ -530,11 +530,20 @@ Table~\ref{tab:arms} is the central cost measurement. At the same geometry:
 \item the full hybrid with loop2 is 18{,}443 \tok, 38.3\% below plain.
 \end{itemize}
 
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{figures/fig_throughput.png}
+\caption{Whole-step throughput for the eight arms at the same $18\times640$ geometry.
+MoD is the only arm that gains throughput; loop2 and the full KDA+GQA hybrid pay 22\%
+and 38\% respectively. Numbers are from Table~\ref{tab:arms}.}
+\label{fig:throughput}
+\end{figure}
+
 The BPB spread across arms is 3.3736 to 3.4004, a range of 0.027. After 20 steps on
 random labels these differences are not a quality signal, and we do not rank the
 architectures by them. The useful reading is that every arm takes the same optimizer
 steps and lands in the same neighborhood, which is the parity property the harness is
-built to check.
+built to check. Figure~\ref{fig:throughput} shows the same result graphically.
 
 \subsection{Real-data BPB}
 \label{sec:real-bpb}
@@ -631,6 +640,16 @@ $\times$ optimizer-state cut, and the optimizer choice are direct measurements a
 stated geometry. The 14:4 KDA/GQA split fits an 8k window with a constant-size state in
 14 layers and a 256-value KV cache per token per layer in the four GQA layers. The parameter accounting is exact:
 127{,}163{,}520 for the dense arm, 128{,}129{,}293 for the full hybrid with loop2.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\linewidth]{figures/fig_pipeline.png}
+\caption{Training pipeline. Pretrain (solid) is the measured path; post-train (dashed)
+is the planned recipe and is marked as not measured. The pretrained checkpoint
+initialises SFT, which feeds factuality DPO, then RLVR on verifiable tasks, with a
+claim verifier and retrieval at inference.}
+\label{fig:pipeline}
+\end{figure}
 
 \paragraph{What is not measured.}
 There is no completed 2B-token held-out BPB for the 127M hybrid, no downstream score
