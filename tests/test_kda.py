@@ -511,3 +511,23 @@ def test_the_carried_state_carries_gradient() -> None:
     assert state0.grad is not None
     assert torch.isfinite(state0.grad).all()
     assert state0.grad.abs().sum() > 0
+
+
+def test_the_alpha_floor_keeps_a_chunk_product_representable() -> None:
+    from dormouse_train.model.kda import representable_alpha_floor
+
+    for chunk in (8, 16, 32, 64):
+        floor = representable_alpha_floor(chunk)
+        assert floor**chunk > float(torch.finfo(torch.float32).tiny)
+    assert representable_alpha_floor(1) >= 1e-6
+
+
+def test_a_collapsing_decay_is_clamped_not_refused() -> None:
+    layer = KDA(32, 2, 16, n_kv_heads=1, chunk=8)
+    layer.a_up.weight.data.fill_(0.0)
+    layer.a_bias.data.fill_(50.0)
+    x = torch.randn(1, 8, 32)
+    out, state = layer.run(x)
+    assert torch.isfinite(out).all() and torch.isfinite(state).all()
+    assert bool(layer._alpha_floor_hit)
+    layer.check_alpha_floor()
