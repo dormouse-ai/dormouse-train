@@ -25,6 +25,7 @@ import torch
 from dormouse_core.errors import LoudError
 from torch import nn
 
+from .hbit import quantize_int4
 from .quant import scale_for_rms, ternarized
 
 __all__ = ["FactorLinear", "NativeFactorLinear", "factor_std", "project"]
@@ -87,10 +88,10 @@ class FactorLinear(nn.Module):
 class NativeFactorLinear(FactorLinear):
     """A factorised linear trained as ternary from step 0, not converted afterwards.
 
-    `u`/`v` stay fp32 only as the optimizer's shadow state: every forward reads
-    `scale·round(factor/threshold)`, so neither GEMM sees an fp32 factor. The two
-    scales are learnable; the straight-through estimator sends each shadow's gradient
-    through unchanged and a real gradient to that factor's scale.
+    `u`/`v` stay fp32 only as the optimizer's shadow state. At `bits=2` every forward
+    reads `scale·{-1,0,+1}` with a learnable scale; at `bits=4` it reads per-row INT4
+    codes with the row's absmean scale. The straight-through estimator sends each
+    shadow's gradient through unchanged.
     """
 
     scale_u: torch.Tensor
@@ -103,20 +104,32 @@ class NativeFactorLinear(FactorLinear):
         rank: int,
         *,
         std: float,
+        bits: int = 2,
         device: torch.device | str | None = None,
     ) -> None:
-        """Draw the shadows as before, then size both scales to restore the RMS."""
+        """Draw the shadows as before; at 2 bits size both scales to restore the RMS."""
+        if bits not in (2, 4):
+            raise LoudError(
+                f"factor bits={bits} has no read",
+                "use 2 for the ternary arm or 4 for the per-row INT4 arm",
+            )
         super().__init__(in_features, out_features, rank, std=std, device=device)
-        with torch.no_grad():
-            self.scale_u = nn.Parameter(scale_for_rms(self.u))
-            self.scale_v = nn.Parameter(scale_for_rms(self.v))
+        self.bits = bits
+        if bits == 2:
+            with torch.no_grad():
+                self.scale_u = nn.Parameter(scale_for_rms(self.u))
+                self.scale_v = nn.Parameter(scale_for_rms(self.v))
 
     def u_code(self) -> torch.Tensor:
-        """Return `scale_u·{-1,0,+1}`: the only `u` value a forward may read."""
+        """Return the only `u` value a forward may read at this bit width."""
+        if self.bits == 4:
+            return quantize_int4(self.u)
         return ternarized(self.u, self.scale_u)
 
     def v_code(self) -> torch.Tensor:
-        """Return `scale_v·{-1,0,+1}`: the only `v` value a forward may read."""
+        """Return the only `v` value a forward may read at this bit width."""
+        if self.bits == 4:
+            return quantize_int4(self.v)
         return ternarized(self.v, self.scale_v)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -145,14 +158,21 @@ def project(
     return FactorLinear(in_features, out_features, rank, std=std, device=device)
 
 
-def native_ternarize(model: nn.Module) -> int:
-    """Swap every built `FactorLinear` to the ternary arm; return the matrices swapped."""
+def native_ternarize(model: nn.Module, *, bits: int = 2) -> int:
+    """Swap every built `FactorLinear` to the quantised arm at `bits`."""
+    if bits not in (2, 4):
+        raise LoudError(
+            f"factor bits={bits} has no read",
+            "use 2 for the ternary arm or 4 for the per-row INT4 arm",
+        )
     swapped = 0
     for module in model.modules():
         if type(module) is FactorLinear:
             module.__class__ = NativeFactorLinear
-            with torch.no_grad():
-                module.scale_u = nn.Parameter(scale_for_rms(module.u))
-                module.scale_v = nn.Parameter(scale_for_rms(module.v))
+            module.bits = bits  # type: ignore[assignment]
+            if bits == 2:
+                with torch.no_grad():
+                    module.scale_u = nn.Parameter(scale_for_rms(module.u))
+                    module.scale_v = nn.Parameter(scale_for_rms(module.v))
             swapped += 1
     return swapped

@@ -42,3 +42,13 @@ def test_ternary_never_goes_below_two_bits_per_parameter() -> None:
     """Two bits is the packed ternary floor; a lower number means the accounting is wrong."""
     design = buckets_of(DormouseModel(ModelConfig(**BASE)))
     assert bits_per_parameter(design, weight_bits=2, factor_bits=2, embed_bits=2) >= 2.0
+
+
+def test_a_factored_embedding_is_rank_times_vocab_plus_d_model() -> None:
+    dense = buckets_of(DormouseModel(ModelConfig(**BASE)))
+    design = buckets_of(DormouseModel(ModelConfig(**BASE, embed_rank=16)))
+    assert design.embedding == 0
+    assert design.embedding_factored == 16 * (BASE["vocab"] + BASE["d_model"])
+    factored = DormouseModel(ModelConfig(**BASE, embed_rank=16))
+    assert design.stored == sum(p.numel() for p in factored.parameters())
+    assert file_size_mb(design) < file_size_mb(dense)

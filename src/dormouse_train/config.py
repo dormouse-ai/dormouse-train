@@ -54,6 +54,11 @@ class ModelConfig:
     weight_qat: str = "none"
     #: `>0` stores each FFN projection as the factor pair `u·v` of that rank.
     ffn_tsct_rank: int = 0
+    #: Width of the FFN factor read: `2` is ternary, `4` is per-row INT4 absmean.
+    factor_bits: int = 2
+    #: `>0` stores the token table as `a[vocab, rank] @ b[rank, d_model]`; the head
+    #: reuses the same two factors. `0` keeps the dense tied `nn.Embedding`.
+    embed_rank: int = 0
     #: BitNet v2 activation width for the attention output and FFN down projections:
     #: `0` keeps full precision, `4` rotates with a Hadamard transform and quantises
     #: the activation to INT4 with a per-token absmean scale.

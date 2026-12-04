@@ -48,7 +48,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from ..config import ModelConfig, expand_pattern, switch_deepest
-from . import fused, hbit
+from . import embed, fused, hbit
 from .block import INIT_STD, Block, RMSNorm
 from .loops import GATE_FLOOR, LoopGates
 from .loss import LOSS_CHUNK, chunked_loss
@@ -134,8 +134,6 @@ class DormouseModel(nn.Module):
         self._aux: list[tuple[torch.Tensor, float]] = []
         self._mor_inputs: list[torch.Tensor] = []
         self.last_recursion_count: torch.Tensor | None = None
-        self.embed = nn.Embedding(config.vocab, config.d_model)
-        nn.init.normal_(self.embed.weight, std=1.0 / math.sqrt(config.d_model))
         self.vision_tokens = int(config.vision_tokens)
         self.projector: Projector | None = None
         if config.vision:
@@ -163,21 +161,20 @@ class DormouseModel(nn.Module):
             for index, kind in enumerate(kinds)
         )
         if config.hbit_bits:
-            #: BitNet v2: only the two projections whose inputs carry outlier channels are
-            #: rotated and quantised; the rest of the stack keeps the plain activation.
-            for module in self.blocks:
-                block = cast(Block, module)
-                #: `HBit` holds no parameters, so the checkpoint layout is unchanged and a
-                #: run can switch the flag on a resume.
-                block.attn.o_proj = cast(
-                    Any, hbit.wrap(cast(nn.Module, block.attn.o_proj), bits=config.hbit_bits)
-                )
-                block.mlp.down = cast(
-                    Any, hbit.wrap(cast(nn.Module, block.mlp.down), bits=config.hbit_bits)
-                )
+            #: BitNet v2 applies the rotation and INT4 read only to the attention writer
+            #: and the FFN down projection; the rest of the stack keeps bf16 activations.
+            hbit.apply_to_blocks(self.blocks, config.hbit_bits)
         self.norm = RMSNorm(config.d_model)
-        self.head = nn.Linear(config.d_model, config.vocab, bias=False)
-        self.head.weight = self.embed.weight
+        self.embed: nn.Embedding | embed.FactoredEmbedding
+        self.head: nn.Linear | embed.FactoredHead
+        if config.embed_rank:
+            self.embed = embed.FactoredEmbedding(config.vocab, config.embed_rank, config.d_model)
+            self.head = embed.FactoredHead(self.embed)
+        else:
+            self.embed = nn.Embedding(config.vocab, config.d_model)
+            nn.init.normal_(self.embed.weight, std=1.0 / math.sqrt(config.d_model))
+            self.head = nn.Linear(config.d_model, config.vocab, bias=False)
+            self.head.weight = self.embed.weight
 
     def set_loop_progress(self, fraction: float) -> None:
         """Move the gate's exposure bias from `loop_bias_start` to `loop_bias_end`."""

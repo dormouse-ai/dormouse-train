@@ -154,6 +154,12 @@ def _validate(config: Config) -> None:
         )
     if model.ffn_tsct_rank < 0:
         raise ValueError(f"model.ffn_tsct_rank must be >= 0, got {model.ffn_tsct_rank}")
+    if model.factor_bits not in (2, 4):
+        raise ValueError(f"model.factor_bits must be 2 or 4, got {model.factor_bits}")
+    if model.embed_rank < 0:
+        raise ValueError(f"model.embed_rank must be >= 0, got {model.embed_rank}")
+    if model.embed_rank and model.embed_rank >= model.d_model:
+        raise ValueError(f"model.embed_rank={model.embed_rank} must be < d_model={model.d_model}")
     if model.ffn_act not in FFN_ACTS:
         raise ValueError(
             f"model.ffn_act must be one of {', '.join(FFN_ACTS)}, got {model.ffn_act!r}"
@@ -344,6 +350,8 @@ def load_config(path: str | Path) -> Config:
             ffn_tsct_rank=(
                 _int(model, "model", "ffn_tsct_rank") if "ffn_tsct_rank" in model else 0
             ),
+            factor_bits=(_int(model, "model", "factor_bits") if "factor_bits" in model else 2),
+            embed_rank=(_int(model, "model", "embed_rank") if "embed_rank" in model else 0),
             rope=_bool(model, "model", "rope") if "rope" in model else True,
             ffn_act=_str(model, "model", "ffn_act") if "ffn_act" in model else "swiglu",
             loop_passes=(_int(model, "model", "loop_passes") if "loop_passes" in model else 1),

@@ -153,7 +153,7 @@ class Block(nn.Module):
         )
         if config.weight_qat == "ternary_native":
             quant.native_ternarize(self)
-            tsct.native_ternarize(self)
+            tsct.native_ternarize(self, bits=config.factor_bits)
 
     def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
         """`x [batch, seq, d_model]` in, the residual stream out, same shape."""

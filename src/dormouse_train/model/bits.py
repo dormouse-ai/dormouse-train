@@ -35,31 +35,41 @@ class Buckets:
     ternary: int
     low_rank: int
     embedding: int
+    embedding_factored: int
     other: int
 
     @property
     def stored(self) -> int:
         """Every parameter the file holds."""
-        return self.ternary + self.low_rank + self.embedding + self.other
+        return self.ternary + self.low_rank + self.embedding + self.embedding_factored + self.other
 
 
 def buckets_of(model: nn.Module) -> Buckets:
     """Split a built model's parameters into storage classes.
 
-    A low-rank pair is recognised by its name (`.u` / `.v`), an embedding by its module
-    type, and everything two-dimensional that is left is read at the ternary width.
+    A low-rank pair is recognised by its name (`.u` / `.v`), an embedding by the module
+    type, a factorised embedding by its `.a` / `.b` names, and everything two-dimensional
+    that is left is read at the ternary width.
     """
-    ternary = low_rank = embedding = other = 0
+    ternary = low_rank = embedding = embedding_factored = other = 0
     for name, parameter in model.named_parameters():
         if name.endswith("embed.weight") or name.endswith("head.weight"):
             embedding += parameter.numel()
+        elif name.endswith("embed.a") or name.endswith("embed.b"):
+            embedding_factored += parameter.numel()
         elif name.endswith(".u") or name.endswith(".v"):
             low_rank += parameter.numel()
         elif parameter.dim() == 2:
             ternary += parameter.numel()
         else:
             other += parameter.numel()
-    return Buckets(ternary=ternary, low_rank=low_rank, embedding=embedding, other=other)
+    return Buckets(
+        ternary=ternary,
+        low_rank=low_rank,
+        embedding=embedding,
+        embedding_factored=embedding_factored,
+        other=other,
+    )
 
 
 def _bits(design: Buckets, *, weight_bits: int, factor_bits: int, embed_bits: int) -> float:
@@ -67,6 +77,7 @@ def _bits(design: Buckets, *, weight_bits: int, factor_bits: int, embed_bits: in
         design.ternary * weight_bits
         + design.low_rank * factor_bits
         + design.embedding * embed_bits
+        + design.embedding_factored * embed_bits
         + design.other * 16
     )
 
@@ -113,7 +124,12 @@ def main() -> None:
     print(f"stored {design.stored:,} parameters")
     print(
         f"  ternary {design.ternary:,} | low-rank {design.low_rank:,} | "
-        f"embedding {design.embedding:,} | other {design.other:,}"
+        f"embedding {design.embedding:,} | factored {design.embedding_factored:,} | "
+        f"other {design.other:,}"
+    )
+    print(
+        f"  this config: factors {config.model.factor_bits}-bit, "
+        f"embed rank {config.model.embed_rank}"
     )
     for embed_bits in args.embed_bits:
         for factor_bits in (8, 4, 2):

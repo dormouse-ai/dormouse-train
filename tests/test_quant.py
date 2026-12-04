@@ -15,6 +15,7 @@ The checks a quantised arm can fail silently, and how each is caught here:
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import pytest
@@ -25,6 +26,7 @@ from torch.nn import functional as F
 
 from dormouse_train.config import ModelConfig
 from dormouse_train.model import DormouseModel
+from dormouse_train.model.hbit import quantize_int4
 from dormouse_train.model.quant import (
     NativeTernaryLinear,
     native_ternarize,
@@ -232,6 +234,43 @@ def test_native_ternarize_counts_the_swapped_linears() -> None:
     assert native_ternarize(block) == linears
 
 
+def test_four_bit_factors_read_per_row_int4() -> None:
+    torch.manual_seed(11)
+    module = NativeFactorLinear(8, 6, 4, std=0.02, bits=4)
+    x = torch.randn(2, 8)
+    want = (x @ quantize_int4(module.u.detach())) @ quantize_int4(module.v.detach())
+    assert torch.allclose(module(x), want, atol=1e-6)
+    rows = module.u.detach().abs().mean(dim=1, keepdim=True) / math.sqrt(7.0)
+    codes = module.u_code().detach() / rows
+    assert codes.round().abs().max() <= 8
+
+
+def test_four_bit_factors_straight_through_to_the_shadows() -> None:
+    torch.manual_seed(12)
+    module = NativeFactorLinear(8, 6, 4, std=0.02, bits=4)
+    module(torch.randn(2, 8)).sum().backward()
+    assert module.u.grad is not None
+    assert torch.count_nonzero(module.u.grad) == module.u.numel()
+    assert module.v.grad is not None
+    assert torch.count_nonzero(module.v.grad) == module.v.numel()
+    assert not hasattr(module, "scale_u")
+
+
+def test_native_ternarize_carries_the_bit_width() -> None:
+    torch.manual_seed(13)
+    model = DormouseModel(dataclasses.replace(TERNARY, factor_bits=4))
+    gate = model.blocks[0].mlp.gate
+    assert type(gate) is NativeFactorLinear
+    assert gate.bits == 4
+    assert not hasattr(gate, "scale_u")
+    assert not any(name.endswith("scale_u") for name, _ in model.named_parameters())
+
+
+def test_an_unknown_factor_width_is_refused() -> None:
+    with pytest.raises(LoudError, match="factor bits"):
+        NativeFactorLinear(8, 6, 4, std=0.02, bits=3)
+
+
 def test_the_binary_read_is_half_the_ternary_file() -> None:
     """One bit per weight is the point of the arm; the accounting must show it."""
     from dormouse_train.config import ModelConfig
@@ -280,3 +319,32 @@ def test_the_binary_backward_moves_the_shadow_and_the_scale() -> None:
     binarize(shadow, scale).sum().backward()
     assert shadow.grad is not None and torch.count_nonzero(shadow.grad) > 0
     assert scale.grad is not None
+
+
+def test_the_optimal_ternary_boundary_beats_bitnet_on_a_gaussian() -> None:
+    """The whole point of the gaussian mode: 0.612 sigma spends the alphabet better."""
+    import torch
+
+    from dormouse_train.model import quant
+
+    torch.manual_seed(0)
+    w = torch.randn(4096, 256)
+    quant.set_threshold_mode("absmean")
+    scale_a = quant.scale_for_rms(w)
+    a = quant.ternarized(w, scale_a)
+    quant.set_threshold_mode("gaussian")
+    try:
+        scale_g = quant.scale_for_rms(w)
+        g = quant.ternarized(w, scale_g)
+    finally:
+        quant.set_threshold_mode("absmean")
+
+    def mse(x: torch.Tensor, y: torch.Tensor) -> float:
+        """Mean squared error."""
+        return float((x - y).pow(2).mean())
+
+    assert mse(w, g) < mse(w, a) * 0.90
+    #: The optimal three-level rule zeroes *more* weights than BitNet's: the boundary is
+    #: 0.612 sigma against BitNet's effective 0.399 sigma. Sparsity is not the objective;
+    #: squared error is.
+    assert (g == 0).float().mean() > (a == 0).float().mean()

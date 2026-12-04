@@ -22,7 +22,7 @@ LOSS_CHUNK = 2048
 
 
 def chunked_loss(
-    head: nn.Linear,
+    head: nn.Module,
     hidden: torch.Tensor,
     targets: torch.Tensor,
     *,

@@ -18,6 +18,8 @@ Two differences from the paper, both forced by our geometry:
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
+from typing import Any
 
 import torch
 from torch import nn
@@ -109,3 +111,21 @@ def take_rotations() -> int:
     seen = _rotations
     _rotations = 0
     return seen
+
+
+def apply_to_blocks(blocks: Iterable[Any], bits: int) -> int:
+    """Wrap the attention writer and the FFN down projection of every block.
+
+    KDA writes through `proj`, GQA through `o_proj`; both are the layer whose input
+    carries the outlier channels the rotation exists to spread. `HBit` holds no
+    parameters, so a checkpoint written by the plain arm loads unchanged.
+    """
+    wrapped = 0
+    for module in blocks:
+        block = module
+        writer = getattr(block.attn, "o_proj", None) or block.attn.proj
+        name = "o_proj" if hasattr(block.attn, "o_proj") else "proj"
+        setattr(block.attn, name, wrap(writer, bits=bits))
+        block.mlp.down = wrap(block.mlp.down, bits=bits)
+        wrapped += 1
+    return wrapped
