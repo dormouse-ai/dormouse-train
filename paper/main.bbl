@@ -1,4 +1,4 @@
-\begin{thebibliography}{24}
+\begin{thebibliography}{25}
 \providecommand{\natexlab}[1]{#1}
 \providecommand{\url}[1]{\texttt{#1}}
 \expandafter\ifx\csname urlstyle\endcsname\relax
@@ -165,5 +165,14 @@ Songlin Yang, Jan Kautz, and Ali Hatamizadeh.
 Biao Zhang and Rico Sennrich.
 \newblock Root mean square layer normalization.
 \newblock \emph{arXiv preprint arXiv:1910.07467}, 2019.
+
+\bibitem[Zheng et~al.(2026)Zheng, Zhu, Chai, Chen, He, Xu, Hu, Zhang, Wu,
+  Zhang, Li, and Cheng]{zheng2026tala}
+Dehong Zheng, Tong Zhu, Yunkai Chai, Xiaoyang Chen, Zefeng He, Zhe Xu, Xuyang
+  Hu, Xinyu Zhang, Zongliang Wu, Zhongzhi Zhang, Yafu Li, and Yu~Cheng.
+\newblock Breaking the {KV} cache bottleneck in looped transformers with shared
+  token latents.
+\newblock \emph{arXiv preprint arXiv:2611.39694}, 2026.
+\newblock URL \url{https://arxiv.org/abs/2611.39694}.
 
 \end{thebibliography}

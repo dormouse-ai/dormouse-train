@@ -137,7 +137,14 @@ over a fixed middle window, not an unbounded recurrence, and gates the pass per 
 MoD selects a fixed fraction of tokens per block with a top-$k$ router
 \citep{raposo2024mod}; MoR routes tokens across recursive passes with an expert-choice
 budget and shares the first pass's KV cache \citep{bae2025mor}. We implement both, keep
-them mutually exclusive, and measure them as separate arms.
+them mutually exclusive, and measure them as separate arms. Token-anchored latent
+attention (TALA) attacks the same cache from the representation side: a base latent
+derived from each token's initial state is shared across all layers and recursions, and a
+compact stage latent per layer execution refines it, which the authors report as a
+$12\times$ cache reduction and 28.4\% fewer training FLOPs for a fully dense looped model
+\citep{zheng2026tala}. In our stack only 4 of 18 layers hold a KV cache, so the same
+mechanism is worth about 25\,MB at an 8k window and roughly 0.5\% of forward FLOPs, and we
+therefore leave it to the 1B design rather than the shipped model.
 
 \paragraph{Low-bit and low-rank weights.}
 BitNet b1.58 trains ternary weights from scratch and shows that the forward can read

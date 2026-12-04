@@ -40,7 +40,7 @@ eval_batches = 8
 eval_every = 2600
 ckpt_every = 5000
 grad_clip = 1.0
-bytes_per_token = 4.529084
+bytes_per_token = 4.23235
 #: The pilot left ~860M tokens of the old mixture in the weights; this run spends a
 #: fresh WSD cycle on the rebalanced corpus instead of repeating what the model saw.
 init_from = "runs/flagship_100m_loop2/ckpt.pt"

@@ -16,13 +16,14 @@
 \citation{geiping2025huginn}
 \citation{raposo2024mod}
 \citation{bae2025mor}
-\citation{ma2024bitnet}
-\citation{ma2024bitnet48}
-\citation{wang2025paretoq}
+\citation{zheng2026tala}
 \@writefile{toc}{\contentsline {section}{\numberline {2}Related Work}{2}{section.2}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{Linear attention and delta rules.}{2}{section*.1}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{Grouped-query attention.}{2}{section*.2}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{Depth recurrence and adaptive computation.}{2}{section*.3}\protected@file@percent }
+\citation{ma2024bitnet}
+\citation{ma2024bitnet48}
+\citation{wang2025paretoq}
 \citation{loshchilov2019adamw}
 \citation{hagele2024wsd}
 \citation{jordan2024muon,liu2025muon}
@@ -36,47 +37,47 @@
 \@writefile{toc}{\contentsline {paragraph}{Long-context efficiency.}{3}{section*.6}\protected@file@percent }
 \@writefile{toc}{\contentsline {section}{\numberline {3}Architecture}{3}{section.3}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsection}{\numberline {3.1}Overview and parameter accounting}{3}{subsection.3.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {3.2}Kimi Delta Attention (14 layers)}{3}{subsection.3.2}\protected@file@percent }
-\newlabel{eq:kda-state}{{1}{3}{Kimi Delta Attention (14 layers)}{equation.1}{}}
-\newlabel{eq:kda-out}{{2}{3}{Kimi Delta Attention (14 layers)}{equation.2}{}}
-\newlabel{eq:kda-alpha}{{3}{3}{Kimi Delta Attention (14 layers)}{equation.3}{}}
-\newlabel{eq:kda-beta}{{4}{3}{Kimi Delta Attention (14 layers)}{equation.4}{}}
-\citation{ainslie2023gqa,su2021rope}
 \@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces The stack and one block, drawn as a sketch because the point is the slot, not the shape. Top: 18 blocks, fourteen KDA and four GQA, with the second pass over layers 5--14. Bottom: one block; the attention slot may hold KDA, GQA, or Parallax, the FFN can be a rank-256 TSCT factor pair, MoD routes a token subset through every second block, and sleep carries the KDA state across chunk boundaries instead of discarding it.}}{4}{figure.caption.7}\protected@file@percent }
 \providecommand*\caption@xref[2]{\@setref\relax\@undefined{#1}}
 \newlabel{fig:arch}{{1}{4}{The stack and one block, drawn as a sketch because the point is the slot, not the shape. Top: 18 blocks, fourteen KDA and four GQA, with the second pass over layers 5--14. Bottom: one block; the attention slot may hold KDA, GQA, or Parallax, the FFN can be a rank-256 TSCT factor pair, MoD routes a token subset through every second block, and sleep carries the KDA state across chunk boundaries instead of discarding it}{figure.caption.7}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}Grouped-query attention (4 layers)}{4}{subsection.3.3}\protected@file@percent }
-\newlabel{eq:gqa}{{5}{4}{Grouped-query attention (4 layers)}{equation.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.2}Kimi Delta Attention (14 layers)}{4}{subsection.3.2}\protected@file@percent }
+\newlabel{eq:kda-state}{{1}{4}{Kimi Delta Attention (14 layers)}{equation.1}{}}
+\newlabel{eq:kda-out}{{2}{4}{Kimi Delta Attention (14 layers)}{equation.2}{}}
+\newlabel{eq:kda-alpha}{{3}{4}{Kimi Delta Attention (14 layers)}{equation.3}{}}
+\newlabel{eq:kda-beta}{{4}{4}{Kimi Delta Attention (14 layers)}{equation.4}{}}
+\citation{ainslie2023gqa,su2021rope}
 \citation{sleep1,sleep2}
-\citation{raposo2024mod}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}Grouped-query attention (4 layers)}{5}{subsection.3.3}\protected@file@percent }
+\newlabel{eq:gqa}{{5}{5}{Grouped-query attention (4 layers)}{equation.5}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {3.4}Second pass with a learned gate}{5}{subsection.3.4}\protected@file@percent }
 \newlabel{eq:loop-init}{{6}{5}{Second pass with a learned gate}{equation.6}{}}
 \newlabel{eq:loop-gate}{{7}{5}{Second pass with a learned gate}{equation.7}{}}
 \newlabel{eq:loop-update}{{8}{5}{Second pass with a learned gate}{equation.8}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {3.5}Offline recurrence: carrying the KDA state between chunks}{5}{subsection.3.5}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {3.6}MoD and MoR}{5}{subsection.3.6}\protected@file@percent }
-\newlabel{eq:mod}{{9}{5}{MoD and MoR}{equation.9}{}}
+\citation{raposo2024mod}
 \citation{bae2025mor}
-\citation{ma2024bitnet}
 \@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Per-sequence memory at inference from the shipped geometry (arithmetic, not a measurement). The 14 KDA layers hold a fixed 0.98\,MB of recurrent state; the four GQA layers hold 3{,}072 bytes of KV cache per token, which is 24\,MB at 8k, 768\,MB at 256k and 3\,072\,MB at 1M. The hybrid keeps the long window affordable in the layers that would otherwise dominate it.}}{6}{figure.caption.8}\protected@file@percent }
 \newlabel{fig:memory}{{2}{6}{Per-sequence memory at inference from the shipped geometry (arithmetic, not a measurement). The 14 KDA layers hold a fixed 0.98\,MB of recurrent state; the four GQA layers hold 3{,}072 bytes of KV cache per token, which is 24\,MB at 8k, 768\,MB at 256k and 3\,072\,MB at 1M. The hybrid keeps the long window affordable in the layers that would otherwise dominate it}{figure.caption.8}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.6}MoD and MoR}{6}{subsection.3.6}\protected@file@percent }
+\newlabel{eq:mod}{{9}{6}{MoD and MoR}{equation.9}{}}
 \newlabel{eq:mor-budget}{{10}{6}{MoD and MoR}{equation.10}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {3.7}TSCT: low-rank and ternary projections}{6}{subsection.3.7}\protected@file@percent }
 \newlabel{eq:tsct}{{11}{6}{TSCT: low-rank and ternary projections}{equation.11}{}}
-\newlabel{eq:ternary}{{12}{6}{TSCT: low-rank and ternary projections}{equation.12}{}}
+\citation{ma2024bitnet}
 \citation{hagele2024wsd}
 \@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Two ways to read one window. Above: the second pass re-reads the window and starts every chunk from $S_0=0$, so each chunk forgets what the previous one saw. Below: sleep carries $S$ from chunk to chunk and discards the hidden state, which is the mechanism the four-arm control is meant to price.}}{7}{figure.caption.9}\protected@file@percent }
 \newlabel{fig:sleep}{{3}{7}{Two ways to read one window. Above: the second pass re-reads the window and starts every chunk from $S_0=0$, so each chunk forgets what the previous one saw. Below: sleep carries $S$ from chunk to chunk and discards the hidden state, which is the mechanism the four-arm control is meant to price}{figure.caption.9}{}}
+\newlabel{eq:ternary}{{12}{7}{TSCT: low-rank and ternary projections}{equation.12}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {3.8}Training recipe}{7}{subsection.3.8}\protected@file@percent }
 \citation{dettmers2022eightbit}
-\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Whole-step throughput for the 127M hybrid with the second pass over layers 5--14. Both modes run the same AdamW update and the same 8{,}192-token batch. The graph captures the copy, forward, backward, clip, and optimizer step into one replay.}}{8}{table.caption.10}\protected@file@percent }
-\newlabel{tab:throughput}{{1}{8}{Whole-step throughput for the 127M hybrid with the second pass over layers 5--14. Both modes run the same AdamW update and the same 8{,}192-token batch. The graph captures the copy, forward, backward, clip, and optimizer step into one replay}{table.caption.10}{}}
 \@writefile{toc}{\contentsline {section}{\numberline {4}Experiments}{8}{section.4}\protected@file@percent }
 \newlabel{sec:exp}{{4}{8}{Experiments}{section.4}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.1}Protocol}{8}{subsection.4.1}\protected@file@percent }
 \newlabel{eq:bpb}{{13}{8}{Protocol}{equation.13}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Whole-step throughput and CUDA graphs}{8}{subsection.4.2}\protected@file@percent }
 \newlabel{sec:graph}{{4.2}{8}{Whole-step throughput and CUDA graphs}{subsection.4.2}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Whole-step throughput for the 127M hybrid with the second pass over layers 5--14. Both modes run the same AdamW update and the same 8{,}192-token batch. The graph captures the copy, forward, backward, clip, and optimizer step into one replay.}}{9}{table.caption.10}\protected@file@percent }
+\newlabel{tab:throughput}{{1}{9}{Whole-step throughput for the 127M hybrid with the second pass over layers 5--14. Both modes run the same AdamW update and the same 8{,}192-token batch. The graph captures the copy, forward, backward, clip, and optimizer step into one replay}{table.caption.10}{}}
 \@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Eight arms at one 18-layer, width-640 geometry, batch 1, sequence 8{,}192, 20 steps. \emph  {plain} is dense GQA on the PyTorch pointwise path; \emph  {fused} is the same math on the Triton pointwise path; \emph  {kda\_gqa} is the 14 KDA + 4 GQA pattern; \emph  {mod} routes the top 50\% of tokens through every second block; \emph  {mor} routes the second pass; \emph  {mod\_loop} and \emph  {kda\_loop} combine the respective mechanism with loop2. The BPB column is a 20-step parity check on identical random batches, not a quality ranking.}}{9}{table.caption.11}\protected@file@percent }
 \newlabel{tab:arms}{{2}{9}{Eight arms at one 18-layer, width-640 geometry, batch 1, sequence 8{,}192, 20 steps. \emph {plain} is dense GQA on the PyTorch pointwise path; \emph {fused} is the same math on the Triton pointwise path; \emph {kda\_gqa} is the 14 KDA + 4 GQA pattern; \emph {mod} routes the top 50\% of tokens through every second block; \emph {mor} routes the second pass; \emph {mod\_loop} and \emph {kda\_loop} combine the respective mechanism with loop2. The BPB column is a 20-step parity check on identical random batches, not a quality ranking}{table.caption.11}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.3}Eight-arm ablation}{9}{subsection.4.3}\protected@file@percent }
@@ -92,41 +93,41 @@
 \newlabel{tab:sft}{{3}{11}{Downstream scores of the pilot. 100 examples per task, scored by the log-probability of the option letter; the standard error at this size is about 5 points, so neither row differs from chance in a way this sample can resolve. The masked-stream BPB (3.10 to 0.734) is the part of the table that is not noise}{table.caption.15}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.6}What the pilot data bought}{11}{subsection.4.6}\protected@file@percent }
 \newlabel{sec:sft}{{4.6}{11}{What the pilot data bought}{subsection.4.6}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.7}Muon is refused}{11}{subsection.4.7}\protected@file@percent }
 \@writefile{lof}{\contentsline {figure}{\numberline {6}{\ignorespaces Live journal of the loop2 flagship run, read directly from \texttt  {runs/flagship\_100m\_loop2/run.jsonl}. Top: per-step training loss (grey), its 200-step mean (blue), and held-out BPB at every completed evaluation (red). Bottom: whole-step throughput after the same smoothing. Short throughput dips reflect steps where the GPU was shared with another process.}}{12}{figure.caption.14}\protected@file@percent }
 \newlabel{fig:loss}{{6}{12}{Live journal of the loop2 flagship run, read directly from \texttt {runs/flagship\_100m\_loop2/run.jsonl}. Top: per-step training loss (grey), its 200-step mean (blue), and held-out BPB at every completed evaluation (red). Bottom: whole-step throughput after the same smoothing. Short throughput dips reflect steps where the GPU was shared with another process}{figure.caption.14}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.7}Muon is refused}{12}{subsection.4.7}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.8}FP8 is speed-neutral to negative}{12}{subsection.4.8}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.9}Optimizer state and the FLA risk}{12}{subsection.4.9}\protected@file@percent }
-\citation{eggroll}
 \@writefile{lof}{\contentsline {figure}{\numberline {7}{\ignorespaces Measured learning curves. Top left: pretrain loss on the pilot mixture, raw steps in grey and a 200-step mean in blue. Top right: held-out BPB on that corpus, with the resume discontinuity at step 31{,}199 and the plateau that follows. Bottom left: SFT loss on the assistant-masked stream. Bottom right: the mixtures and the downstream scores reported in Table~\ref {tab:sft}.}}{13}{figure.caption.16}\protected@file@percent }
 \newlabel{fig:curves}{{7}{13}{Measured learning curves. Top left: pretrain loss on the pilot mixture, raw steps in grey and a 200-step mean in blue. Top right: held-out BPB on that corpus, with the resume discontinuity at step 31{,}199 and the plateau that follows. Bottom left: SFT loss on the assistant-masked stream. Bottom right: the mixtures and the downstream scores reported in Table~\ref {tab:sft}}{figure.caption.16}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.9}Optimizer state and the FLA risk}{13}{subsection.4.9}\protected@file@percent }
 \@writefile{toc}{\contentsline {section}{\numberline {5}Post-training machinery}{13}{section.5}\protected@file@percent }
 \newlabel{sec:post}{{5}{13}{Post-training machinery}{section.5}{}}
 \@writefile{toc}{\contentsline {paragraph}{Offline recurrence is a pretraining knob, not a post-training one.}{13}{section*.19}\protected@file@percent }
-\@writefile{toc}{\contentsline {paragraph}{Evolution strategies for alignment.}{13}{section*.20}\protected@file@percent }
-\newlabel{eq:es}{{14}{13}{Evolution strategies for alignment}{equation.14}{}}
+\citation{eggroll}
 \@writefile{lot}{\contentsline {table}{\numberline {4}{\ignorespaces Three-seed 200-step optimizer gate on the dense 18$\times $576 control, batch 2, sequence 8{,}192, held-out BPB. Muon uses Newton--Schulz with five iterations, momentum 0.95, and the same weight decay. The best Muon rate is still 0.0162 BPB behind AdamW, and it is 36\% slower per step (1.457 versus 1.072 s).}}{14}{table.caption.17}\protected@file@percent }
 \newlabel{tab:muon}{{4}{14}{Three-seed 200-step optimizer gate on the dense 18$\times $576 control, batch 2, sequence 8{,}192, held-out BPB. Muon uses Newton--Schulz with five iterations, momentum 0.95, and the same weight decay. The best Muon rate is still 0.0162 BPB behind AdamW, and it is 36\% slower per step (1.457 versus 1.072 s)}{table.caption.17}{}}
 \@writefile{lot}{\contentsline {table}{\numberline {5}{\ignorespaces Twenty-step FP8 A/B on the dense 18$\times $576 control, batch 2, sequence 8{,}192. The FP8 arms wrap the projections in \texttt  {\_scaled\_mm} with fast accumulation. Quality is within 0.004 BPB, but the step is 6.6\% to 20.8\% slower.}}{14}{table.caption.18}\protected@file@percent }
 \newlabel{tab:fp8}{{5}{14}{Twenty-step FP8 A/B on the dense 18$\times $576 control, batch 2, sequence 8{,}192. The FP8 arms wrap the projections in \texttt {\_scaled\_mm} with fast accumulation. Quality is within 0.004 BPB, but the step is 6.6\% to 20.8\% slower}{table.caption.18}{}}
+\@writefile{toc}{\contentsline {paragraph}{Evolution strategies for alignment.}{14}{section*.20}\protected@file@percent }
+\newlabel{eq:es}{{14}{14}{Evolution strategies for alignment}{equation.14}{}}
 \@writefile{toc}{\contentsline {paragraph}{Refusal, grounding, and a verifier.}{14}{section*.21}\protected@file@percent }
 \@writefile{toc}{\contentsline {section}{\numberline {6}Discussion and Limitations}{14}{section.6}\protected@file@percent }
 \newlabel{sec:limits}{{6}{14}{Discussion and Limitations}{section.6}{}}
 \@writefile{toc}{\contentsline {paragraph}{What the measurements support.}{14}{section*.22}\protected@file@percent }
-\@writefile{toc}{\contentsline {paragraph}{What is not measured.}{14}{section*.24}\protected@file@percent }
 \@writefile{lof}{\contentsline {figure}{\numberline {8}{\ignorespaces Post-training order and what each stage is allowed to fix. Grounding and refusal are SFT; preferring a refusal over a plausible error is DPO; hidden tests are RLVR; the verifier and retrieval sit at inference. The ES box is the optional forward-only last stage and is not measured yet.}}{15}{figure.caption.23}\protected@file@percent }
 \newlabel{fig:pipeline}{{8}{15}{Post-training order and what each stage is allowed to fix. Grounding and refusal are SFT; preferring a refusal over a plausible error is DPO; hidden tests are RLVR; the verifier and retrieval sit at inference. The ES box is the optional forward-only last stage and is not measured yet}{figure.caption.23}{}}
+\@writefile{toc}{\contentsline {paragraph}{What is not measured.}{15}{section*.24}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{Architectural risks.}{15}{section*.26}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{Systems risks.}{15}{section*.27}\protected@file@percent }
-\@writefile{toc}{\contentsline {paragraph}{Planned work.}{15}{section*.28}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {7}Conclusion}{15}{section.7}\protected@file@percent }
 \bibstyle{plainnat}
 \bibdata{refs}
 \bibcite{ainslie2023gqa}{{1}{2023}{{Ainslie et~al.}}{{Ainslie, Lee-Thorp, de~Jong, Zemlyanskiy, Lebr{\'o}n, and Sanghai}}}
-\bibcite{bae2025mor}{{2}{2025}{{Bae et~al.}}{{Bae, Kim, Bayat, Kim, Ha, Schuster, Fisch, Harutyunyan, Ji, Courville, and Yun}}}
-\bibcite{sleep2}{{3}{2026}{{Behrouz et~al.}}{{Behrouz, Hashemi, Javanmard, and Mirrokni}}}
 \@writefile{lof}{\contentsline {figure}{\numberline {9}{\ignorespaces Mechanism ledger at the time of writing. The middle column is code with tests, not results: nothing there has a paired A/B on the production path yet, and the paper does not rank those mechanisms against the kept ones.}}{16}{figure.caption.25}\protected@file@percent }
 \newlabel{fig:ledger}{{9}{16}{Mechanism ledger at the time of writing. The middle column is code with tests, not results: nothing there has a paired A/B on the production path yet, and the paper does not rank those mechanisms against the kept ones}{figure.caption.25}{}}
+\@writefile{toc}{\contentsline {paragraph}{Planned work.}{16}{section*.28}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {7}Conclusion}{16}{section.7}\protected@file@percent }
+\bibcite{bae2025mor}{{2}{2025}{{Bae et~al.}}{{Bae, Kim, Bayat, Kim, Ha, Schuster, Fisch, Harutyunyan, Ji, Courville, and Yun}}}
+\bibcite{sleep2}{{3}{2026}{{Behrouz et~al.}}{{Behrouz, Hashemi, Javanmard, and Mirrokni}}}
 \bibcite{dao2024mamba2}{{4}{2024}{{Dao and Gu}}{{}}}
 \bibcite{deepseek2026v41}{{5}{2026}{{DeepSeek-AI}}{{}}}
 \bibcite{dettmers2022eightbit}{{6}{2022}{{Dettmers et~al.}}{{Dettmers, Lewis, Shleifer, and Zettlemoyer}}}
@@ -148,4 +149,5 @@
 \bibcite{ma2024bitnet}{{22}{2024}{{Wang et~al.}}{{Wang, Ma, Dong, Huang, Wang, Ma, Yang, Wang, Wu, and Wei}}}
 \bibcite{yang2024gated}{{23}{2024}{{Yang et~al.}}{{Yang, Kautz, and Hatamizadeh}}}
 \bibcite{zhang2019rmsnorm}{{24}{2019}{{Zhang and Sennrich}}{{}}}
+\bibcite{zheng2026tala}{{25}{2026}{{Zheng et~al.}}{{Zheng, Zhu, Chai, Chen, He, Xu, Hu, Zhang, Wu, Zhang, Li, and Cheng}}}
 \gdef \@abspage@last{18}
