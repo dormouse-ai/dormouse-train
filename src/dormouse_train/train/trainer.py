@@ -234,6 +234,14 @@ class Trainer:
             why="the finite-loss check must run on every step; nan_guard itself only "
             "fires on a bad batch",
         )
+        bound = None
+        if config.model.loop_spectral:
+            from .spectral import SpectrumBound
+
+            bound = SpectrumBound(
+                model.blocks[model.loop_start : model.loop_end],
+                target=config.model.loop_spectral,
+            )
         if config.train.max_file_mb:
             from ..model.bits import buckets_of, file_size_mb
 
@@ -406,6 +414,8 @@ class Trainer:
                     mask=None if mask is None else mask.to(self.device),
                     counters=counters,
                 )
+            if bound is not None:
+                bound.step()
             counters.check()
             step_s = time.perf_counter() - began
             journal.write(

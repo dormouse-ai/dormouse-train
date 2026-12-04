@@ -78,6 +78,9 @@ class ModelConfig:
     #: Logit bias the trainer moves over the run, so exposure grows gradually.
     loop_bias_start: float = -2.2
     loop_bias_end: float = 2.2
+    #: Per-matrix spectral cap applied to the looped blocks after every optimizer step;
+    #: `0` disables the bound, a value in (0, 1] keeps the repeated pass contractive.
+    loop_spectral: float = 0.0
     #: Extra damping on the loop write: `1.0` keeps the learned gate untouched, below one
     #: shrinks every pass, which is the contraction the error bound needs.
     loop_contract: float = 1.0

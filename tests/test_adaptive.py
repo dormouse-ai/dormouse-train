@@ -417,3 +417,34 @@ def test_a_contractive_loop_damps_every_write() -> None:
     damped = DormouseModel(ModelConfig(**base, loop_contract=0.5))
     assert plain.config.loop_contract == 1.0
     assert damped.config.loop_contract == 0.5
+
+
+def test_the_spectral_bound_caps_every_looped_matrix() -> None:
+    """After the projection no weight in the loop has a singular value above the cap."""
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.spectral import SpectrumBound, spectral_norm
+
+    model = DormouseModel(
+        ModelConfig(
+            layers=4,
+            d_model=32,
+            n_heads=4,
+            n_kv_heads=2,
+            head_dim=8,
+            d_ffn=64,
+            vocab=32768,
+            seq_len=16,
+            loop_passes=2,
+        )
+    )
+    for block in model.blocks:
+        for module in block.modules():
+            if isinstance(module, torch.nn.Linear) and module.weight.shape[0] > 1:
+                module.weight.data.mul_(50.0)
+    bound = SpectrumBound(model.blocks[model.loop_start : model.loop_end], target=0.9)
+    touched = bound.step()
+    assert touched > 0
+    for module in bound.modules:
+        if module.weight.shape[0] > 1:
+            assert spectral_norm(module.weight) <= 0.9 + 2e-2
