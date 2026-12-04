@@ -4,7 +4,7 @@ src/dormouse_train/config.py	215
 src/dormouse_train/config_load.py	452
 src/dormouse_train/data/__init__.py	1
 src/dormouse_train/data/bin.py	91
-src/dormouse_train/data/eos.py	106
+src/dormouse_train/data/eos.py	142
 src/dormouse_train/data/grounding.py	107
 src/dormouse_train/data/manifest.py	164
 src/dormouse_train/data/sft.py	166

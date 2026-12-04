@@ -8,6 +8,7 @@ first step instead of after a night of training.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,8 +19,13 @@ __all__ = ["EosReport", "check_eos"]
 #: `<|end|>` is the fifth reserved token in the 32k table, so its id is 4.
 EOS_ID = 4
 
-#: A text stream's stop share; 0.1% is one document in a thousand tokens.
+#: Fallback stop share when the manifest does not record a document count: 0.1% is one
+#: document in a thousand tokens. A real corpus is checked against its own document
+#: count instead, because a 1,150-token average document sits under this floor.
 MIN_SHARE = 0.001
+
+#: Fraction of the manifest's documents that must carry their stop token.
+MIN_TERMINATED = 0.95
 
 #: Above this the stream is stop tokens, not text.
 MAX_SHARE = 0.05
@@ -46,6 +52,27 @@ class EosReport:
     def ok(self) -> bool:
         """True when the share and every gap are in range."""
         return not self.violations
+
+
+def _manifest_documents(bin_path: Path, tokens: int) -> int:
+    """The document count recorded next to the bin, or 0 when the manifest is unusable.
+
+    A manifest whose token count does not match the file on disk is stale (the SFT v1
+    copy had the train document count in the held-out manifest), and its document count
+    cannot be trusted either.
+    """
+    manifest = Path(f"{bin_path}.json")
+    if not manifest.exists():
+        return 0
+    try:
+        payload = json.loads(manifest.read_text())
+        recorded = int(payload.get("tokens", 0))
+        documents = int(payload.get("documents", 0))
+    except (ValueError, TypeError):
+        return 0
+    if not recorded or abs(recorded - tokens) > tokens * 0.01:
+        return 0
+    return documents
 
 
 def check_eos(
@@ -86,7 +113,16 @@ def check_eos(
     share = eos / tokens if tokens else 0.0
     if tokens == 0:
         violations.append(f"{path} holds no tokens")
-    if share < min_share:
+    #: A share floor assumes one document per 1,000 tokens; our mixture averages ~1,150
+    #: tokens per document, so the stronger and correct check is the document count.
+    documents = _manifest_documents(path, tokens)
+    if documents:
+        if eos < documents * MIN_TERMINATED:
+            violations.append(
+                f"eos {eos} is below {MIN_TERMINATED:.0%} of the manifest's {documents} "
+                f"documents; documents are not terminated"
+            )
+    elif share < min_share:
         violations.append(
             f"eos share {share:.4%} is below {min_share:.2%} ({eos} of {tokens}); "
             f"documents have no separator"

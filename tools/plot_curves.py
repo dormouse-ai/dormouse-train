@@ -36,7 +36,7 @@ def load(path: Path) -> tuple[list[float], list[float], list[float]]:
             losses.append(float(row["loss"]))
         elif row.get("bpb") is not None:
             bpbs.append(float(row["bpb"]))
-    return steps, losses, bpbs  # noqa: RET504 - three parallel series, not a record
+    return steps, losses, bpbs
 
 
 def main() -> None:

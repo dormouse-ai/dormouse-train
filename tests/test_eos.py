@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from dormouse_train.data.eos import check_eos
+from dormouse_train.data.eos import MIN_SHARE, check_eos
 
 #: The reserved `<|end|>` id in the 32k vocabulary.
 EOS_ID = 4
@@ -85,3 +85,30 @@ def test_the_real_sft_numbers_are_reported(corpus: Path) -> None:
     # The manifest is what a reader sees; keep the JSON import honest.
     manifest = json.loads((corpus / "data-sft" / "train.bin.json").read_text())
     assert manifest["tokens"] == train.tokens
+
+
+def test_a_stale_manifest_does_not_decide_the_document_check(tmp_path: Path) -> None:
+    """The SFT v1 held-out manifest carried the train document count; that must not fail."""
+    stream = tmp_path / "heldout.bin"
+    data = np.zeros(10_000, dtype=np.uint16)
+    data[::1000] = EOS_ID
+    data.tofile(stream)
+    stream.with_suffix(".bin.json").write_text('{"tokens": 900000, "documents": 190928}')
+    report = check_eos(stream)
+    assert report.ok, report.violations
+
+
+def test_terminated_documents_satisfy_the_check_without_a_share_floor(tmp_path: Path) -> None:
+    """One stop per 1,150 tokens is under the share floor but correctly terminated."""
+    stream = tmp_path / "train.bin"
+    body = np.zeros(1_150, dtype=np.uint16)
+    body[0] = EOS_ID
+    stream_data = np.tile(body, 1_000)
+    assert stream_data.size == 1_150_000
+    stream_data.tofile(stream)
+    stream.with_suffix(".bin.json").write_text(
+        f'{{"tokens": {stream_data.size}, "documents": 1000}}'
+    )
+    report = check_eos(stream)
+    assert report.share < MIN_SHARE
+    assert report.ok, report.violations
