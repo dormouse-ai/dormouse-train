@@ -156,7 +156,8 @@ def load(path: str | Path) -> Checkpoint:
     if version != VERSION:
         raise LoudError(
             f"checkpoint {source} has version {version!r}, this trainer reads {VERSION}",
-            "retrain from scratch: the older payload's step and state layout differ",
+            "run tools/migrate_checkpoint.py on it: the optimizer state is compatible, "
+            "the payload layout is not",
         )
     return Checkpoint(
         version=cast(int, version),
