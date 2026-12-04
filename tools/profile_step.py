@@ -30,7 +30,7 @@ def main() -> None:
     config = load_config(args.config)
     torch.manual_seed(0)
     model = DormouseModel(
-        config.model, grad_checkpoint=bool(getattr(config.train, 'grad_checkpoint', True))
+        config.model, grad_checkpoint=bool(getattr(config.train, "grad_checkpoint", True))
     ).to(args.device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4)
     seq, batch = config.model.seq_len, 1

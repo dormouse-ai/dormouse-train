@@ -73,7 +73,14 @@ def save(
     temporary = Path(name)
     try:
         torch.save(payload, temporary)
+        #: A health check must not load 900 MB of weights to learn the step, so the step
+        #: is stamped beside the checkpoint. Both files are written beside their target
+        #: and renamed, so a crash cannot leave a step newer than its checkpoint.
+        stamp = target.parent / "ckpt.step"
+        stamp_tmp = target.parent / f".{stamp.name}.tmp"
+        stamp_tmp.write_text(str(step), encoding="utf-8")
         os.replace(temporary, target)
+        os.replace(stamp_tmp, stamp)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

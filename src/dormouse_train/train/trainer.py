@@ -178,10 +178,22 @@ class Trainer:
         #: benchmark that pointed at a live run directory destroyed 5 hours of training
         #: this way. Only an explicit `resume` continues, and anything else is refused
         #: while the directory holds a checkpoint.
+        journal_path = out / "run.jsonl"
+        if not self.resume and journal_path.exists() and not checkpoint_path.exists():
+            raise LoudError(
+                f"{journal_path} already holds steps but there is no checkpoint",
+                "a crashed run before its first save cannot be resumed; move the run "
+                "directory aside or start a new one",
+            )
         if not self.resume and checkpoint_path.exists():
             raise LoudError(
                 f"{checkpoint_path} already exists and this is a fresh run",
                 "pass --resume to continue it, or point train.out at a new directory",
+            )
+        if self.resume and self.init_from is not None:
+            raise LoudError(
+                "--init-from and --resume are exclusive",
+                "resume continues the checkpoint's weights; a warm start is a fresh run",
             )
         if self.resume:
             checkpoint = load(checkpoint_path)
@@ -194,6 +206,13 @@ class Trainer:
                 )
             model.load_state_dict(checkpoint.model)
             optimizer.load_state_dict(checkpoint.optimizer)
+            if config.train.cuda_graph:
+                #: `load_state_dict` restores a float rate from a checkpoint written by
+                #: the eager path, and capturable AdamW divides by a device tensor; the
+                #: graph arm rebuilds that tensor here instead of refusing the resume.
+                rate = torch.tensor(float(optimizer.param_groups[0]["lr"]), device=self.device)
+                for group in optimizer.param_groups:
+                    group["lr"] = rate
             start = checkpoint.step
             if start > 0:
                 # A crash can journal a step after its checkpoint; the resumed run
@@ -207,6 +226,14 @@ class Trainer:
             model.loss = torch.compile(model.loss, dynamic=False)  # type: ignore[method-assign]
 
         counters = Counters()
+        #: Enabled on every path: the guard is the only thing that keeps one bad batch
+        #: from poisoning the moments, and a silent guard is no better than none.
+        counters.enable(
+            "nan_guard",
+            counter="nan_check",
+            why="the finite-loss check must run on every step; nan_guard itself only "
+            "fires on a bad batch",
+        )
         if config.model.weight_qat == "ternary_native":
             counters.enable(
                 "ternary_native",

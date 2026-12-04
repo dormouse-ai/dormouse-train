@@ -50,6 +50,7 @@ with a graph would otherwise raise `MissingReport` on the first step.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import torch
@@ -222,6 +223,14 @@ class GraphStep:
         with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
             loss = self.model.loss(self.x, self.y)
         loss.backward()  # type: ignore[no-untyped-call]
+        #: The replay cannot branch on the loss, so the guard is arithmetic: every
+        #: gradient is made finite and then scaled by 1 or 0. `0 * nan` would still be
+        #: nan, which is why the scrub comes first.
+        finite = torch.isfinite(loss).to(loss.dtype)
+        for param in self.model.parameters():
+            if param.grad is not None:
+                torch.nan_to_num_(param.grad, nan=0.0, posinf=0.0, neginf=0.0)
+                param.grad.mul_(finite)
         norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.clip)
         self.loss.copy_(loss.detach())
         self.norm.copy_(norm.detach())
@@ -271,6 +280,10 @@ class GraphStep:
         """
         self.lr_tensor.fill_(_rate(lr))
 
+    def _last_loss(self) -> float:
+        """The loss of the last replay, read from the static output buffer."""
+        return float(self.loss)
+
     def step(
         self,
         x: torch.Tensor,
@@ -293,6 +306,9 @@ class GraphStep:
                 counters.count("ckpt_blocks", self.model.config.layers)
             if self.model.loop_passes > 1:
                 counters.count("loop_fwd", self.model.loop_passes - 1)
+            counters.count("nan_check")
+            if not math.isfinite(self._last_loss()):
+                counters.count("nan_guard")
             if self.ste_per_replay:
                 counters.count("ternary_ste_bwd", self.ste_per_replay)
             if fused.available():

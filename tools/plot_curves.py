@@ -87,9 +87,7 @@ def main() -> None:
             sum(losses[max(0, i - window) : i + 1]) / len(losses[max(0, i - window) : i + 1])
             for i in range(len(losses))
         ]
-        ax_sft.plot(
-            [s * SFT[2] / 1e6 for s in steps], losses, lw=0.3, color=SFT[3], alpha=0.25
-        )
+        ax_sft.plot([s * SFT[2] / 1e6 for s in steps], losses, lw=0.3, color=SFT[3], alpha=0.25)
         ax_sft.plot([s * SFT[2] / 1e6 for s in steps], smooth, lw=1.4, color=SFT[3], label=SFT[0])
 
     ax_loss.set(title="training loss", xlabel="tokens seen, M", ylabel="cross-entropy")

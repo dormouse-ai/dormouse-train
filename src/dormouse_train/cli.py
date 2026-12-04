@@ -37,6 +37,9 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--resume", action="store_true", help="continue from ckpt.pt")
     train.add_argument("--device", default=DEFAULT_DEVICE)
     train.add_argument("--init-from", type=Path, default=None, help="warm start from ckpt.pt")
+    health = commands.add_parser("health")
+    health.add_argument("--dir", type=Path, required=True, help="a run directory")
+    health.add_argument("--max-age", type=float, default=900.0, help="seconds without a step")
     evaluate = commands.add_parser("eval")
     evaluate.add_argument("--config", type=Path, required=True)
     evaluate.add_argument("--checkpoint", type=Path, default=None)
@@ -103,6 +106,18 @@ def _evaluate(config: Config, checkpoint: Path, device: torch.device) -> float:
 def main(argv: list[str] | None = None) -> int:
     """Run one command and return its exit code."""
     args = _parser().parse_args(argv)
+    if args.command == "health":
+        from .train.health import check_health
+
+        report = check_health(args.dir, args.max_age)
+        print(
+            f"step {report.step} | {report.age_s:.0f}s since the last step | "
+            f"{report.tokens:,} tokens | checkpoint {report.checkpoint_step}"
+        )
+        if not report.ok:
+            print(f"stale: no step for {report.age_s:.0f}s (limit {report.stale_after:.0f}s)")
+            return 1
+        return 0
     config = load_config(args.config)
     if args.command == "plan":
         print(json.dumps(dataclasses.asdict(config), default=str, indent=2))

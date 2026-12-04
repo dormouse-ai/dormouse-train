@@ -57,7 +57,7 @@ def load(path: Path) -> tuple[list[int], list[float], list[tuple[int, float]], l
             if int(step) < DENOMINATOR_FIX_STEP:
                 value *= 4.529084 / 4.381842
             evals.append((int(step), value))
-        
+
     return steps, losses, evals, speeds
 
 

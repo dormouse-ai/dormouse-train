@@ -198,8 +198,10 @@ def _render(row: dict[str, Any], kind: str) -> str | None:
         if not isinstance(instruction, dict) or not isinstance(answer, str):
             return None
         turns = [
-            {"role": MESSAGE_ROLES.get(str(m.get("role", "")).strip().lower()),
-             "content": m.get("content")}
+            {
+                "role": MESSAGE_ROLES.get(str(m.get("role", "")).strip().lower()),
+                "content": m.get("content"),
+            }
             for m in instruction.get("messages", [])
         ]
         turns.append({"role": "assistant", "content": answer})

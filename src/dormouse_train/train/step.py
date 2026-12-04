@@ -91,6 +91,16 @@ def train_step(
         #: The STE backward is the proof that the ternary forward was trained, not a
         #: dense read under a ternary name. Read after backward, where it is produced.
         counters.count("ternary_ste_bwd", take_ste_backward())
+    #: A non-finite loss would poison every moment in one step; the eager path skips the
+    #: update and says so, instead of training on NaN until the next checkpoint.
+    if counters is not None:
+        counters.count("nan_check")
+    finite = bool(torch.isfinite(loss_sum))
+    if not finite:
+        optimizer.zero_grad(set_to_none=False)
+        if counters is not None:
+            counters.count("nan_guard")
+        return StepResult(loss=float("nan"), grad_norm=float("nan"), tokens=int(x.numel()))
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
     optimizer.step()
     tokens = int(x.numel())
