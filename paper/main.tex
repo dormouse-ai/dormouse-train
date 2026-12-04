@@ -128,7 +128,12 @@ without materializing repeated copies \citep{ainslie2023gqa}. In the shipped Dor
 four GQA layers use 9 query heads and 3 KV heads (3:1); the 640-wide bench uses 10 and 2
 (5:1). The placement is deliberate: the last four layers see the most abstract
 representation, and keeping full attention there bounds the quality risk of the 14
-linear layers below them.
+linear layers below them. A systematic hybrid ablation at 350M and 1B over 60B tokens
+supports the choice: with attention at the front the 1B model loses 0.9--1.9 few-shot
+points against homogeneous baselines, while the middle and end placements sit within 0.4
+points of each other at a 1:3 ratio, and the middle is best by 0.4 points \citep{bae2026hybrid}.
+We keep the end placement because it costs one warm startable pattern and no measurable
+quality, and we revisit even scattering at the 20B run.
 
 \paragraph{Depth recurrence and adaptive computation.}
 Huginn repeats a block to trade parameters for test-time depth and shows that a recurrent

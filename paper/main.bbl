@@ -1,4 +1,4 @@
-\begin{thebibliography}{25}
+\begin{thebibliography}{26}
 \providecommand{\natexlab}[1]{#1}
 \providecommand{\url}[1]{\texttt{#1}}
 \expandafter\ifx\csname urlstyle\endcsname\relax
@@ -20,6 +20,15 @@ Sangmin Bae, Yujin Kim, Reza Bayat, Sungnyun Kim, Jiyoun Ha, Tal Schuster, Adam
 \newblock Mixture-of-recursions: Learning dynamic recursive depths for adaptive
   token-level computation.
 \newblock \emph{arXiv preprint arXiv:2507.10524}, 2025.
+
+\bibitem[Bae et~al.(2026)Bae, Acun, Lin, Habeeb, Kim, Luo, Wang, and
+  Wu]{bae2026hybrid}
+Sangmin Bae, Bilge Acun, Chien-Yu Lin, Haroun Habeeb, Seungyeon Kim, Liang Luo,
+  Junjie Wang, and Carole-Jean Wu.
+\newblock Hybrid architectures for language models: Systematic analysis and
+  design insights.
+\newblock \emph{arXiv preprint arXiv:2510.04800}, 2026.
+\newblock URL \url{https://arxiv.org/abs/2510.04800}.
 
 \bibitem[Behrouz et~al.(2026)Behrouz, Hashemi, Javanmard, and Mirrokni]{sleep2}
 Ali Behrouz, Farnoosh Hashemi, Adel Javanmard, and Vahab Mirrokni.
