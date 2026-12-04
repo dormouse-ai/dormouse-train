@@ -78,6 +78,9 @@ class ModelConfig:
     #: Logit bias the trainer moves over the run, so exposure grows gradually.
     loop_bias_start: float = -2.2
     loop_bias_end: float = 2.2
+    #: Extra damping on the loop write: `1.0` keeps the learned gate untouched, below one
+    #: shrinks every pass, which is the contraction the error bound needs.
+    loop_contract: float = 1.0
     #: Measure the held-out loss after every loop pass, not only the last.
     loop_log_pass_loss: bool = False
     #: One period of the attention slot, tiled to `layers`. Empty is the dense GQA

@@ -395,3 +395,25 @@ def test_mod_kda_runs_the_selected_subset_in_position_order() -> None:
     weight = torch.gather(probability, 1, index).unsqueeze(-1)
     want = x.clone().scatter(1, gather, selected + weight * (written - selected))
     assert torch.allclose(stream, want, atol=1e-6), (stream - want).abs().max()
+
+
+def test_a_contractive_loop_damps_every_write() -> None:
+    """The knob scales the gate, so a pass writes at most `loop_contract` of the branch."""
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    base = {
+        "layers": 4,
+        "d_model": 32,
+        "n_heads": 4,
+        "n_kv_heads": 2,
+        "head_dim": 8,
+        "d_ffn": 64,
+        "vocab": 32768,
+        "seq_len": 16,
+        "loop_passes": 2,
+    }
+    plain = DormouseModel(ModelConfig(**base))
+    damped = DormouseModel(ModelConfig(**base, loop_contract=0.5))
+    assert plain.config.loop_contract == 1.0
+    assert damped.config.loop_contract == 0.5

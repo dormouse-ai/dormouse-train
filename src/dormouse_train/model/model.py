@@ -497,7 +497,8 @@ class DormouseModel(nn.Module):
                     self._aux.append((aux, self.mod_aux_coef))
                 else:
                     inner = block(inner, counters)
-            h = fused.residual_scale(h, inner - h, beta, counters)
+            write = beta if self.config.loop_contract == 1.0 else beta * self.config.loop_contract
+            h = fused.residual_scale(h, inner - h, write, counters)
             passes = pass_index + 1
             if on_pass is not None:
                 on_pass(pass_index, h)
