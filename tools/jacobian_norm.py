@@ -19,9 +19,9 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from dormouse_train.config_load import load_config  # noqa: E402
-from dormouse_train.model.model import DormouseModel  # noqa: E402
-from dormouse_train.train.checkpoint import load  # noqa: E402
+from dormouse_train.config_load import load_config
+from dormouse_train.model.model import DormouseModel
+from dormouse_train.train.checkpoint import load
 
 
 def pass_map(model: DormouseModel, hidden: torch.Tensor) -> torch.Tensor:
