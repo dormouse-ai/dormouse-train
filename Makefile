@@ -17,3 +17,6 @@ test:
 
 smoke:
 	$(PYTHON) -m dormouse_train.cli smoke --config configs/train_100m_gqa.toml
+
+repro:
+	$(PYTHON) tools/repro.py --out /tmp/dormouse-repro

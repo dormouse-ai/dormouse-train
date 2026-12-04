@@ -132,3 +132,19 @@ def test_an_unknown_version_is_refused(tmp_path: Path) -> None:
     torch.save({"version": VERSION + 1}, path)
     with pytest.raises(LoudError, match="this trainer reads"):
         load(path)
+
+
+def test_a_checkpoint_loads_with_the_safe_loader(tmp_path: Path) -> None:
+    """A shared checkpoint must not be able to run code; paths travel as strings."""
+    import torch
+
+    from dormouse_train.train.checkpoint import save
+
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    path = save(
+        tmp_path / "ckpt.pt", model=model, optimizer=optimizer, step=3, config=tiny_config(tmp_path)
+    )
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    assert payload["step"] == 3
+    assert all(not hasattr(value, "read_text") for value in payload["config"].values())

@@ -62,7 +62,7 @@ def save(
     payload = {
         "version": VERSION,
         "step": step,
-        "config": dataclasses.asdict(config),
+        "config": _plain(dataclasses.asdict(config)),
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
     }
@@ -115,6 +115,21 @@ def _at_or_after(record: dict[str, Any], step: int) -> bool:
     return isinstance(recorded, int) and recorded >= step
 
 
+def _plain(value: Any) -> Any:
+    """Recursively turn a config into tensors, primitives and containers only.
+
+    `weights_only=True` refuses anything else, and a `Path` in the payload is enough to
+    make a checkpoint unreadable by the safe loader. Paths travel as strings.
+    """
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
 def load(path: str | Path) -> Checkpoint:
     """Read `ckpt.pt`, refusing a missing file or an unknown version."""
     source = Path(path)
@@ -123,7 +138,9 @@ def load(path: str | Path) -> Checkpoint:
             f"no checkpoint at {source}",
             "train first, or pass the path the run wrote",
         )
-    raw = cast(dict[str, Any], torch.load(source, map_location="cpu", weights_only=False))
+    #: `weights_only=True` refuses pickled classes, so a shared checkpoint cannot execute
+    #: code on load; the payload holds only tensors and primitives.
+    raw = cast(dict[str, Any], torch.load(source, map_location="cpu", weights_only=True))
     version = raw.get("version")
     if version != VERSION:
         raise LoudError(

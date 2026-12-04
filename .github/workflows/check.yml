@@ -4,16 +4,61 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --extra dev
+        with:
+          enable-cache: true
+
+      # The engine depends on two sibling repositories. `dormouse-core` is public, so it
+      # installs from a tag; `dormouse-kernels` is private and needs a token secret. When
+      # the secret is absent the kernels stay out and the suite skips the paths that need
+      # them, which is exactly what a machine without Triton sees.
+      - name: sibling packages
+        env:
+          KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
+        run: |
+          uv pip install --system "git+https://github.com/dormouse-ai/dormouse-core@v0.1.0"
+          if [ -n "${KERNELS_TOKEN}" ]; then
+            uv pip install --system \
+              "git+https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels@v0.1.0"
+          else
+            echo "KERNELS_TOKEN absent: the kernels-backed tests will skip"
+          fi
+
+      - name: install
+        run: uv sync --extra dev --no-install-package dormouse-core --no-install-package dormouse-kernels
+
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy src
       - run: bash tools/file-size.sh
       - run: uv run python tools/anti_slop.py
       - run: uv run pytest -q --cov=dormouse_train --cov-report=term-missing
+
+      # A lockfile that drifted from pyproject is a silent reproducibility break.
+      - name: lock is current
+        run: uv lock --check
+
+  gpu:
+    # The GPU job runs only when a self-hosted runner is registered and the repository
+    # variable is set, so a normal fork or PR never waits for hardware it cannot get.
+    if: vars.GPU_RUNNER_ONLINE == 'true'
+    runs-on: [self-hosted, gpu]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --extra dev
+      - run: uv run pytest -q -m gpu
