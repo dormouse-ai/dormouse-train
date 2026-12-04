@@ -23,7 +23,6 @@
 \@writefile{toc}{\contentsline {paragraph}{Linear attention and delta rules.}{2}{section*.1}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{Grouped-query attention.}{2}{section*.2}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{Depth recurrence and adaptive computation.}{2}{section*.3}\protected@file@percent }
-\@writefile{toc}{\contentsline {paragraph}{Low-bit and low-rank weights.}{2}{section*.4}\protected@file@percent }
 \citation{loshchilov2019adamw}
 \citation{hagele2024wsd}
 \citation{jordan2024muon,liu2025muon}
@@ -32,6 +31,7 @@
 \citation{deepseek2026v41}
 \citation{zhang2019rmsnorm}
 \citation{kimi2025linear,yang2024gated}
+\@writefile{toc}{\contentsline {paragraph}{Low-bit and low-rank weights.}{3}{section*.4}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{Optimizers and low-precision training.}{3}{section*.5}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{Long-context efficiency.}{3}{section*.6}\protected@file@percent }
 \@writefile{toc}{\contentsline {section}{\numberline {3}Architecture}{3}{section.3}\protected@file@percent }
@@ -48,27 +48,27 @@
 \@writefile{toc}{\contentsline {subsection}{\numberline {3.3}Grouped-query attention (4 layers)}{4}{subsection.3.3}\protected@file@percent }
 \newlabel{eq:gqa}{{5}{4}{Grouped-query attention (4 layers)}{equation.5}{}}
 \citation{sleep1,sleep2}
-\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Per-sequence memory at inference from the shipped geometry (arithmetic, not a measurement). The 14 KDA layers hold a fixed 0.98\,MB of recurrent state; the four GQA layers hold 3{,}072 bytes of KV cache per token, which is 24\,MB at 8k, 768\,MB at 256k and 3\,072\,MB at 1M. The hybrid keeps the long window affordable in the layers that would otherwise dominate it.}}{5}{figure.caption.8}\protected@file@percent }
-\newlabel{fig:memory}{{2}{5}{Per-sequence memory at inference from the shipped geometry (arithmetic, not a measurement). The 14 KDA layers hold a fixed 0.98\,MB of recurrent state; the four GQA layers hold 3{,}072 bytes of KV cache per token, which is 24\,MB at 8k, 768\,MB at 256k and 3\,072\,MB at 1M. The hybrid keeps the long window affordable in the layers that would otherwise dominate it}{figure.caption.8}{}}
+\citation{raposo2024mod}
 \@writefile{toc}{\contentsline {subsection}{\numberline {3.4}Second pass with a learned gate}{5}{subsection.3.4}\protected@file@percent }
 \newlabel{eq:loop-init}{{6}{5}{Second pass with a learned gate}{equation.6}{}}
 \newlabel{eq:loop-gate}{{7}{5}{Second pass with a learned gate}{equation.7}{}}
 \newlabel{eq:loop-update}{{8}{5}{Second pass with a learned gate}{equation.8}{}}
-\citation{raposo2024mod}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.5}Offline recurrence: carrying the KDA state between chunks}{5}{subsection.3.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.6}MoD and MoR}{5}{subsection.3.6}\protected@file@percent }
+\newlabel{eq:mod}{{9}{5}{MoD and MoR}{equation.9}{}}
 \citation{bae2025mor}
-\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Two ways to read one window. Above: the second pass re-reads the window and starts every chunk from $S_0=0$, so each chunk forgets what the previous one saw. Below: sleep carries $S$ from chunk to chunk and discards the hidden state, which is the mechanism the four-arm control is meant to price.}}{6}{figure.caption.9}\protected@file@percent }
-\newlabel{fig:sleep}{{3}{6}{Two ways to read one window. Above: the second pass re-reads the window and starts every chunk from $S_0=0$, so each chunk forgets what the previous one saw. Below: sleep carries $S$ from chunk to chunk and discards the hidden state, which is the mechanism the four-arm control is meant to price}{figure.caption.9}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {3.5}Offline recurrence: carrying the KDA state between chunks}{6}{subsection.3.5}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {3.6}MoD and MoR}{6}{subsection.3.6}\protected@file@percent }
-\newlabel{eq:mod}{{9}{6}{MoD and MoR}{equation.9}{}}
-\newlabel{eq:mor-budget}{{10}{6}{MoD and MoR}{equation.10}{}}
 \citation{ma2024bitnet}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Per-sequence memory at inference from the shipped geometry (arithmetic, not a measurement). The 14 KDA layers hold a fixed 0.98\,MB of recurrent state; the four GQA layers hold 3{,}072 bytes of KV cache per token, which is 24\,MB at 8k, 768\,MB at 256k and 3\,072\,MB at 1M. The hybrid keeps the long window affordable in the layers that would otherwise dominate it.}}{6}{figure.caption.8}\protected@file@percent }
+\newlabel{fig:memory}{{2}{6}{Per-sequence memory at inference from the shipped geometry (arithmetic, not a measurement). The 14 KDA layers hold a fixed 0.98\,MB of recurrent state; the four GQA layers hold 3{,}072 bytes of KV cache per token, which is 24\,MB at 8k, 768\,MB at 256k and 3\,072\,MB at 1M. The hybrid keeps the long window affordable in the layers that would otherwise dominate it}{figure.caption.8}{}}
+\newlabel{eq:mor-budget}{{10}{6}{MoD and MoR}{equation.10}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.7}TSCT: low-rank and ternary projections}{6}{subsection.3.7}\protected@file@percent }
+\newlabel{eq:tsct}{{11}{6}{TSCT: low-rank and ternary projections}{equation.11}{}}
+\newlabel{eq:ternary}{{12}{6}{TSCT: low-rank and ternary projections}{equation.12}{}}
 \citation{hagele2024wsd}
-\citation{dettmers2022eightbit}
-\@writefile{toc}{\contentsline {subsection}{\numberline {3.7}TSCT: low-rank and ternary projections}{7}{subsection.3.7}\protected@file@percent }
-\newlabel{eq:tsct}{{11}{7}{TSCT: low-rank and ternary projections}{equation.11}{}}
-\newlabel{eq:ternary}{{12}{7}{TSCT: low-rank and ternary projections}{equation.12}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Two ways to read one window. Above: the second pass re-reads the window and starts every chunk from $S_0=0$, so each chunk forgets what the previous one saw. Below: sleep carries $S$ from chunk to chunk and discards the hidden state, which is the mechanism the four-arm control is meant to price.}}{7}{figure.caption.9}\protected@file@percent }
+\newlabel{fig:sleep}{{3}{7}{Two ways to read one window. Above: the second pass re-reads the window and starts every chunk from $S_0=0$, so each chunk forgets what the previous one saw. Below: sleep carries $S$ from chunk to chunk and discards the hidden state, which is the mechanism the four-arm control is meant to price}{figure.caption.9}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {3.8}Training recipe}{7}{subsection.3.8}\protected@file@percent }
+\citation{dettmers2022eightbit}
 \@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Whole-step throughput for the 127M hybrid with the second pass over layers 5--14. Both modes run the same AdamW update and the same 8{,}192-token batch. The graph captures the copy, forward, backward, clip, and optimizer step into one replay.}}{8}{table.caption.10}\protected@file@percent }
 \newlabel{tab:throughput}{{1}{8}{Whole-step throughput for the 127M hybrid with the second pass over layers 5--14. Both modes run the same AdamW update and the same 8{,}192-token batch. The graph captures the copy, forward, backward, clip, and optimizer step into one replay}{table.caption.10}{}}
 \@writefile{toc}{\contentsline {section}{\numberline {4}Experiments}{8}{section.4}\protected@file@percent }
@@ -80,18 +80,18 @@
 \@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Eight arms at one 18-layer, width-640 geometry, batch 1, sequence 8{,}192, 20 steps. \emph  {plain} is dense GQA on the PyTorch pointwise path; \emph  {fused} is the same math on the Triton pointwise path; \emph  {kda\_gqa} is the 14 KDA + 4 GQA pattern; \emph  {mod} routes the top 50\% of tokens through every second block; \emph  {mor} routes the second pass; \emph  {mod\_loop} and \emph  {kda\_loop} combine the respective mechanism with loop2. The BPB column is a 20-step parity check on identical random batches, not a quality ranking.}}{9}{table.caption.11}\protected@file@percent }
 \newlabel{tab:arms}{{2}{9}{Eight arms at one 18-layer, width-640 geometry, batch 1, sequence 8{,}192, 20 steps. \emph {plain} is dense GQA on the PyTorch pointwise path; \emph {fused} is the same math on the Triton pointwise path; \emph {kda\_gqa} is the 14 KDA + 4 GQA pattern; \emph {mod} routes the top 50\% of tokens through every second block; \emph {mor} routes the second pass; \emph {mod\_loop} and \emph {kda\_loop} combine the respective mechanism with loop2. The BPB column is a 20-step parity check on identical random batches, not a quality ranking}{table.caption.11}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.3}Eight-arm ablation}{9}{subsection.4.3}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.4}The loop2 flagship run}{9}{subsection.4.4}\protected@file@percent }
-\newlabel{sec:flagship}{{4.4}{9}{The loop2 flagship run}{subsection.4.4}{}}
 \@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces Whole-step throughput for the eight arms at the same $18\times 640$ geometry. MoD is the only arm that gains throughput; loop2 and the full KDA+GQA hybrid pay 22\% and 38\% respectively. Numbers are from Table~\ref {tab:arms}.}}{10}{figure.caption.12}\protected@file@percent }
 \newlabel{fig:throughput}{{4}{10}{Whole-step throughput for the eight arms at the same $18\times 640$ geometry. MoD is the only arm that gains throughput; loop2 and the full KDA+GQA hybrid pay 22\% and 38\% respectively. Numbers are from Table~\ref {tab:arms}}{figure.caption.12}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.4}The loop2 flagship run}{10}{subsection.4.4}\protected@file@percent }
+\newlabel{sec:flagship}{{4.4}{10}{The loop2 flagship run}{subsection.4.4}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.5}Real-data BPB}{10}{subsection.4.5}\protected@file@percent }
 \newlabel{sec:real-bpb}{{4.5}{10}{Real-data BPB}{subsection.4.5}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.6}What the pilot data bought}{10}{subsection.4.6}\protected@file@percent }
-\newlabel{sec:sft}{{4.6}{10}{What the pilot data bought}{subsection.4.6}{}}
 \@writefile{lof}{\contentsline {figure}{\numberline {5}{\ignorespaces Whole-step throughput of the levers actually kept. The eager hybrid runs 18{,}805 tok/s{}, the captured graph 21{,}948, and the flagship loop2 run holds 19{,}096 with the second pass enabled. The MoD arm is a 20-step parity bench at the same geometry, not a full run, and is shown for scale rather than as a candidate.}}{11}{figure.caption.13}\protected@file@percent }
 \newlabel{fig:levers}{{5}{11}{Whole-step throughput of the levers actually kept. The eager hybrid runs 18{,}805 \tok {}, the captured graph 21{,}948, and the flagship loop2 run holds 19{,}096 with the second pass enabled. The MoD arm is a 20-step parity bench at the same geometry, not a full run, and is shown for scale rather than as a candidate}{figure.caption.13}{}}
 \@writefile{lot}{\contentsline {table}{\numberline {3}{\ignorespaces Downstream scores of the pilot. 100 examples per task, scored by the log-probability of the option letter; the standard error at this size is about 5 points, so neither row differs from chance in a way this sample can resolve. The masked-stream BPB (3.10 to 0.734) is the part of the table that is not noise.}}{11}{table.caption.15}\protected@file@percent }
 \newlabel{tab:sft}{{3}{11}{Downstream scores of the pilot. 100 examples per task, scored by the log-probability of the option letter; the standard error at this size is about 5 points, so neither row differs from chance in a way this sample can resolve. The masked-stream BPB (3.10 to 0.734) is the part of the table that is not noise}{table.caption.15}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.6}What the pilot data bought}{11}{subsection.4.6}\protected@file@percent }
+\newlabel{sec:sft}{{4.6}{11}{What the pilot data bought}{subsection.4.6}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.7}Muon is refused}{11}{subsection.4.7}\protected@file@percent }
 \@writefile{lof}{\contentsline {figure}{\numberline {6}{\ignorespaces Live journal of the loop2 flagship run, read directly from \texttt  {runs/flagship\_100m\_loop2/run.jsonl}. Top: per-step training loss (grey), its 200-step mean (blue), and held-out BPB at every completed evaluation (red). Bottom: whole-step throughput after the same smoothing. Short throughput dips reflect steps where the GPU was shared with another process.}}{12}{figure.caption.14}\protected@file@percent }
 \newlabel{fig:loss}{{6}{12}{Live journal of the loop2 flagship run, read directly from \texttt {runs/flagship\_100m\_loop2/run.jsonl}. Top: per-step training loss (grey), its 200-step mean (blue), and held-out BPB at every completed evaluation (red). Bottom: whole-step throughput after the same smoothing. Short throughput dips reflect steps where the GPU was shared with another process}{figure.caption.14}{}}
@@ -114,9 +114,9 @@
 \newlabel{sec:limits}{{6}{14}{Discussion and Limitations}{section.6}{}}
 \@writefile{toc}{\contentsline {paragraph}{What the measurements support.}{14}{section*.22}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{What is not measured.}{14}{section*.24}\protected@file@percent }
-\@writefile{toc}{\contentsline {paragraph}{Architectural risks.}{14}{section*.26}\protected@file@percent }
 \@writefile{lof}{\contentsline {figure}{\numberline {8}{\ignorespaces Post-training order and what each stage is allowed to fix. Grounding and refusal are SFT; preferring a refusal over a plausible error is DPO; hidden tests are RLVR; the verifier and retrieval sit at inference. The ES box is the optional forward-only last stage and is not measured yet.}}{15}{figure.caption.23}\protected@file@percent }
 \newlabel{fig:pipeline}{{8}{15}{Post-training order and what each stage is allowed to fix. Grounding and refusal are SFT; preferring a refusal over a plausible error is DPO; hidden tests are RLVR; the verifier and retrieval sit at inference. The ES box is the optional forward-only last stage and is not measured yet}{figure.caption.23}{}}
+\@writefile{toc}{\contentsline {paragraph}{Architectural risks.}{15}{section*.26}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{Systems risks.}{15}{section*.27}\protected@file@percent }
 \@writefile{toc}{\contentsline {paragraph}{Planned work.}{15}{section*.28}\protected@file@percent }
 \@writefile{toc}{\contentsline {section}{\numberline {7}Conclusion}{15}{section.7}\protected@file@percent }
@@ -125,9 +125,9 @@
 \bibcite{ainslie2023gqa}{{1}{2023}{{Ainslie et~al.}}{{Ainslie, Lee-Thorp, de~Jong, Zemlyanskiy, Lebr{\'o}n, and Sanghai}}}
 \bibcite{bae2025mor}{{2}{2025}{{Bae et~al.}}{{Bae, Kim, Bayat, Kim, Ha, Schuster, Fisch, Harutyunyan, Ji, Courville, and Yun}}}
 \bibcite{sleep2}{{3}{2026}{{Behrouz et~al.}}{{Behrouz, Hashemi, Javanmard, and Mirrokni}}}
-\bibcite{dao2024mamba2}{{4}{2024}{{Dao and Gu}}{{}}}
 \@writefile{lof}{\contentsline {figure}{\numberline {9}{\ignorespaces Mechanism ledger at the time of writing. The middle column is code with tests, not results: nothing there has a paired A/B on the production path yet, and the paper does not rank those mechanisms against the kept ones.}}{16}{figure.caption.25}\protected@file@percent }
 \newlabel{fig:ledger}{{9}{16}{Mechanism ledger at the time of writing. The middle column is code with tests, not results: nothing there has a paired A/B on the production path yet, and the paper does not rank those mechanisms against the kept ones}{figure.caption.25}{}}
+\bibcite{dao2024mamba2}{{4}{2024}{{Dao and Gu}}{{}}}
 \bibcite{deepseek2026v41}{{5}{2026}{{DeepSeek-AI}}{{}}}
 \bibcite{dettmers2022eightbit}{{6}{2022}{{Dettmers et~al.}}{{Dettmers, Lewis, Shleifer, and Zettlemoyer}}}
 \bibcite{geiping2025huginn}{{7}{2025}{{Geiping et~al.}}{{Geiping, McLeish, Jain, Kirchenbauer, Singh, Bartoldson, Kailkhura, Bhatele, and Goldstein}}}

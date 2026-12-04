@@ -54,10 +54,13 @@ and KDA+GQA+loop 18{,}443 \tok. Three seeded 200-step runs put Muon 0.0168 BPB b
 AdamW at its best learning rate, so AdamW remains the optimizer. FP8 did not speed the
 step (14{,}282 versus 15{,}291 \tok{} for bf16) and cost 0.0025 BPB. Block-wise 8-bit
 AdamW stores its moments in 2.00 bytes per parameter against 8.00 for fp32, a 4.0
-$\times$ reduction, and is reported as a memory result only. We do not report a
-completed 2B-token held-out score for the hybrid; that run is not complete. The BPB
-numbers in the ablation are 20-step parity checks on identical random batches, not
-quality claims, and unmeasured items are marked as such.
+$\times$ reduction, and is reported as a memory result only. We do report the first
+end-to-end quality measurement of this stack: after 894M tokens of pretraining and one
+SFT epoch the model writes in the assistant slot and in the requested language
+(masked-stream BPB 0.734) but scores 17\% on MMLU, at chance, because the pilot corpus
+held 60\% synthetic data drawn from 58k source articles. A rebalanced corpus and 2.86B
+tokens under the same weights are the response. The BPB numbers in the ablation remain
+20-step parity checks on identical random batches, not quality claims.
 \end{abstract}
 
 \section{Introduction}
