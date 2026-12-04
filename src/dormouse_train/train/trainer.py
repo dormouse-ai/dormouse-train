@@ -234,6 +234,17 @@ class Trainer:
             why="the finite-loss check must run on every step; nan_guard itself only "
             "fires on a bad batch",
         )
+        if config.train.max_file_mb:
+            from ..model.bits import buckets_of, file_size_mb
+
+            size = file_size_mb(buckets_of(model))
+            if size > config.train.max_file_mb:
+                raise LoudError(
+                    f"the quantised file is {size:.1f} MB, "
+                    f"budget {config.train.max_file_mb:.1f} MB",
+                    "lower ffn_tsct_rank, put the embeddings at a lower width, or raise the "
+                    "budget; a design that misses the budget is wrong before training starts",
+                )
         if config.model.hbit_bits:
             counters.enable(
                 "hbit",

@@ -135,6 +135,9 @@ class TrainConfig:
     grad_clip: float
     bytes_per_token: float
     grad_checkpoint: bool
+    #: Refuse to start when the quantised file would exceed this many megabytes.
+    #: `0` disables the gate; the model is built and measured before the first step.
+    max_file_mb: float = 0.0
     #: Micro-batches summed per optimizer step; token batch = batch * seq_len * accum.
     accum: int = 1
     #: Fraction of peak at step 0 of the linear warmup; the paper's 0.01.

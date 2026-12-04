@@ -1,0 +1,129 @@
+"""File size of a model, measured on the built modules, before a single step is trained.
+
+An ultra-low-bit model is chosen by its bit budget, not by its parameter count: the file
+is what ships, and a design that misses the budget is wrong at init, not after training.
+This module buckets a built model's parameters into what a storage policy treats
+differently, and reports the file size. A run can then refuse to start when its design
+does not fit.
+
+The accounting is deliberately conservative:
+
+* a ternary matrix is 2 bits per weight (1.58 is the entropy of the alphabet, not what a
+  packed file can hold) plus one fp16 scale per group of `group` weights;
+* a low-rank pair stores `r(m+n)` numbers, not `mn`;
+* embeddings are a matrix like any other, counted at the policy's bit width;
+* norms, gates and biases stay at 16 bits;
+* `scale_overhead` covers per-group fp16 scales and container headers.
+
+    python -m dormouse_train.model.bits configs/train_100m_tsct.toml
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from torch import nn
+
+__all__ = ["Buckets", "bits_per_parameter", "buckets_of", "file_size_mb"]
+
+
+@dataclass(frozen=True)
+class Buckets:
+    """Parameter counts by the way a policy stores them."""
+
+    ternary: int
+    low_rank: int
+    embedding: int
+    other: int
+
+    @property
+    def stored(self) -> int:
+        """Every parameter the file holds."""
+        return self.ternary + self.low_rank + self.embedding + self.other
+
+
+def buckets_of(model: nn.Module) -> Buckets:
+    """Split a built model's parameters into storage classes.
+
+    A low-rank pair is recognised by its name (`.u` / `.v`), an embedding by its module
+    type, and everything two-dimensional that is left is read at the ternary width.
+    """
+    ternary = low_rank = embedding = other = 0
+    for name, parameter in model.named_parameters():
+        if name.endswith("embed.weight") or name.endswith("head.weight"):
+            embedding += parameter.numel()
+        elif name.endswith(".u") or name.endswith(".v"):
+            low_rank += parameter.numel()
+        elif parameter.dim() == 2:
+            ternary += parameter.numel()
+        else:
+            other += parameter.numel()
+    return Buckets(ternary=ternary, low_rank=low_rank, embedding=embedding, other=other)
+
+
+def _bits(design: Buckets, *, weight_bits: int, factor_bits: int, embed_bits: int) -> float:
+    return (
+        design.ternary * weight_bits
+        + design.low_rank * factor_bits
+        + design.embedding * embed_bits
+        + design.other * 16
+    )
+
+
+def bits_per_parameter(
+    design: Buckets, *, weight_bits: int = 2, factor_bits: int = 4, embed_bits: int = 4
+) -> float:
+    """Average stored bits per parameter under a storage policy."""
+    return _bits(
+        design, weight_bits=weight_bits, factor_bits=factor_bits, embed_bits=embed_bits
+    ) / max(1, design.stored)
+
+
+def file_size_mb(
+    design: Buckets,
+    *,
+    weight_bits: int = 2,
+    factor_bits: int = 4,
+    embed_bits: int = 4,
+    scale_overhead: float = 0.03,
+) -> float:
+    """Megabytes the file occupies, including scales and container headers."""
+    bits = _bits(design, weight_bits=weight_bits, factor_bits=factor_bits, embed_bits=embed_bits)
+    return bits / 8 / 1e6 * (1.0 + scale_overhead)
+
+
+def main() -> None:
+    """Print the budget for one config, or for a sweep of factor widths."""
+    import argparse
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dormouse_train.config_load import load_config
+    from dormouse_train.model.model import DormouseModel
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("config", type=Path)
+    parser.add_argument("--embed-bits", type=int, nargs="+", default=[8, 4, 2])
+    args = parser.parse_args()
+    config = load_config(args.config)
+    model: Any = DormouseModel(config.model)
+    design = buckets_of(model)
+    print(f"stored {design.stored:,} parameters")
+    print(
+        f"  ternary {design.ternary:,} | low-rank {design.low_rank:,} | "
+        f"embedding {design.embedding:,} | other {design.other:,}"
+    )
+    for embed_bits in args.embed_bits:
+        for factor_bits in (8, 4, 2):
+            mb = file_size_mb(design, factor_bits=factor_bits, embed_bits=embed_bits)
+            bpp = bits_per_parameter(design, factor_bits=factor_bits, embed_bits=embed_bits)
+            print(
+                f"  factors {factor_bits}-bit, embed {embed_bits}-bit: {mb:5.1f} MB, "
+                f"{bpp:.2f} bits/param"
+            )
+
+
+if __name__ == "__main__":
+    main()

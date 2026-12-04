@@ -230,3 +230,53 @@ def test_native_ternarize_counts_the_swapped_linears() -> None:
     block = DormouseModel(SMALL).blocks[0]
     linears = sum(type(module) is nn.Linear for module in block.modules())
     assert native_ternarize(block) == linears
+
+
+def test_the_binary_read_is_half_the_ternary_file() -> None:
+    """One bit per weight is the point of the arm; the accounting must show it."""
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.bits import bits_per_parameter, buckets_of
+    from dormouse_train.model.model import DormouseModel
+
+    model = DormouseModel(
+        ModelConfig(
+            layers=1,
+            d_model=32,
+            n_heads=4,
+            n_kv_heads=2,
+            head_dim=8,
+            d_ffn=64,
+            vocab=32768,
+            seq_len=16,
+        )
+    )
+    design = buckets_of(model)
+    binary = bits_per_parameter(design, weight_bits=1, factor_bits=1, embed_bits=1)
+    ternary = bits_per_parameter(design, weight_bits=2, factor_bits=2, embed_bits=2)
+    assert binary < ternary
+    assert binary <= 1.05
+
+
+def test_the_binary_read_keeps_the_shadow_rms() -> None:
+    import torch
+
+    from dormouse_train.model.quant import binarize, scale_for_rms
+
+    torch.manual_seed(0)
+    shadow = torch.randn(64, 128)
+    scale = scale_for_rms(shadow)
+    read = binarize(shadow, scale)
+    assert set(read.unique().tolist()) <= {-1.0 * float(scale), float(scale)}
+    assert abs(float(read.pow(2).mean().sqrt()) - float(shadow.pow(2).mean().sqrt())) < 0.35
+
+
+def test_the_binary_backward_moves_the_shadow_and_the_scale() -> None:
+    import torch
+
+    from dormouse_train.model.quant import binarize
+
+    shadow = torch.randn(16, 32, requires_grad=True)
+    scale = torch.tensor(0.1, requires_grad=True)
+    binarize(shadow, scale).sum().backward()
+    assert shadow.grad is not None and torch.count_nonzero(shadow.grad) > 0
+    assert scale.grad is not None

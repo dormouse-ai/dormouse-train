@@ -116,6 +116,8 @@ def _validate(config: Config) -> None:
         raise ValueError(f"train.eval_batches must be > 0, got {train.eval_batches}")
     if train.eval_every <= 0:
         raise ValueError(f"train.eval_every must be > 0, got {train.eval_every}")
+    if train.max_file_mb < 0:
+        raise ValueError(f"train.max_file_mb must be >= 0, got {train.max_file_mb}")
     if train.ckpt_every <= 0:
         raise ValueError(f"train.ckpt_every must be > 0, got {train.ckpt_every}")
     if train.grad_clip <= 0:
@@ -414,6 +416,7 @@ def load_config(path: str | Path) -> Config:
             eval_batches=_int(train, "train", "eval_batches"),
             eval_every=_int(train, "train", "eval_every"),
             ckpt_every=_int(train, "train", "ckpt_every"),
+            max_file_mb=(_float(train, "train", "max_file_mb") if "max_file_mb" in train else 0.0),
             grad_clip=_float(train, "train", "grad_clip"),
             bytes_per_token=_float(train, "train", "bytes_per_token"),
             grad_checkpoint=_bool(train, "train", "grad_checkpoint"),
