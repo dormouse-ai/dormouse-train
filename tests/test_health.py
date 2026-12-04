@@ -40,3 +40,21 @@ def test_a_missing_journal_raises(tmp_path: Path) -> None:
     except FileNotFoundError:
         return
     raise AssertionError("a run directory without a journal must not read as healthy")
+
+
+def test_a_malformed_journal_reports_instead_of_crashing(tmp_path: Path) -> None:
+    """The tool that reports problems must not die on a hand-edited journal line."""
+    import json as _json
+
+    (tmp_path / "run.jsonl").write_text(
+        "\n".join(
+            [
+                _json.dumps({"kind": "step", "step": 4, "tokens": 8, "t": time.time()}),
+                "[1, 2, 3]",
+                '{"kind": "step", "step": "x", "t": "oops"}',
+                "{truncated",
+            ]
+        )
+    )
+    report = check_health(tmp_path, max_age=900)
+    assert report.step == 4 and report.ok

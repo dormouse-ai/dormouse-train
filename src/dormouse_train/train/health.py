@@ -50,15 +50,20 @@ def check_health(run_dir: Path, max_age: float = 900.0) -> Health:
         handle.seek(max(0, size - 64_000))
         tail = handle.read().decode("utf-8", "ignore").splitlines()
     for line in reversed(tail):
+        #: A journal is written by a live process: a truncated tail line, a hand-edited
+        #: record or a non-numeric field must read as "skip this line", not as a crash
+        #: in the tool whose job is to report that something is wrong.
         try:
             record = json.loads(line)
-        except ValueError:
+            if not isinstance(record, dict):
+                continue
+            newest = max(newest, float(record.get("t") or 0.0))
+            if record.get("kind") == "step":
+                step = int(record.get("step") or 0)
+                tokens = int(record.get("tokens") or 0)
+                break
+        except (ValueError, TypeError, AttributeError):
             continue
-        newest = max(newest, float(record.get("t", 0.0)))
-        if record.get("kind") == "step":
-            step = int(record.get("step", 0))
-            tokens = int(record.get("tokens", 0))
-            break
     checkpoint = run_dir / "ckpt.pt"
     checkpoint_step = None
     if checkpoint.exists():

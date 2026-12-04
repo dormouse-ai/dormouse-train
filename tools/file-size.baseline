@@ -1,5 +1,5 @@
-src/dormouse_train/__init__.py	3
-src/dormouse_train/cli.py	133
+src/dormouse_train/__init__.py	1
+src/dormouse_train/cli.py	148
 src/dormouse_train/config.py	215
 src/dormouse_train/config_load.py	452
 src/dormouse_train/data/__init__.py	1
@@ -7,7 +7,7 @@ src/dormouse_train/data/bin.py	91
 src/dormouse_train/data/eos.py	142
 src/dormouse_train/data/grounding.py	107
 src/dormouse_train/data/manifest.py	164
-src/dormouse_train/data/minhash.py	113
+src/dormouse_train/data/minhash.py	118
 src/dormouse_train/data/sft.py	166
 src/dormouse_train/data/tokenizer.py	44
 src/dormouse_train/eval/__init__.py	1
@@ -30,7 +30,7 @@ src/dormouse_train/model/parallax.py	118
 src/dormouse_train/model/projections.py	118
 src/dormouse_train/model/quant.py	144
 src/dormouse_train/model/tsct.py	158
-src/dormouse_train/optim/__init__.py	52
+src/dormouse_train/optim/__init__.py	18
 src/dormouse_train/optim/adana.py	208
 src/dormouse_train/optim/eightbit.py	191
 src/dormouse_train/optim/muon.py	333
@@ -38,9 +38,10 @@ src/dormouse_train/posttrain/__init__.py	1
 src/dormouse_train/posttrain/es.py	194
 src/dormouse_train/posttrain/reward.py	75
 src/dormouse_train/train/__init__.py	1
-src/dormouse_train/train/checkpoint.py	132
-src/dormouse_train/train/graph.py	294
+src/dormouse_train/train/checkpoint.py	167
+src/dormouse_train/train/graph.py	325
+src/dormouse_train/train/health.py	79
 src/dormouse_train/train/schedule.py	72
 src/dormouse_train/train/steering.py	171
-src/dormouse_train/train/step.py	105
-src/dormouse_train/train/trainer.py	389
+src/dormouse_train/train/step.py	115
+src/dormouse_train/train/trainer.py	425

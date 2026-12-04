@@ -227,10 +227,15 @@ class GraphStep:
         #: gradient is made finite and then scaled by 1 or 0. `0 * nan` would still be
         #: nan, which is why the scrub comes first.
         finite = torch.isfinite(loss).to(loss.dtype)
-        for param in self.model.parameters():
-            if param.grad is not None:
-                torch.nan_to_num_(param.grad, nan=0.0, posinf=0.0, neginf=0.0)
-                param.grad.mul_(finite)
+        grads = [p.grad for p in self.model.parameters() if p.grad is not None]
+        for grad in grads:
+            torch.nan_to_num_(grad, nan=0.0, posinf=0.0, neginf=0.0)
+        #: A finite loss with one non-finite gradient is still a bad batch, and the
+        #: scrub above would hide it; the mask therefore covers both.
+        for grad in grads:
+            finite = finite * torch.isfinite(grad).all().to(loss.dtype)
+        for grad in grads:
+            grad.mul_(finite)
         norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.clip)
         self.loss.copy_(loss.detach())
         self.norm.copy_(norm.detach())
