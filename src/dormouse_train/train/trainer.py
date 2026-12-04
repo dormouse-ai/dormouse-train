@@ -237,7 +237,12 @@ class Trainer:
         if config.train.max_file_mb:
             from ..model.bits import buckets_of, file_size_mb
 
-            size = file_size_mb(buckets_of(model), factor_bits=config.model.factor_bits)
+            weight_bits = {"ternary_native": 2, "int4_native": 4}.get(config.model.weight_qat, 16)
+            size = file_size_mb(
+                buckets_of(model),
+                weight_bits=weight_bits,
+                factor_bits=config.model.factor_bits,
+            )
             if size > config.train.max_file_mb:
                 raise LoudError(
                     f"the quantised file is {size:.1f} MB, "
