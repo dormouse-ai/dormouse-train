@@ -33,7 +33,7 @@ tokenizer = "../app/data-prep-2h/tokenizer32k.json"
 dtype = "uint16"
 
 [train]
-max_file_mb = 32.0
+max_file_mb = 33.0
 tokens = 2_000_000_000
 batch = 1
 lr = 2.5e-4

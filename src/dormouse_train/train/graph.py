@@ -107,11 +107,10 @@ def _restore_in_place(live: Any, saved: Any) -> None:
 def _refuse(model: DormouseModel) -> None:
     """Name every arm whose python path cannot be recorded, before capture tries."""
     config = model.config
-    if config.weight_qat not in ("none", "ternary_native"):
+    if config.weight_qat not in ("none", "ternary_native", "int4_native"):
         raise LoudError(
             f"cuda_graph cannot report weight_qat={config.weight_qat!r}",
-            "only the ternary arm knows its per-replay backward count by construction; "
-            "the activation-quantised arms do not",
+            "only the shadow arms know their per-replay backward count by construction",
         )
     if config.mod or config.mor:
         raise LoudError(
