@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ast
 import json
 import os
 import random
@@ -30,10 +31,8 @@ import numpy as np
 from datasets import load_dataset
 from tokenizers import Tokenizer
 
-from dormouse_train.data.tokenizer import sha_file
-
 sys.path.insert(0, "../app/src")
-from dormouse.data.tokenizer import format_turn
+from dormouse.data.tokenizer import format_turn, sha_file
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKENIZER = ROOT.parent / "app" / "data-prep-2h" / "tokenizer32k.json"
@@ -87,8 +86,23 @@ class Source:
 
 SOURCES = (
     Source(
+        "frontier",
+        0.30,
+        "chat",
+        "see-card",
+        (
+            Stream(
+                "Manusagents/GPT-5.5-Gemini-3.1-Pro-Grok-4-Claude-Fable-5-Mythos-5-"
+                "Qwen-3.7-Max-and-more-Distillation-Dataset",
+                "default",
+                "train",
+            ),
+        ),
+        kind="frontier",
+    ),
+    Source(
         "smoltalk",
-        0.40,
+        0.25,
         "chat",
         "apache-2.0",
         (
@@ -99,21 +113,21 @@ SOURCES = (
     ),
     Source(
         "tulu",
-        0.20,
+        0.15,
         "chat",
         "odc-by",
         (Stream("allenai/tulu-3-sft-mixture", "default", "train"),),
     ),
     Source(
         "russian",
-        0.20,
+        0.15,
         "russian",
         "see-card",
         (Stream("IlyaGusev/saiga_scored", "default", "train"),),
     ),
     Source(
         "math",
-        0.10,
+        0.08,
         "reasoning",
         "cc-by-4.0",
         (Stream("nvidia/OpenMathReasoning", "default", "cot"),),
@@ -121,7 +135,7 @@ SOURCES = (
     ),
     Source(
         "code",
-        0.10,
+        0.07,
         "reasoning",
         "see-card",
         (
@@ -169,6 +183,38 @@ def _sharegpt(row: dict[str, Any]) -> list[dict[str, str]]:
 
 def _render(row: dict[str, Any], kind: str) -> str | None:
     """Render one row as turns through `format_turn`; None means skip."""
+    if kind == "frontier":
+        instruction = row.get("instruction")
+        answer = row.get("response")
+        if isinstance(instruction, str):
+            #: The column mixes JSON and Python-repr dicts; both mean the same messages.
+            try:
+                instruction = json.loads(instruction)
+            except ValueError:
+                try:
+                    instruction = ast.literal_eval(instruction)
+                except (ValueError, SyntaxError):
+                    return None
+        if not isinstance(instruction, dict) or not isinstance(answer, str):
+            return None
+        turns = [
+            {"role": MESSAGE_ROLES.get(str(m.get("role", "")).strip().lower()),
+             "content": m.get("content")}
+            for m in instruction.get("messages", [])
+        ]
+        turns.append({"role": "assistant", "content": answer})
+        if not turns:
+            return None
+        parts: list[str] = []
+        for turn in turns:
+            role, text = turn.get("role"), turn.get("content")
+            if role not in ROLES or not isinstance(text, str) or not text.strip():
+                return None
+            try:
+                parts.append(format_turn(role, text))
+            except Exception:
+                return None
+        return "".join(parts)
     if kind == "openmath":
         problem = row.get("problem")
         solution = row.get("generated_solution")
