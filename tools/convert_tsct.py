@@ -65,7 +65,9 @@ def main() -> None:
 
     missing = set(target) - set(converted)
     if missing:
-        raise SystemExit(f"converted checkpoint misses {len(missing)} tensors: {sorted(missing)[:4]}")
+        raise SystemExit(
+            f"converted checkpoint misses {len(missing)} tensors: {sorted(missing)[:4]}"
+        )
     model.load_state_dict(converted, strict=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"model": model.state_dict(), "step": source.get("step", 0), "tsct": True}, args.out)
