@@ -370,6 +370,12 @@ that measurement is why the recipe uses 256, but it is not a result for the 127M
 
 \subsection{Training recipe}
 
+The corpus is a mixture of seven sources: SYNTH 60\%, web 20\%, Russian 10\%, code 7\%,
+and math 3\% in the pilot run, replaced for the second run by FineWeb-Edu 50\%, DCLM 16\%,
+code 12\%, math 8\%, Cosmopedia 5\%, Wikipedia 2\% and SYNTH 7\%. The change follows the
+measured result in Section~\ref{sec:sft}: the SYNTH-heavy pilot compresses its own corpus
+without buying knowledge.
+
 All runs use AdamW with $\beta_1=0.9$, $\beta_2=0.95$, weight decay 0.1, gradient clip
 1.0, and a peak learning rate of $2.5\times10^{-4}$. The schedule is WSD: a linear
 warmup over the first 1\% of steps, a flat stable phase to 90\%, and a linear decay to
@@ -546,8 +552,12 @@ The production run in this report is the 18-layer hybrid with the second pass, b
 FLA's fused delta-rule kernel, and a captured CUDA graph. It targets 2B tokens, which is
 244{,}140 optimizer steps. Figure~\ref{fig:loss} plots the live journal: training loss falls from 10.8 to about
 4.0 at step 5{,}200, held-out BPB is 1.681 at step 2{,}599, 1.429 at 5{,}199, 1.259 at
-7{,}799, 1.165 at 10{,}399 and 1.125 at 12{,}999 (106M tokens), and whole-step throughput
-holds a journal mean of 18{,}920 \tok{} (0.43\,s per step). The gap between the training
+7{,}799, 1.165 at 10{,}399, 1.125 at 12{,}999, 1.028 at 25{,}999, and 1.039 at 109{,}199
+(894M tokens), and whole-step throughput holds a journal mean of 21{,}109 \tok{}
+(0.39\,s per step). Two features of that curve matter more than its end point. The
+evaluation at step 31{,}199 reads 1.111 because the run was resumed from a checkpoint
+there and the window offset advanced; the curve recovers and then flattens near 1.04 from
+roughly 600M tokens, which is the corpus saturating rather than the optimizer stalling. The gap between the training
 loss and the held-out BPB is expected: the loss is per-token cross-entropy on a mixture
 whose code and math slices are far harder than the held-out split, while BPB normalizes by
 the held-out split's own bytes per token.
@@ -563,7 +573,7 @@ loop-vs-dense arm at equal tokens yet.
 \includegraphics[width=0.92\linewidth]{figures/fig_loss.png}
 \caption{Live journal of the loop2 flagship run, read directly from
 \texttt{runs/flagship\_100m\_loop2/run.jsonl}. Top: per-step training loss (grey), its
-200-step mean (blue), and held-out BPB at the two completed evaluations (red). Bottom:
+200-step mean (blue), and held-out BPB at every completed evaluation (red). Bottom:
 whole-step throughput after the same smoothing. Short throughput dips reflect steps
 where the GPU was shared with another process.}
 \label{fig:loss}
@@ -583,6 +593,60 @@ benchmarks; the curve is useful as a control that the data, tokenizer, and evalu
 path are wired correctly. The flagship (Section~\ref{sec:flagship}) is the same data and
 evaluation path with the loop enabled; its curve is the one in Figure~\ref{fig:loss} and it
 is not finished, so we do not report a final score for it either.
+
+\subsection{What the pilot data bought}
+\label{sec:sft}
+
+We fine-tuned the 894M-token checkpoint for one epoch (100M tokens, batch 2, sequence
+4{,}096, peak LR $1\times10^{-4}$, WSD, 12{,}208 steps, 17.2\,\tok{}, 1.5\,h) on a mixed
+instruction corpus: smoltalk2 40\%, Tulu-3 20\%, saiga 20\%, OpenMathReasoning 10\%, and a
+competitive-coding distillation 10\%. The assistant mask supervises content, thinking
+markers and the end token, and none of the prompt. Held-out BPB on the masked stream
+falls from 3.10 to 0.734, so the model learns the response format completely
+(Table~\ref{tab:sft}).
+
+It does not learn knowledge. MMLU moves from 21\% before SFT to 17\% after it, below the
+25\% chance level of the four-way task, and ARC-Easy reaches 40\% against 25\% chance
+(Figure~\ref{fig:curves}). Greedy probes reproduce the same picture: the model answers in
+the assistant slot, in the requested language, and then repeats itself
+(``17 + 25 = 26'' followed by ``Find the answer'' until the budget ends). The
+interpretation is not that SFT failed but that 894M tokens of a SYNTH-heavy corpus give
+the weights a response format and no facts, and 100M tokens of SFT then overwrite what
+little random knowledge remained.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Stage & Tokens & Tok/param & MMLU & ARC-Easy \\
+\midrule
+pilot, before SFT & 894M & 8.4 & 21\% & 35\% \\
+pilot, after SFT & 994M & 9.3 & 17\% & 40\% \\
+\bottomrule
+\end{tabular}
+\caption{Downstream scores of the pilot. 100 examples per task, scored by the log-probability
+of the option letter; the standard error at this size is about 5 points, so neither row
+differs from chance in a way this sample can resolve. The masked-stream BPB (3.10 to
+0.734) is the part of the table that is not noise.}
+\label{tab:sft}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{../docs/mix_curves.png}
+\caption{Measured learning curves. Top left: pretrain loss on the pilot mixture, raw
+steps in grey and a 200-step mean in blue. Top right: held-out BPB on that corpus, with
+the resume discontinuity at step 31{,}199 and the plateau that follows. Bottom left: SFT
+loss on the assistant-masked stream. Bottom right: the mixtures and the downstream
+scores reported in Table~\ref{tab:sft}.}
+\label{fig:curves}
+\end{figure}
+
+The consequence for the schedule is direct: at 106M parameters the binding constraint is
+tokens of filtered, deduplicated text, not architectural features. The second run
+therefore warm-starts from this checkpoint and spends 2B tokens on the rebalanced mixture,
+which puts 2.86B tokens, about 27 per parameter, under the same weights.
 
 \subsection{Muon is refused}
 
@@ -719,9 +783,11 @@ forward-only last stage and is not measured yet.}
 \end{figure}
 
 \paragraph{What is not measured.}
-There is no completed 2B-token held-out BPB for the 106M flagship yet, no downstream score
-(MMLU, GSM8K, ARC, HellaSwag), no comparison against SmolLM2-135M, Monad-56M, or
-Qwen3-0.6B, and no multi-seed full run. The 20-step BPBs in Table~\ref{tab:arms} are
+There is no completed 2B-token held-out BPB for the 106M flagship yet, no GSM8K or
+HellaSwag score, no comparison against SmolLM2-135M, Monad-56M, or Qwen3-0.6B, and no
+multi-seed full run. The MMLU and ARC-Easy numbers in Table~\ref{tab:sft} exist, but at
+100 examples each their standard error is about 5 points, so they locate the model near
+chance and do not separate it from chance. The 20-step BPBs in Table~\ref{tab:arms} are
 parity checks. The ternary TSCT arm has no quality result at 127M, and the measured
 throughput arm is dense bf16, not ternary. The low-rank arm's rank sensitivity was
 measured on an earlier stack, not here. Muon was tested at two rates, FP8 at one shape,
