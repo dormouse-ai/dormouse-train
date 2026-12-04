@@ -2,6 +2,14 @@
 name = "dormouse-train"
 version = "0.1.0"
 description = "Clean training engine for dormouse models"
+license = { text = "Apache-2.0" }
+readme = "README.md"
+authors = [{ name = "Arseniy Dernovski", email = "arseniydernovski@waifu.club" }]
+classifiers = [
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 requires-python = ">=3.13"
 dependencies = [
   "dormouse-core",
@@ -10,6 +18,9 @@ dependencies = [
   "torch>=2.9",
 ]
 
+[project.scripts]
+dorm-train = "dormouse_train.cli:main"
+
 [project.optional-dependencies]
 dev = [
   "mypy>=1.18",
@@ -17,6 +28,9 @@ dev = [
   "pytest-cov>=6.0",
   "ruff>=0.14",
 ]
+
+[project.urls]
+Homepage = "https://github.com/dormouse-ai/dormouse-train"
 
 [tool.uv.sources]
 dormouse-core = { path = "../core", editable = true }
