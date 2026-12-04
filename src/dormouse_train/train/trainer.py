@@ -174,6 +174,15 @@ class Trainer:
 
         start = 0
         checkpoint_path = out / FILENAME
+        #: A fresh start over a finished run's journal silently replaces its weights; a
+        #: benchmark that pointed at a live run directory destroyed 5 hours of training
+        #: this way. Only an explicit `resume` continues, and anything else is refused
+        #: while the directory holds a checkpoint.
+        if not self.resume and checkpoint_path.exists():
+            raise LoudError(
+                f"{checkpoint_path} already exists and this is a fresh run",
+                "pass --resume to continue it, or point train.out at a new directory",
+            )
         if self.resume:
             checkpoint = load(checkpoint_path)
             changes = _changed_config(checkpoint.config, config)

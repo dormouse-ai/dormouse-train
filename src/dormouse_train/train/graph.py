@@ -106,11 +106,11 @@ def _restore_in_place(live: Any, saved: Any) -> None:
 def _refuse(model: DormouseModel) -> None:
     """Name every arm whose python path cannot be recorded, before capture tries."""
     config = model.config
-    if config.weight_qat != "none":
+    if config.weight_qat not in ("none", "ternary_native"):
         raise LoudError(
             f"cuda_graph cannot report weight_qat={config.weight_qat!r}",
-            "the STE backward count is a python side effect of backward; a replay "
-            "runs the kernels without it. Turn cuda_graph off for the ternary arm.",
+            "only the ternary arm knows its per-replay backward count by construction; "
+            "the activation-quantised arms do not",
         )
     if config.mod or config.mor:
         raise LoudError(
@@ -181,6 +181,10 @@ class GraphStep:
         self.lr_tensor = lr
         self.device = device
         self.counters = counters
+        #: The STE count is a python side effect of backward, which a replay does not
+        #: run; one capture body measures the exact number a replay performs, so the
+        #: report stays honest without pretending the replay incremented anything.
+        self.ste_per_replay = 0
         if counters is not None:
             counters.enable(
                 "cuda_graph",
@@ -240,8 +244,12 @@ class GraphStep:
                 self._body()
         torch.cuda.current_stream(self.device).wait_stream(stream)
         torch.cuda.synchronize(self.device)
+        from ..model.quant import take_ste_backward
+
+        take_ste_backward()  # reset: the warmups above ran the same body
         with torch.cuda.graph(self.graph):
             self._body()
+        self.ste_per_replay = take_ste_backward()
         with torch.no_grad():
             _restore_in_place(self.model.state_dict(), weights)
         if moments:
@@ -285,6 +293,8 @@ class GraphStep:
                 counters.count("ckpt_blocks", self.model.config.layers)
             if self.model.loop_passes > 1:
                 counters.count("loop_fwd", self.model.loop_passes - 1)
+            if self.ste_per_replay:
+                counters.count("ternary_ste_bwd", self.ste_per_replay)
             if fused.available():
                 counters.count(fused.kernel_counter() or fused.EAGER_COUNTER)
         return StepResult(

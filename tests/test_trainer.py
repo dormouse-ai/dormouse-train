@@ -270,3 +270,15 @@ def test_a_run_with_npz_steering_changes_the_loss_and_completes(tmp_path: Path) 
 
     assert load(steered.train.out / "ckpt.pt").step == 1
     assert step_losses(steered)[0] != pytest.approx(step_losses(plain)[0], abs=1e-7)
+
+
+def test_a_fresh_run_refuses_to_overwrite_a_checkpoint(tmp_path: Path) -> None:
+    """Pointing a benchmark at a live run directory must not replace its weights."""
+    from dormouse_core.errors import LoudError
+
+    config = tiny_config(tmp_path, name="live")
+    out = Path(config.train.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "ckpt.pt").write_bytes(b"not a checkpoint")
+    with pytest.raises(LoudError, match="already exists and this is a fresh run"):
+        Trainer(config, resume=False).run()

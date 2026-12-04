@@ -48,4 +48,4 @@ bytes_per_token = 4.23235
 #: The pilot left ~860M tokens of the old mixture in the weights; this run spends a
 #: fresh WSD cycle on the rebalanced corpus instead of repeating what the model saw.
 grad_checkpoint = true
-cuda_graph = false
+cuda_graph = true
