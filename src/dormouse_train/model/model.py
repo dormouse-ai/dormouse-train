@@ -48,7 +48,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from ..config import ModelConfig, expand_pattern, switch_deepest
-from . import fused
+from . import fused, hbit
 from .block import INIT_STD, Block, RMSNorm
 from .loops import GATE_FLOOR, LoopGates
 from .loss import LOSS_CHUNK, chunked_loss
@@ -162,6 +162,19 @@ class DormouseModel(nn.Module):
             else Block(config, kind)
             for index, kind in enumerate(kinds)
         )
+        if config.hbit_bits:
+            #: BitNet v2: only the two projections whose inputs carry outlier channels are
+            #: rotated and quantised; the rest of the stack keeps the plain activation.
+            for module in self.blocks:
+                block = cast(Block, module)
+                #: `HBit` holds no parameters, so the checkpoint layout is unchanged and a
+                #: run can switch the flag on a resume.
+                block.attn.o_proj = cast(
+                    Any, hbit.wrap(cast(nn.Module, block.attn.o_proj), bits=config.hbit_bits)
+                )
+                block.mlp.down = cast(
+                    Any, hbit.wrap(cast(nn.Module, block.mlp.down), bits=config.hbit_bits)
+                )
         self.norm = RMSNorm(config.d_model)
         self.head = nn.Linear(config.d_model, config.vocab, bias=False)
         self.head.weight = self.embed.weight

@@ -21,6 +21,7 @@ import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 
+from ..model import hbit
 from ..model.model import DormouseModel
 from ..model.quant import take_ste_backward
 from ..optim.eightbit import take_8bit_steps
@@ -94,6 +95,7 @@ def train_step(
     #: A non-finite loss would poison every moment in one step; the eager path skips the
     #: update and says so, instead of training on NaN until the next checkpoint.
     if counters is not None:
+        counters.count("hbit_act", hbit.take_rotations())
         counters.count("nan_check")
     finite = bool(torch.isfinite(loss_sum))
     if not finite:

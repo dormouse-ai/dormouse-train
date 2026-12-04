@@ -54,6 +54,10 @@ class ModelConfig:
     weight_qat: str = "none"
     #: `>0` stores each FFN projection as the factor pair `u·v` of that rank.
     ffn_tsct_rank: int = 0
+    #: BitNet v2 activation width for the attention output and FFN down projections:
+    #: `0` keeps full precision, `4` rotates with a Hadamard transform and quantises
+    #: the activation to INT4 with a per-token absmean scale.
+    hbit_bits: int = 0
     #: Apply RoPE to GQA q/k. `False` is NoPE; KDA carries no rotation either way.
     rope: bool = True
     #: FFN gate activation, one of `FFN_ACTS`.

@@ -234,6 +234,12 @@ class Trainer:
             why="the finite-loss check must run on every step; nan_guard itself only "
             "fires on a bad batch",
         )
+        if config.model.hbit_bits:
+            counters.enable(
+                "hbit",
+                counter="hbit_act",
+                why="the rotated INT4 activation path must run in every block",
+            )
         if config.model.weight_qat == "ternary_native":
             counters.enable(
                 "ternary_native",
