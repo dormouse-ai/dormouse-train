@@ -32,11 +32,9 @@ from torch import nn
 from torch.nn import functional
 
 __all__ = [
-    "NativeBinaryLinear",
     "NativeTernaryLinear",
-    "binarize",
-    "native_binarize",
     "native_ternarize",
+    "note_ste_backward",
     "scale_for_rms",
     "take_ste_backward",
     "ternarized",
@@ -119,6 +117,12 @@ def ternarized(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     return cast("torch.Tensor", _TernarySTE.apply(shadow, scale, _threshold(shadow)))
 
 
+def note_ste_backward() -> None:
+    """Record one straight-through backward issued outside this module."""
+    global _ste_backward
+    _ste_backward += 1
+
+
 def take_ste_backward() -> int:
     """Return and reset the number of STE backwards since the previous read."""
     global _ste_backward
@@ -165,70 +169,6 @@ def native_ternarize(model: nn.Module) -> int:
     for module in model.modules():
         if type(module) is nn.Linear:
             module.__class__ = NativeTernaryLinear
-            with torch.no_grad():
-                module.scale = nn.Parameter(scale_for_rms(module.weight))
-            swapped += 1
-    return swapped
-
-
-class _BinarySTE(torch.autograd.Function):
-    """`sign(w)·scale` forward, straight-through backward with a scale gradient."""
-
-    @staticmethod
-    def forward(ctx: Any, shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-        """Read the sign of every weight, scaled; the shadow never reaches the GEMM."""
-        codes = torch.sign(shadow)
-        ctx.save_for_backward(codes)
-        return codes * scale
-
-    @staticmethod
-    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Pass `grad` to the shadow and `Σ grad·sign` to the learnable scale."""
-        global _ste_backward
-        _ste_backward += 1
-        (codes,) = ctx.saved_tensors
-        return grad, (grad * codes).sum()
-
-
-def binarize(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    """Return the one-bit read of a matrix: `scale` times a sign."""
-    return cast("torch.Tensor", _BinarySTE.apply(shadow, scale))
-
-
-class NativeBinaryLinear(nn.Linear):
-    """An `nn.Linear` whose forward reads one sign bit per weight.
-
-    One bit per weight is half the ternary file, and the price is that the zero state
-    disappears: a ternary matrix can silence a weight, a binary one cannot. The scale
-    keeps the read's RMS equal to the shadow's, so the block's variance contract holds.
-    """
-
-    scale: torch.Tensor
-
-    def __init__(
-        self,
-        in_features: int,
-        out_features: int,
-        bias: bool = False,
-        device: torch.device | str | None = None,
-        dtype: torch.dtype | None = None,
-    ) -> None:
-        """Build the dense draw, then size the scale to its binary read's RMS."""
-        super().__init__(in_features, out_features, bias=bias, device=device, dtype=dtype)
-        with torch.no_grad():
-            self.scale = nn.Parameter(scale_for_rms(self.weight))
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Run `nn.Linear`'s contract on the sign code, never on the fp32 shadow."""
-        return functional.linear(x, binarize(self.weight, self.scale), self.bias)
-
-
-def native_binarize(model: nn.Module) -> int:
-    """Swap every plain `nn.Linear` under `model` to the binary arm; return the count."""
-    swapped = 0
-    for module in model.modules():
-        if type(module) is nn.Linear:
-            module.__class__ = NativeBinaryLinear
             with torch.no_grad():
                 module.scale = nn.Parameter(scale_for_rms(module.weight))
             swapped += 1

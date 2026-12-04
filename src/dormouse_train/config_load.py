@@ -148,7 +148,7 @@ def _validate(config: Config) -> None:
         raise ValueError(f"train.omega must be >= 0, got {train.omega}")
     if model.hbit_bits not in (0, 4):
         raise ValueError(f"model.hbit_bits must be 0 or 4, got {model.hbit_bits}")
-    if model.weight_qat not in ("none", "ternary_native"):
+    if model.weight_qat not in ("none", "ternary_native", "int4_native"):
         raise ValueError(
             f"model.weight_qat must be none or ternary_native, got {model.weight_qat!r}"
         )

@@ -299,7 +299,8 @@ def test_the_binary_read_is_half_the_ternary_file() -> None:
 def test_the_binary_read_keeps_the_shadow_rms() -> None:
     import torch
 
-    from dormouse_train.model.quant import binarize, scale_for_rms
+    from dormouse_train.model.lowbit import binarize
+    from dormouse_train.model.quant import scale_for_rms
 
     torch.manual_seed(0)
     shadow = torch.randn(64, 128)
@@ -312,7 +313,7 @@ def test_the_binary_read_keeps_the_shadow_rms() -> None:
 def test_the_binary_backward_moves_the_shadow_and_the_scale() -> None:
     import torch
 
-    from dormouse_train.model.quant import binarize
+    from dormouse_train.model.lowbit import binarize
 
     shadow = torch.randn(16, 32, requires_grad=True)
     scale = torch.tensor(0.1, requires_grad=True)
@@ -348,3 +349,40 @@ def test_the_optimal_ternary_boundary_beats_bitnet_on_a_gaussian() -> None:
     #: 0.612 sigma against BitNet's effective 0.399 sigma. Sparsity is not the objective;
     #: squared error is.
     assert (g == 0).float().mean() > (a == 0).float().mean()
+
+
+def test_fp4_beats_uniform_int4_at_the_same_bits() -> None:
+    """The logarithmic E2M1 grid is the reason to ship FP4 weights instead of INT4."""
+    import math
+
+    import torch
+
+    from dormouse_train.model.lowbit import E2M1_LEVELS, int4_quantized
+
+    torch.manual_seed(0)
+    w = torch.randn(2048, 256) * 0.02
+    levels = torch.tensor(E2M1_LEVELS)
+    fp4 = int4_quantized(w, levels)
+    rows = w.reshape(-1, 32)
+    scale = rows.abs().amax(dim=1, keepdim=True) / math.sqrt(7.0)
+    uniform = (torch.round(rows / scale).clamp(-8, 7) * scale).reshape(w.shape)
+
+    def mse(q: torch.Tensor) -> float:
+        """Mean squared error against the shadow."""
+        return float((w - q).pow(2).mean())
+
+    assert mse(fp4) < mse(uniform)
+
+
+def test_fp4_codes_follow_the_e2m1_grid() -> None:
+    import torch
+
+    from dormouse_train.model.lowbit import int4_quantized
+
+    row = [0.0, 1.0, 6.0, -6.0, 3.0, 0.4] + [0.0] * 26
+    w = torch.tensor([row])
+    levels = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
+    q = int4_quantized(w, levels)
+    assert torch.allclose(q[0, :4], torch.tensor([0.0, 1.0, 6.0, -6.0]), atol=1e-6)
+    assert torch.allclose(q[0, 4], torch.tensor(3.0), atol=1e-6)
+    assert torch.allclose(q[0, 5], torch.tensor(0.5), atol=1e-6)

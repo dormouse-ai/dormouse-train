@@ -30,7 +30,7 @@ from dormouse_core.errors import LoudError
 from torch import nn
 
 from ..config import ATTENTION_KINDS, FFN_ACTS, ModelConfig
-from . import fused, quant, tsct
+from . import fused, lowbit, quant, tsct
 from .gqa import GQA
 from .kda import KDA
 
@@ -154,6 +154,8 @@ class Block(nn.Module):
         if config.weight_qat == "ternary_native":
             quant.native_ternarize(self)
             tsct.native_ternarize(self, bits=config.factor_bits)
+        elif config.weight_qat == "int4_native":
+            lowbit.native_int4ize(self)
 
     def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
         """`x [batch, seq, d_model]` in, the residual stream out, same shape."""
