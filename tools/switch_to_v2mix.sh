@@ -31,14 +31,6 @@ EOF
 say "bytes_per_token $BPB"
 sed -i "s#^bytes_per_token = .*#bytes_per_token = $BPB#" configs/train_100m_v2mix.toml
 
-LINES=$($PY - "$OUT/train.bin.json" <<'EOF'
-import json, sys
-print(json.load(open(sys.argv[1]))["tokens"])
-EOF
-)
-say "corpus tokens $LINES"
-sed -i -e "s#^tokens = .*#tokens = $LINES#" configs/train_100m_v2mix.toml
-
 if ! $PY -m dormouse_train.cli doctor --config configs/train_100m_v2mix.toml >> "$LOG" 2>&1; then
   say "doctor refused the new corpus; leaving the old run in place"
   exit 1

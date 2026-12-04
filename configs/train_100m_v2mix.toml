@@ -29,7 +29,7 @@ tokenizer = "../app/data-prep-2h/tokenizer32k.json"
 dtype = "uint16"
 
 [train]
-tokens = 2_000_000_000
+tokens = 900_000_000
 batch = 1
 lr = 2.5e-4
 warmup = 0.01
@@ -41,5 +41,8 @@ eval_every = 2600
 ckpt_every = 5000
 grad_clip = 1.0
 bytes_per_token = 4.529084
+#: The pilot left ~860M tokens of the old mixture in the weights; this run spends a
+#: fresh WSD cycle on the rebalanced corpus instead of repeating what the model saw.
+init_from = "runs/flagship_100m_loop2/ckpt.pt"
 grad_checkpoint = true
 cuda_graph = true
