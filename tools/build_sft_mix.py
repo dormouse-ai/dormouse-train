@@ -16,8 +16,8 @@ The train documents are permuted directly with `--seed`.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import ast
+import hashlib
 import json
 import os
 import random
