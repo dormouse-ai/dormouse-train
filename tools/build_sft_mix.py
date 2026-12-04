@@ -314,7 +314,13 @@ def build(tokens: int, out: Path, heldout: int, seed: int, sample: int | None) -
                 if source.name == "russian" and row.get("is_bad_by_regex") is True:
                     skipped["bad"] += 1
                     continue
-                doc = _render(row, source.kind)
+                try:
+                    doc = _render(row, source.kind)
+                except Exception:
+                    #: One malformed row must not end a 10M-row stream early; the
+                    #: frontier aggregate mixes several schemas under one column.
+                    skipped["refused"] += 1
+                    continue
                 if doc is None:
                     skipped["refused"] += 1
                     continue
