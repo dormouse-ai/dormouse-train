@@ -41,3 +41,25 @@ def test_expensive_bytes_are_chosen_as_boundaries() -> None:
     mask = patcher.boundaries(byte)
     assert bool(mask[0, 0])
     assert int(mask[0].sum()) == 8
+
+
+def test_image_bytes_keep_the_byte_alphabet() -> None:
+    """An image must arrive in the same alphabet as text, or the encoder is not shared."""
+    pixels = torch.randint(0, 256, (2, 8, 8), dtype=torch.uint8)
+    from dormouse_train.model.patch import image_bytes
+
+    byte = image_bytes(pixels)
+    assert byte.shape == (2, 64)
+    assert int(byte.min()) >= 0 and int(byte.max()) <= 255
+    assert byte.dtype == torch.long
+
+
+def test_hierarchical_super_boundaries_are_fixed() -> None:
+    """The coarse level also needs a fixed count, or the graph changes per step."""
+    from dormouse_train.model.patch import HierarchicalPatcher
+
+    patcher = HierarchicalPatcher(PatchConfig(patch_size=4, width=16), super_size=8)
+    scores = torch.randn(1, 64)
+    mask = patcher.super_boundaries(scores)
+    assert int(mask.sum()) == 8
+    assert bool(mask[0, 0])

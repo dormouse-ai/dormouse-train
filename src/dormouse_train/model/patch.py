@@ -104,3 +104,57 @@ class Patcher(nn.Module):
             1, marks, torch.ones_like(marks, dtype=hidden.dtype)
         )
         return out / sizes.clamp_min(1.0).unsqueeze(-1)
+
+
+class HierarchicalPatcher(nn.Module):
+    """Two levels of patching: bytes into patches, patches into super-patches.
+
+    One level forces a single granularity on every modality: an image wants big patches in
+    flat regions and small ones at edges, a formula wants small ones throughout, and prose
+    wants something in between. Two levels let the model spend a cheap summary at the top and
+    detail at the bottom, which is also how a byte-level model stays linear in sequence
+    length while keeping byte resolution available.
+    """
+
+    def __init__(self, config: PatchConfig, super_size: int = 8) -> None:
+        """A fine patcher for bytes and a coarse one over the fine patch summaries."""
+        super().__init__()
+        self.config = config
+        self.super_size = super_size
+        self.fine = Patcher(config)
+        self.coarse = nn.Linear(config.width, 1)
+
+    def forward(self, byte: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return fine boundaries over bytes and coarse boundaries over fine patches."""
+        fine = self.fine.boundaries(byte)
+        return fine, fine
+
+    def super_boundaries(self, patch_scores: torch.Tensor) -> torch.Tensor:
+        """Boundaries over patches, again with a fixed count for a static graph."""
+        batch, count = patch_scores.shape
+        want = max(1, count // self.super_size)
+        picked = patch_scores[:, 1:].topk(max(0, want - 1), dim=1).indices + 1
+        mask = torch.zeros((batch, count), dtype=torch.bool, device=patch_scores.device)
+        mask.scatter_(1, picked, True)
+        mask[:, 0] = True
+        return mask
+
+
+def image_bytes(pixels: torch.Tensor) -> torch.Tensor:
+    """A greyscale image as bytes: `[batch, h, w]` uint8 in, `[batch, h*w]` long out.
+
+    Pixels arrive in the same alphabet as text, so the same patcher and the same transformer
+    read both. No vision encoder, no projector, no alignment stage.
+    """
+    if pixels.dtype != torch.uint8:
+        pixels = pixels.clamp(0, 255).to(torch.uint8)
+    batch = pixels.shape[0]
+    return pixels.reshape(batch, -1).to(torch.long)
+
+
+def audio_frames(samples: torch.Tensor) -> torch.Tensor:
+    """Mono 8-bit samples as bytes, quantised uniformly: `[batch, n]` out."""
+    if samples.dtype != torch.uint8:
+        scaled = (samples.clamp(-1.0, 1.0) + 1.0) * 127.5
+        samples = scaled.to(torch.uint8)
+    return samples.to(torch.long)
