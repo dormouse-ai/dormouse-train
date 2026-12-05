@@ -733,3 +733,15 @@ def test_random_depth_is_refused_with_a_captured_graph(tmp_path) -> None:
     target.write_text(body)
     with pytest.raises(ValueError, match="do not combine"):
         load_config(target)
+
+
+def test_pass_attention_parses_from_the_config(tmp_path) -> None:
+    """A flag that the model reads but the parser drops is a flag that does nothing."""
+    from dormouse_train.config_load import load_config
+
+    body = Path("configs/train_v2_sparse.toml").read_text()
+    body = body.replace('out = "runs/v2_sparse"', f'out = "{tmp_path}/run"')
+    body = body.replace("[model]", "[model]\npass_attention = true", 1)
+    path = tmp_path / "c.toml"
+    path.write_text(body)
+    assert load_config(path).model.pass_attention is True
