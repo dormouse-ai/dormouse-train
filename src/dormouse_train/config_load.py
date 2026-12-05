@@ -425,9 +425,7 @@ def load_config(path: str | Path) -> Config:
                 _int(model, "model", "vision_tokens") if "vision_tokens" in model else 0
             ),
             pass_attention=(
-                _bool(model, "model", "pass_attention")
-                if "pass_attention" in model
-                else False
+                _bool(model, "model", "pass_attention") if "pass_attention" in model else False
             ),
             loop_depth_sampling=(
                 _bool(model, "model", "loop_depth_sampling")
