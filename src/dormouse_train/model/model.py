@@ -134,6 +134,8 @@ class DormouseModel(nn.Module):
         self._aux: list[tuple[torch.Tensor, float]] = []
         #: States at every extra pass, kept only while `loop_loss_weight` supervises them.
         self.pass_states: list[torch.Tensor] = []
+        #: Reads the loop's trajectory; only built when the config asks for it.
+        self.pass_attention = loops.PassAttention(config.d_model) if config.pass_attention else None
         self._mor_inputs: list[torch.Tensor] = []
         self.last_recursion_count: torch.Tensor | None = None
         self.vision_tokens = int(config.vision_tokens)

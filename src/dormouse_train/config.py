@@ -78,6 +78,9 @@ class ModelConfig:
     #: Logit bias the trainer moves over the run, so exposure grows gradually.
     loop_bias_start: float = -2.2
     loop_bias_end: float = 2.2
+    #: Each loop pass reads the whole trajectory through a small attention (Anderson-style
+    #: acceleration); costs four `d_model` projections and no sequence-wide work.
+    pass_attention: bool = False
     #: Distill the converged pass's own distribution into the earlier passes (KL), so a
     #: shallow pass learns to imitate the deep one; no external teacher is involved.
     loop_self_distill: float = 0.0

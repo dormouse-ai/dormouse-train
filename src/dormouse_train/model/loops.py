@@ -99,6 +99,7 @@ def run_loop(
     assert gates is not None
     adaptive = model.adaptive_loop and not torch.is_grad_enabled()
     stop = model.config.loop_residual_stop
+    history: list[torch.Tensor] = [h] if model.pass_attention is not None else []
     for pass_index in range(model.loop_passes - 1):
         if stop and not torch.is_grad_enabled():
             #: Inference-only: a pass that moves the state by less than `stop` has
@@ -120,7 +121,10 @@ def run_loop(
 
                 # torch 2.15 ships `Tensor.register_hook` without annotations.
                 beta.register_hook(_bwd)
-        inner = h
+        start = h
+        if model.pass_attention is not None:
+            start = h + model.pass_attention(h, history)
+        inner = start
         for block in model.blocks[model.loop_start : model.loop_end]:
             if isinstance(block, MoDBlock):
                 inner, aux = cast(tuple[torch.Tensor, torch.Tensor], block(inner, counters))
@@ -138,6 +142,8 @@ def run_loop(
             moved = float((h - before).norm() / (before.norm() + 1e-6))
             if moved < stop:
                 break
+        if model.pass_attention is not None:
+            history.append(h)
         passes = pass_index + 1
         if on_pass is not None:
             on_pass(pass_index, h)
@@ -190,3 +196,32 @@ def calibrate_lipschitz(model: Any, target: float, device: torch.device) -> floa
             if hasattr(block, "pure_scale"):
                 block.pure_scale *= factor ** (1.0 / max(1, model.loop_end - model.loop_start))
     return measured
+
+
+class PassAttention(nn.Module):
+    """Let each pass read the whole trajectory, not only the state it was handed.
+
+    A fixed-point iteration that uses only the last iterate converges linearly; using the
+    history is what Anderson acceleration does, and here it is one small attention over at
+    most `loop_passes` states, so the cost is eight vectors of `d_model` per position.
+    """
+
+    def __init__(self, d_model: int) -> None:
+        """Four projections, no bias: the mixing must be scale-free at init."""
+        super().__init__()
+        self.q = nn.Linear(d_model, d_model, bias=False)
+        self.k = nn.Linear(d_model, d_model, bias=False)
+        self.v = nn.Linear(d_model, d_model, bias=False)
+        self.out = nn.Linear(d_model, d_model, bias=False)
+        nn.init.zeros_(self.out.weight)
+
+    def forward(self, hidden: torch.Tensor, history: list[torch.Tensor]) -> torch.Tensor:
+        """`hidden [b, s, d]` plus a read of `history`; zero at init, so the loop is unchanged."""
+        if not history:
+            return hidden.new_zeros(hidden.shape)
+        query = self.q(hidden).unsqueeze(2)
+        keys = torch.stack([self.k(state) for state in history], dim=2)
+        values = torch.stack([self.v(state) for state in history], dim=2)
+        scores = (query * keys).sum(-1) / (hidden.shape[-1] ** 0.5)
+        weights = torch.softmax(scores, dim=-1).unsqueeze(-1)
+        return cast(torch.Tensor, self.out((weights * values).sum(dim=2)))

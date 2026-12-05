@@ -613,3 +613,40 @@ def test_lipschitz_calibration_lowers_the_measured_constant() -> None:
         calibrate_lipschitz(model, before / 4.0, device)
     after = measure_lipschitz(model, device, seed=3)
     assert after < before
+
+
+def test_pass_attention_reads_the_trajectory_and_starts_as_identity() -> None:
+    """At init the mixing is zero, so a model with pass attention equals one without."""
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    base = dict(
+        layers=4,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=8,
+        d_ffn=64,
+        vocab=32768,
+        seq_len=16,
+        loop_passes=3,
+        loop_no_skip=True,
+    )
+    torch.manual_seed(0)
+    plain = DormouseModel(ModelConfig(**base)).eval()
+    torch.manual_seed(0)
+    mixed = DormouseModel(ModelConfig(**base, pass_attention=True)).eval()
+    shared = {k: v for k, v in mixed.state_dict().items() if not k.startswith("pass_attention.")}
+    plain.load_state_dict(shared, strict=False)
+    ids = torch.randint(0, 1000, (1, 16))
+    with torch.no_grad():
+        first = plain(ids, None)
+        second = mixed(ids, None)
+    assert torch.allclose(first, second, atol=1e-5)
+    with torch.no_grad():
+        mixed.pass_attention.out.weight.normal_()
+    with torch.no_grad():
+        third = mixed(ids, None)
+    assert not torch.allclose(first, third)
