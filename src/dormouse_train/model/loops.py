@@ -20,11 +20,15 @@ clamped value the residual actually uses.
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 import torch
+from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch import nn
+
+from . import fused
+from .mod import MoDBlock
 
 __all__ = ["GATE_CEIL", "GATE_FLOOR", "LoopGates"]
 
@@ -82,3 +86,67 @@ class LoopGates(nn.Module):
             f"passes={self.passes}, floor={GATE_FLOOR}, ceil={GATE_CEIL}, "
             f"exposure={float(self.exposure):.2f}"
         )
+
+
+def run_loop(
+    model: Any,
+    h: torch.Tensor,
+    counters: Counters | None,
+    on_pass: Any,
+) -> torch.Tensor:
+    """Run the middle window `loop_passes - 1` extra times, gate-blended."""
+    gates = model.loop_gates
+    assert gates is not None
+    adaptive = model.adaptive_loop and not torch.is_grad_enabled()
+    stop = model.config.loop_residual_stop
+    for pass_index in range(model.loop_passes - 1):
+        if stop and not torch.is_grad_enabled():
+            #: Inference-only: a pass that moves the state by less than `stop` has
+            #: converged for this token, and further passes would cost compute for
+            #: no change. The host read is deliberate; a captured step never sees it.
+            with torch.no_grad():
+                before = h
+        else:
+            before = None
+        score = gates.score(h, pass_index)
+        beta = score.clamp(GATE_FLOOR, 1.0)
+        if counters is not None:
+            counters.count("loop_fwd")
+            if beta.requires_grad:
+
+                def _bwd(grad: torch.Tensor, c: Counters = counters) -> torch.Tensor:
+                    c.count("loop_bwd")
+                    return grad
+
+                # torch 2.15 ships `Tensor.register_hook` without annotations.
+                beta.register_hook(_bwd)
+        inner = h
+        for block in model.blocks[model.loop_start : model.loop_end]:
+            if isinstance(block, MoDBlock):
+                inner, aux = cast(tuple[torch.Tensor, torch.Tensor], block(inner, counters))
+                model._aux.append((aux, model.mod_aux_coef))
+            else:
+                inner = block(inner, counters)
+        if model.config.loop_form == "pure":
+            #: The state is replaced, not added to: this is the form whose Jacobian can
+            #: be bounded below one, because it does not carry the identity term.
+            h = inner
+        else:
+            write = beta if model.config.loop_contract == 1.0 else beta * model.config.loop_contract
+            h = fused.residual_scale(h, inner - h, write, counters)
+        if before is not None:
+            moved = float((h - before).norm() / (before.norm() + 1e-6))
+            if moved < stop:
+                break
+        passes = pass_index + 1
+        if on_pass is not None:
+            on_pass(pass_index, h)
+        # The host read is for inference only: a training forward must not
+        # synchronise, or a captured step cannot record the loop.
+        if (
+            adaptive
+            and passes < model.loop_passes - 1
+            and float(score.detach().mean()) < model.adaptive_threshold
+        ):
+            break
+    return h

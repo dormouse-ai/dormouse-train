@@ -48,9 +48,9 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from ..config import ModelConfig, expand_pattern, switch_deepest
-from . import embed, fused, hbit
+from . import embed, hbit, loops
 from .block import INIT_STD, Block, RMSNorm
-from .loops import GATE_FLOOR, LoopGates
+from .loops import LoopGates
 from .loss import LOSS_CHUNK, chunked_loss
 from .mod import MoDBlock
 from .mor import MoRRouter, run_mor
@@ -437,7 +437,7 @@ class DormouseModel(nn.Module):
                 if self.mor:
                     h = self._run_mor(h, counters, on_pass)
                 else:
-                    h = self._run_loop(h, counters, on_pass)
+                    h = loops.run_loop(self, h, counters, on_pass)
         return cast(torch.Tensor, self.norm(h))
 
     def _project_vision(
@@ -466,51 +466,6 @@ class DormouseModel(nn.Module):
         if counters is not None:
             counters.count("vision_tokens", self.vision_tokens * h.shape[0])
         return torch.cat((merged, h[:, self.vision_tokens :]), dim=1)
-
-    def _run_loop(
-        self,
-        h: torch.Tensor,
-        counters: Counters | None,
-        on_pass: Callable[[int, torch.Tensor], None] | None,
-    ) -> torch.Tensor:
-        """Run the middle window `loop_passes - 1` extra times, gate-blended."""
-        gates = self.loop_gates
-        assert gates is not None
-        adaptive = self.adaptive_loop and not torch.is_grad_enabled()
-        for pass_index in range(self.loop_passes - 1):
-            score = gates.score(h, pass_index)
-            beta = score.clamp(GATE_FLOOR, 1.0)
-            if counters is not None:
-                counters.count("loop_fwd")
-                if beta.requires_grad:
-
-                    def _bwd(grad: torch.Tensor, c: Counters = counters) -> torch.Tensor:
-                        c.count("loop_bwd")
-                        return grad
-
-                    # torch 2.15 ships `Tensor.register_hook` without annotations.
-                    beta.register_hook(_bwd)  # type: ignore[no-untyped-call]
-            inner = h
-            for block in self.blocks[self.loop_start : self.loop_end]:
-                if isinstance(block, MoDBlock):
-                    inner, aux = cast(tuple[torch.Tensor, torch.Tensor], block(inner, counters))
-                    self._aux.append((aux, self.mod_aux_coef))
-                else:
-                    inner = block(inner, counters)
-            write = beta if self.config.loop_contract == 1.0 else beta * self.config.loop_contract
-            h = fused.residual_scale(h, inner - h, write, counters)
-            passes = pass_index + 1
-            if on_pass is not None:
-                on_pass(pass_index, h)
-            # The host read is for inference only: a training forward must not
-            # synchronise, or a captured step cannot record the loop.
-            if (
-                adaptive
-                and passes < self.loop_passes - 1
-                and float(score.detach().mean()) < self.adaptive_threshold
-            ):
-                break
-        return h
 
     def _run_mor(
         self,

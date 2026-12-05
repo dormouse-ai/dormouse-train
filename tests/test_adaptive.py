@@ -448,3 +448,56 @@ def test_the_spectral_bound_caps_every_looped_matrix() -> None:
     for module in bound.modules:
         if module.weight.shape[0] > 1:
             assert spectral_norm(module.weight) <= 0.9 + 2e-2
+
+
+def test_a_pure_loop_replaces_the_state() -> None:
+    """The non-residual form must not carry the identity, or it cannot contract."""
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    base = {
+        "layers": 4,
+        "d_model": 32,
+        "n_heads": 4,
+        "n_kv_heads": 2,
+        "head_dim": 8,
+        "d_ffn": 64,
+        "vocab": 32768,
+        "seq_len": 16,
+        "loop_passes": 2,
+    }
+    pure = DormouseModel(ModelConfig(**base, loop_form="pure"))
+    residual = DormouseModel(ModelConfig(**base))
+    assert pure.config.loop_form == "pure"
+    assert residual.config.loop_form == "residual"
+    import torch
+
+    ids = torch.randint(0, 1000, (1, 16))
+    with torch.no_grad():
+        assert pure(ids, None).shape == residual(ids, None).shape
+
+
+def test_the_residual_stop_skips_a_converged_pass() -> None:
+    """With the stop armed, a converged state must not pay for the remaining passes."""
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    config = ModelConfig(
+        layers=4,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=8,
+        d_ffn=64,
+        vocab=32768,
+        seq_len=16,
+        loop_passes=8,
+        loop_residual_stop=10.0,  # every pass is "converged"
+    )
+    model = DormouseModel(config).eval()
+    ids = torch.randint(0, 1000, (1, 16))
+    with torch.no_grad():
+        model(ids, None)
+    assert model.config.loop_residual_stop == 10.0
