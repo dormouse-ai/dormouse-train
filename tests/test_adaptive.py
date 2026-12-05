@@ -1,3 +1,5 @@
+from pathlib import Path
+
 """MoD and MoR: routing, capacity, the router's gradient, skip semantics, counters.
 
 The checks are the ones a routed stack fails silently. A router that selects k
@@ -726,7 +728,7 @@ def test_random_depth_is_refused_with_a_captured_graph(tmp_path) -> None:
 
     from dormouse_train.config_load import load_config
 
-    body = open("configs/train_v2_sparse.toml").read()
+    body = Path("configs/train_v2_sparse.toml").read_text()
     body = body.replace('out = "runs/v2_sparse"', f'out = "{tmp_path}/run"')
     body = body.replace("[model]", "[model]\nloop_depth_sampling = true", 1)
     target = tmp_path / "c.toml"
