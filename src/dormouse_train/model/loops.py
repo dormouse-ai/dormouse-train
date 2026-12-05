@@ -141,6 +141,11 @@ def run_loop(
         passes = pass_index + 1
         if on_pass is not None:
             on_pass(pass_index, h)
+        if (
+            model.config.loop_loss_weight or model.config.loop_self_distill
+        ) and torch.is_grad_enabled():
+            #: Keep the state so every pass can be scored, or taught by the settled one.
+            model.pass_states.append(h)
         # The host read is for inference only: a training forward must not
         # synchronise, or a captured step cannot record the loop.
         if (

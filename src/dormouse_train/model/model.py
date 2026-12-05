@@ -245,6 +245,15 @@ class DormouseModel(nn.Module):
         if self.training:
             for aux, coefficient in auxes:
                 value = value + coefficient * aux
+            if self.pass_states and self.config.loop_self_distill:
+                #: The deepest pass is the teacher, and it is the same weights: what is
+                #: distilled is the model's own settled judgement, not a bigger model's.
+                with torch.no_grad():
+                    final = hidden.detach()
+                coefficient = self.config.loop_self_distill
+                for state in self.pass_states[-1:]:
+                    piece = self._distill(final, state, chunk)
+                    value = value + coefficient * piece
             if self.pass_states and self.config.loop_loss_weight:
                 #: Every pass carries the same target, so a pass that does not improve the
                 #: answer costs loss. This is what makes extra passes monotone at inference.
@@ -257,6 +266,23 @@ class DormouseModel(nn.Module):
                     value = value + weight * piece
                 self.pass_states = []
         return value
+
+    def _distill(self, teacher: torch.Tensor, student: torch.Tensor, chunk: int) -> torch.Tensor:
+        """Mean KL from the settled pass to an earlier one, over token chunks."""
+        total = teacher.new_zeros(())
+        tokens = 0
+        for start in range(0, teacher.shape[0], chunk):
+            t = teacher[start : start + chunk]
+            s = student[start : start + chunk]
+            logits_t = self.head(t)
+            logits_s = self.head(s)
+            total = total + torch.nn.functional.kl_div(
+                torch.log_softmax(logits_s, dim=-1),
+                torch.softmax(logits_t, dim=-1),
+                reduction="sum",
+            )
+            tokens += t.shape[0]
+        return total / tokens
 
     def _sleep_loss(
         self,

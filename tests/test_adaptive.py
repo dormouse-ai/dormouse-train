@@ -551,3 +551,31 @@ def test_chunk_memory_reads_back_what_it_wrote() -> None:
     with torch.no_grad():
         bank.project.weight.normal_()
     assert float(bank.fold(state, hidden[:, 0]).abs().sum()) > 0.0
+
+
+def test_self_distillation_changes_the_loss() -> None:
+    """The settled pass must pull the earlier ones; with the coefficient at zero it must not."""
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    base = dict(
+        layers=4,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=8,
+        d_ffn=64,
+        vocab=32768,
+        seq_len=16,
+        loop_passes=3,
+        loop_loss_weight=0.0,
+    )
+    torch.manual_seed(0)
+    with_distill = DormouseModel(ModelConfig(**base, loop_self_distill=0.5)).train()
+    plain = DormouseModel(ModelConfig(**base)).train()
+    plain.load_state_dict(with_distill.state_dict())
+    x = torch.randint(0, 1000, (1, 16))
+    y = torch.randint(0, 1000, (1, 16))
+    assert float(with_distill.loss(x, y)) != float(plain.loss(x, y))

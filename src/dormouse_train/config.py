@@ -78,6 +78,9 @@ class ModelConfig:
     #: Logit bias the trainer moves over the run, so exposure grows gradually.
     loop_bias_start: float = -2.2
     loop_bias_end: float = 2.2
+    #: Distill the converged pass's own distribution into the earlier passes (KL), so a
+    #: shallow pass learns to imitate the deep one; no external teacher is involved.
+    loop_self_distill: float = 0.0
     #: Supervise every loop pass with its own loss, so a pass must improve the answer
     #: rather than merely perturb it; `0` trains only the final state.
     loop_loss_weight: float = 0.0

@@ -146,6 +146,10 @@ def _validate(config: Config) -> None:
         raise ValueError(f"train.lr_adamw must be > 0, got {train.lr_adamw}")
     if train.omega < 0:
         raise ValueError(f"train.omega must be >= 0, got {train.omega}")
+    if not (0.0 <= model.loop_self_distill <= 1.0):
+        raise ValueError(
+            f"model.loop_self_distill must be in [0, 1], got {model.loop_self_distill}"
+        )
     if not (0.0 <= model.loop_loss_weight <= 1.0):
         raise ValueError(f"model.loop_loss_weight must be in [0, 1], got {model.loop_loss_weight}")
     if model.loop_residual_stop < 0:
