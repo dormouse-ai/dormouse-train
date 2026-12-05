@@ -24,12 +24,20 @@ from dormouse_train.model.model import DormouseModel
 from dormouse_train.train.checkpoint import load
 
 
-def pass_map(model: DormouseModel, hidden: torch.Tensor) -> torch.Tensor:
-    """One traversal of the looped middle stack, gates included."""
+def pass_map(model: DormouseModel, hidden: torch.Tensor, gate: bool = True) -> torch.Tensor:
+    """One loop iteration as the model actually performs it.
+
+    With `gate` the update is `h + beta (f(h) - h)`, which is what training and inference
+    run; without it the measurement describes the block map alone, and the two differ by
+    the gate's damping. The distinction decides whether the loop contracts.
+    """
     out = hidden
     for block in model.blocks[model.loop_start : model.loop_end]:
         out = block(out, None)
-    return out
+    if not gate or model.loop_gates is None:
+        return out
+    beta = model.loop_gates.score(hidden, 0).clamp(1e-4, 1.0)
+    return hidden + beta * (out - hidden)
 
 
 def spectral_norm(model: DormouseModel, hidden: torch.Tensor, iters: int = 8) -> float:
@@ -55,15 +63,14 @@ def spectral_norm(model: DormouseModel, hidden: torch.Tensor, iters: int = 8) ->
     return best
 
 
-def spectral_radius(model: DormouseModel, hidden: torch.Tensor, iters: int = 8) -> float:
-    """Power iteration on Jacobian-vector products: the eigenvalue that decides convergence.
+def spectral_radius(
+    model: DormouseModel, hidden: torch.Tensor, iters: int = 8, gate: bool = True
+) -> float:
+    """Power iteration on Jacobian-vector products, which converges to the top singular
+    value: the operator norm, a lower bound on how fast a perturbation can grow."""
 
-    The operator norm bounds how a perturbation grows in the worst direction; the spectral
-    radius bounds what actually survives repeated passes, and can be below one while the
-    norm is above it. Conjugate gradients and Adam both converge at the spectral radius.
-    """
     def flat(z: torch.Tensor) -> torch.Tensor:
-        return pass_map(model, z.reshape(hidden.shape)).reshape(-1)
+        return pass_map(model, z.reshape(hidden.shape), gate=gate).reshape(-1)
 
     size = hidden.numel()
     vector = torch.randn(size, device=hidden.device, dtype=hidden.dtype)
@@ -117,14 +124,13 @@ def main() -> None:
         start = pass_map(model, hidden)
         drift = float((start - hidden).norm() / hidden.norm())
     print(f"one pass moves the residual by {drift:.4f} relative")
-    norm = spectral_norm(model, hidden, iters=args.iters)
-    print(f"||J|| of one pass = {norm:.3f}")
-    radius = spectral_radius(model, hidden, iters=args.iters)
-    print(f"spectral radius of one pass = {radius:.3f}")
-    if radius < 1.0:
-        print(f"the pass is stable: perturbations decay by {1 - radius:.3f} per pass")
-    else:
-        print("the pass is unstable in its dominant direction")
+    sampled = spectral_norm(model, hidden, iters=args.iters)
+    print(f"finite-difference probe over {args.iters} random directions: {sampled:.3f}")
+    for gate in (True, False):
+        value = spectral_radius(model, hidden, iters=args.iters, gate=gate)
+        label = "full update, gate included" if gate else "block map alone"
+        print(f"power iteration, {label}: {value:.3f}")
+    print("a random probe is a lower bound; the gap is the dimension it missed, not a bug")
     if norm < 1.0:
         steady = 1.0 / (1.0 - norm)
         print(f"contractive: error after L passes <= noise * (1 - {norm:.2f}^L) / (1 - {norm:.2f})")
