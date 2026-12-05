@@ -798,8 +798,8 @@ def test_halt_head_predicts_from_the_configured_flag(tmp_path) -> None:
 def test_high_precision_blocks_are_built_from_the_config(tmp_path) -> None:
     """Four bits on the first block is only useful if the flag reaches construction."""
     from dormouse_train.config_load import load_config
-    from dormouse_train.model.model import DormouseModel
     from dormouse_train.model.lowbit import NativeInt4Linear
+    from dormouse_train.model.model import DormouseModel
 
     body = Path("configs/ab_hi4.toml").read_text()
     body = body.replace('out = "runs/ab_hi4"', f'out = "{tmp_path}/run"')
