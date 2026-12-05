@@ -161,10 +161,8 @@ def pass_map(model: Any, hidden: torch.Tensor) -> torch.Tensor:
     """One traversal of the looped window as a pure map, gates bypassed."""
     out = hidden
     for block in model.blocks[model.loop_start : model.loop_end]:
-        if hasattr(block, "run_pure"):
-            out = block.run_pure(out)[0]
-        else:
-            out = block(out)
+        method = getattr(block, "run_pure", None)
+        out = method(out)[0] if method is not None else block(out)
     return out
 
 
