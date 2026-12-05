@@ -9,7 +9,7 @@ authors:
 repository-code: "https://github.com/dormouse-ai/dormouse-train"
 url: "https://github.com/dormouse-ai/dormouse-train"
 license: Apache-2.0
-version: 0.2.0
+version: 0.2.1
 date-released: "2026-12-06"
 type: software
 keywords:

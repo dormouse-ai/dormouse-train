@@ -3,6 +3,14 @@
 All notable changes to `dormouse-train`. Format follows Keep a Changelog; versions are
 tagged on `main`.
 
+## [0.2.1] — 2026-12-06
+
+### Fixed
+
+- `make install` syncs from the lock (`uv sync --frozen`), so a clone without the private
+  `dormouse-kernels` checkout installs the public engine, the `dorm-train` console script,
+  and the dev tools. The kernels extra still installs from the path when it is present.
+
 ## [0.2.0] — 2026-12-06
 
 ### Added

@@ -1,6 +1,6 @@
 [project]
 name = "dormouse-train"
-version = "0.2.0"
+version = "0.2.1"
 description = "Training engine for dormouse models"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

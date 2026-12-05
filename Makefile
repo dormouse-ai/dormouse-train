@@ -4,11 +4,11 @@ export PYTHONPATH := src:../core/src:../dormouse-kernels/src
 .PHONY: install install-kernels check test smoke repro
 
 install:
-	uv sync --extra dev
+	uv sync --frozen --extra dev
 
 #: The fused Triton path lives in dormouse-kernels, a separate repository.
 install-kernels:
-	uv sync --extra dev --extra kernels
+	uv sync --frozen --extra dev --extra kernels
 
 check:
 	bash tools/file-size.sh
