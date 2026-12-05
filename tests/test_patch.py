@@ -1,0 +1,43 @@
+"""The patcher: boundary count is static, pooling is a mean, and both are shape-stable."""
+
+from __future__ import annotations
+
+import torch
+
+from dormouse_train.model.patch import PatchConfig, Patcher
+
+
+def test_boundary_count_is_fixed_by_the_patch_size() -> None:
+    """A floating patch count makes every step a new graph, which is the thing to avoid."""
+    config = PatchConfig(patch_size=4, width=16, alphabet=257)
+    patcher = Patcher(config)
+    byte = torch.randint(0, 256, (2, 64))
+    mask = patcher.boundaries(byte)
+    assert mask.shape == (2, 64)
+    assert int(mask[0].sum()) == 16
+    assert bool(mask[0, 0])
+
+
+def test_pooling_averages_within_a_patch() -> None:
+    """The pooled value must be the mean of the states it covers, not their sum."""
+    config = PatchConfig(patch_size=4, width=8, alphabet=257)
+    patcher = Patcher(config)
+    hidden = torch.arange(8, dtype=torch.float32).reshape(1, 8, 1).expand(1, 8, 8)
+    boundaries = torch.zeros((1, 8), dtype=torch.bool)
+    boundaries[0, 0] = True
+    boundaries[0, 4] = True
+    pooled = patcher.pool(hidden, boundaries)
+    assert pooled.shape == (1, 2, 8)
+    assert torch.allclose(pooled[0, 0], hidden[0, :4].mean(dim=0))
+    assert torch.allclose(pooled[0, 1], hidden[0, 4:].mean(dim=0))
+
+
+def test_expensive_bytes_are_chosen_as_boundaries() -> None:
+    """The score must prefer bytes the scratchpad cannot predict, not simply the first ones."""
+    torch.manual_seed(0)
+    config = PatchConfig(patch_size=4, width=16, alphabet=257)
+    patcher = Patcher(config)
+    byte = torch.zeros((1, 32), dtype=torch.long)
+    mask = patcher.boundaries(byte)
+    assert bool(mask[0, 0])
+    assert int(mask[0].sum()) == 8

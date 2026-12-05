@@ -10,9 +10,9 @@ vocab = 32768
 seq_len = 8192
 
 [data]
-train = "../wt/arch-csa-hca/data-100m/train.bin"
-heldout = "../wt/arch-csa-hca/data-100m/heldout.bin"
-tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin"
+tokenizer = "../app/tokenizer32k.json"
 dtype = "uint16"
 
 [train]

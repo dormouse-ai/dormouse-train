@@ -35,7 +35,7 @@ sys.path.insert(0, "../app/src")
 from dormouse.data.tokenizer import format_turn, sha_file
 
 ROOT = Path(__file__).resolve().parents[1]
-TOKENIZER = ROOT.parent / "app" / "data-prep-2h" / "tokenizer32k.json"
+TOKENIZER = ROOT.parent / "app" / "tokenizer32k.json"
 MAX_DOC_TOKENS = 16_384
 HELDOUT_EVERY = 50
 #: Each source holds out this share of its own token budget, with a floor so a small
