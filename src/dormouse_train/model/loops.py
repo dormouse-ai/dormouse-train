@@ -356,6 +356,8 @@ def patch_loss(
             chunk=step,
         )
         total = total + piece
+    for aux, coefficient in model._aux:
+        total = total + coefficient * aux
     out: torch.Tensor = total / size
     return out
 

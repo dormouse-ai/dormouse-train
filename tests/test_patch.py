@@ -87,4 +87,30 @@ def test_patch_loss_runs_one_position_per_patch() -> None:
     loss = model.loss(x, y)
     assert loss.dim() == 0
     assert float(loss) > 0
-    assert model.slot_embed.shape == (4, 64)
+    assert model.local_decoder is not None and model.local_encoder is not None
+
+
+def test_patch_mode_refuses_a_mask() -> None:
+    """A patch loss without mask support would train on prompt tokens and look fine."""
+    import pytest
+    from dormouse_core.errors import LoudError
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    config = ModelConfig(
+        vocab=257,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=16,
+        d_ffn=128,
+        layers=2,
+        seq_len=64,
+        patch_size=4,
+    )
+    model = DormouseModel(config)
+    x = torch.randint(0, 256, (2, 64))
+    mask = torch.ones((2, 64), dtype=torch.bool)
+    with pytest.raises(LoudError, match="does not take a mask"):
+        model.loss(x, x, mask=mask)

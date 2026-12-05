@@ -140,9 +140,6 @@ class DormouseModel(nn.Module):
         self.pass_attention = loops.PassAttention(config.d_model) if config.pass_attention else None
         self.halt_head = nn.Linear(config.d_model, 1) if config.loop_halt_head else None
         if config.patch_size > 1:
-            #: Each byte of a patch reads the same hidden state through its own offset, and
-            #: through what the patch has already accumulated.
-            self.slot_embed = nn.Parameter(torch.zeros(config.patch_size, config.d_model))
             #: Local encoder and decoder: every byte of a patch reaches the global model and
             #: every byte is predicted in one pass with causal masking inside the patch.
             self.local_encoder = local.LocalEncoder(
@@ -252,6 +249,11 @@ class DormouseModel(nn.Module):
         self.last_pass_losses = []
         self.pass_states = []
         if self.config.patch_size > 1:
+            if mask is not None:
+                raise LoudError(
+                    "patch_size > 1 does not take a mask: prompt tokens would be supervised",
+                    "run patch mode on pretraining data, or set patch_size = 1 for SFT",
+                )
             return loops.patch_loss(self, x, y, counters, chunk)
         chunk = self.loss_chunk if chunk is None else chunk
         weights = self._target_weights(mask, x)
@@ -403,6 +405,7 @@ class DormouseModel(nn.Module):
         vision: torch.Tensor | None = None,
         state: list[torch.Tensor | None] | None = None,
         state_out: list[torch.Tensor | None] | None = None,
+        embedded: bool = False,
     ) -> torch.Tensor:
         """`x [batch, seq]` → the final normalised stream `[batch, seq, d_model]`.
 
@@ -445,7 +448,9 @@ class DormouseModel(nn.Module):
                     counter="vision_tokens",
                     why="every placeholder must report the feature it projected",
                 )
-        h = cast(torch.Tensor, self.embed(x))
+        #: `embedded` lets a caller hand in vectors instead of token ids, which is how the
+        #: byte patcher's local encoder reaches the stack.
+        h = x if embedded else cast(torch.Tensor, self.embed(x))
         if self.projector is not None:
             h = loops.project_vision(self, h, vision, counters)
         elif vision is not None:

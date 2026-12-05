@@ -108,6 +108,24 @@ def _validate(config: Config) -> None:
         raise ValueError(f"train.batch must be > 0, got {train.batch}")
     if train.accum <= 0:
         raise ValueError(f"train.accum must be > 0, got {train.accum}")
+    if model.patch_size < 1:
+        raise ValueError(f"model.patch_size must be >= 1, got {model.patch_size}")
+    if model.patch_size > 1:
+        if model.seq_len % model.patch_size:
+            raise ValueError(
+                f"model.seq_len {model.seq_len} is not a multiple of patch_size "
+                f"{model.patch_size}: the trailing bytes would be silently dropped"
+            )
+        if model.patch_width % 4:
+            raise ValueError(
+                f"model.patch_width {model.patch_width} must be a multiple of 4: the local "
+                "encoder and decoder run four heads"
+            )
+        if model.loop_loss_weight or model.loop_self_distill or model.loop_halt_head:
+            raise ValueError(
+                "patch_size > 1 with loop_loss_weight, loop_self_distill or loop_halt_head "
+                "would discard that loss: patch mode supervises the decoder only"
+            )
     #: A byte model runs on 256 values plus an end marker; a token model on the shared
     #: vocabulary. Anything else means two vocabularies compete for the same answer.
     if model.vocab not in (DEFAULT_VOCAB, 257):
