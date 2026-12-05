@@ -110,6 +110,8 @@ class ModelConfig:
     #: Bytes covered by one transformer position. One is byte-by-byte; four is the patch
     #: size where the literature reports parity at a quarter of the positions.
     patch_size: int = 1
+    #: Width of the local encoder and decoder that surround the patch positions.
+    patch_width: int = 128
     loop_pass_mix: bool = False
     #: A learned predictor of how much loss the next pass saves; the exit criterion.
     loop_halt_head: bool = False

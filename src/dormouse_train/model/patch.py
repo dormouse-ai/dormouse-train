@@ -158,3 +158,37 @@ def audio_frames(samples: torch.Tensor) -> torch.Tensor:
         scaled = (samples.clamp(-1.0, 1.0) + 1.0) * 127.5
         samples = scaled.to(torch.uint8)
     return samples.to(torch.long)
+
+
+class PatchScratch(nn.Module):
+    """Carries the bytes already seen inside a patch into the next byte's prediction.
+
+    Without it the model predicts the whole patch from its first byte and the previous
+    patch's state, which is the lag that makes large patches lose quality. With it each byte
+    is conditioned on its predecessors inside the same patch.
+    """
+
+    def __init__(self, alphabet: int, width: int, d_model: int) -> None:
+        """A GRU cell over byte embeddings plus a projection into the model width."""
+        super().__init__()
+        self.embed = nn.Embedding(alphabet, width)
+        self.cell = nn.GRUCell(width, width)
+        self.to_model = nn.Linear(width, d_model)
+
+    def step(
+        self, byte: torch.Tensor, state: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Consume one byte and return a guide for the next prediction plus the new state."""
+        if state is None:
+            state = torch.zeros(
+                byte.shape[0],
+                byte.shape[1],
+                self.cell.hidden_size,
+                device=byte.device,
+                dtype=torch.float32,
+            )
+        flat = byte.reshape(-1).to(torch.long)
+        previous = state.reshape(-1, self.cell.hidden_size)
+        updated = self.cell(self.embed(flat).to(previous.dtype), previous)
+        shaped: torch.Tensor = updated.reshape(byte.shape[0], byte.shape[1], -1)
+        return self.to_model(shaped), shaped

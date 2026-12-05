@@ -327,24 +327,49 @@ def patch_loss(
     counters: Any,
     chunk: int | None,
 ) -> torch.Tensor:
-    """One position covers `patch_size` bytes and predicts all of them.
+    """Encode each patch, run the global stack over patches, decode the next patch.
 
-    The position sees the first byte of its patch; the rest are its targets, each read
-    through its own learned slot offset on the same small head. This is where the saving
-    comes from: the transformer runs once per patch, not once per byte.
+    The encoder sees every byte of a patch, so no input is thrown away. The decoder predicts
+    all bytes of the following patch in one pass with a causal mask, so byte `j` conditions on
+    bytes `< j` without a serial loop. The global stack between them is the looped block and
+    may take any number of passes.
     """
     size = model.config.patch_size
     batch, length = x.shape
     patches = length // size
-    first = x[:, : patches * size].reshape(batch, patches, size)[:, :, 0]
-    targets = y[:, : patches * size].reshape(batch, patches, size)
-    hidden = model.norm(model._hidden(first, counters, None, None))
+    content = x[:, : patches * size].reshape(batch, patches, size)
+
+    positions = model.local_encoder(content)
+    #: The first byte gives the position its identity through the embedding; the encoded
+    #: patch is added to it, so every byte of the patch reaches the global stack.
+    hidden = model.norm(model._hidden(content[:, :, 0], counters, None, None) + positions)
     step = model.loss_chunk if chunk is None else chunk
+
+    targets = content[:, 1:]
+    logits = model.local_decoder(hidden[:, : targets.shape[1]], targets)
     total: torch.Tensor = hidden.new_zeros(())
     for slot in range(size):
-        shifted = hidden + model.slot_embed[slot]
-        flat = shifted.reshape(-1, model.config.d_model)
-        piece = chunked_loss(model.head, flat, targets[:, :, slot].reshape(-1), chunk=step)
+        piece = chunked_loss(
+            _flat_head(model),
+            logits[:, :, slot].reshape(-1, logits.shape[-1]),
+            targets[:, :, slot].reshape(-1),
+            chunk=step,
+        )
         total = total + piece
     out: torch.Tensor = total / size
     return out
+
+
+class _Identity(nn.Module):
+    """The decoder already produced logits; this keeps `chunked_loss` on the same path."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x
+
+
+def _flat_head(model: Any) -> nn.Module:
+    """A head that passes decoder logits through unchanged."""
+    if not hasattr(model, "_identity_head"):
+        model._identity_head = _Identity()
+    head: nn.Module = model._identity_head
+    return head

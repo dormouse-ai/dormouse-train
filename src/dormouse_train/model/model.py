@@ -49,7 +49,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from ..config import ModelConfig, expand_pattern, switch_deepest
-from . import embed, hbit, loops
+from . import embed, hbit, local, loops
 from .block import INIT_STD, Block, RMSNorm
 from .delta import DeltaExperts, load_balance_loss
 from .loops import LoopGates
@@ -140,8 +140,17 @@ class DormouseModel(nn.Module):
         self.pass_attention = loops.PassAttention(config.d_model) if config.pass_attention else None
         self.halt_head = nn.Linear(config.d_model, 1) if config.loop_halt_head else None
         if config.patch_size > 1:
-            #: Each byte of a patch reads the same hidden state through its own offset.
+            #: Each byte of a patch reads the same hidden state through its own offset, and
+            #: through what the patch has already accumulated.
             self.slot_embed = nn.Parameter(torch.zeros(config.patch_size, config.d_model))
+            #: Local encoder and decoder: every byte of a patch reaches the global model and
+            #: every byte is predicted in one pass with causal masking inside the patch.
+            self.local_encoder = local.LocalEncoder(
+                config.vocab, config.patch_width, config.d_model
+            )
+            self.local_decoder = local.LocalDecoder(
+                config.vocab, config.patch_width, config.d_model
+            )
         if config.loop_pass_mix:
             #: A learned, zero-initialised mixing over earlier passes. Twelve by twelve
             #: numbers buy the same "read the trajectory" ability that attention over the
