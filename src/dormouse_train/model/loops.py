@@ -147,6 +147,13 @@ def run_loop(
         else:
             write = beta if model.config.loop_contract == 1.0 else beta * model.config.loop_contract
             h = fused.residual_scale(h, inner - h, write, counters)
+        if model.halt_head is not None and not torch.is_grad_enabled():
+            #: Inference only: leave the loop when the next pass is predicted to save less
+            #: than the threshold. The host read is deliberate; a captured step never sees it.
+            with torch.no_grad():
+                predicted = float(torch.tanh(model.halt_head(h.reshape(-1, h.shape[-1]))).mean())
+            if predicted < model.config.loop_halt_threshold:
+                break
         if before is not None:
             moved = float((h - before).norm() / (before.norm() + 1e-6))
             if moved < stop:

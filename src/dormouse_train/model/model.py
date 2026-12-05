@@ -137,6 +137,7 @@ class DormouseModel(nn.Module):
         self.pass_states: list[torch.Tensor] = []
         #: Reads the loop's trajectory; only built when the config asks for it.
         self.pass_attention = loops.PassAttention(config.d_model) if config.pass_attention else None
+        self.halt_head = nn.Linear(config.d_model, 1) if config.loop_halt_head else None
         if config.loop_pass_mix:
             #: A learned, zero-initialised mixing over earlier passes. Twelve by twelve
             #: numbers buy the same "read the trajectory" ability that attention over the
@@ -273,6 +274,33 @@ class DormouseModel(nn.Module):
                 for state in self.pass_states[-1:]:
                     piece = loops.distill(self.head, final, state, chunk)
                     value = value + coefficient * piece
+            if self.pass_states and self.halt_head is not None:
+                #: The head predicts the loss a pass will save, and is trained on the gain
+                #: that was actually measured. At inference it is the exit criterion: stop
+                #: when the predicted gain falls under the threshold.
+                gains = []
+                with torch.no_grad():
+                    for state in self.pass_states:
+                        flat = state.reshape(-1, self.config.d_model)
+                        gains.append(
+                            float(
+                                chunked_loss(
+                                    self.head, flat, y.reshape(-1), weights=weights, chunk=chunk
+                                )
+                            )
+                        )
+                predicted = [
+                    torch.tanh(self.halt_head(state.reshape(-1, self.config.d_model))).mean()
+                    for state in self.pass_states[:-1]
+                ]
+                if len(gains) > 1:
+                    target = torch.tensor(
+                        [gains[i] - gains[i + 1] for i in range(len(gains) - 1)],
+                        device=value.device,
+                    )
+                    value = value + self.config.loop_halt_weight * torch.nn.functional.mse_loss(
+                        torch.stack(predicted), target
+                    )
             if self.pass_states and self.config.loop_loss_weight:
                 #: Every pass carries the same target, so a pass that does not improve the
                 #: answer costs loss. This is what makes extra passes monotone at inference.

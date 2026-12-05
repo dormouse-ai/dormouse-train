@@ -777,3 +777,19 @@ def test_pass_mix_is_the_plain_loop_at_initialisation(tmp_path) -> None:
     model = DormouseModel(config.model)
     assert model.pass_mix is not None
     assert model.pass_mix.abs().max() == 0
+
+
+def test_halt_head_predicts_from_the_configured_flag(tmp_path) -> None:
+    """An exit mechanism that the parser never turns on is not an exit mechanism."""
+    from dormouse_train.config_load import load_config
+    from dormouse_train.model.model import DormouseModel
+
+    body = Path("configs/train_v2_sparse.toml").read_text()
+    body = body.replace('out = "runs/v2_sparse"', f'out = "{tmp_path}/run"')
+    body = body.replace("[model]", "[model]\nloop_halt_head = true", 1)
+    path = tmp_path / "c.toml"
+    path.write_text(body)
+    config = load_config(path)
+    model = DormouseModel(config.model)
+    assert model.halt_head is not None
+    assert config.model.loop_halt_weight == 0.1

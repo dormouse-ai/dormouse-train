@@ -424,6 +424,15 @@ def load_config(path: str | Path) -> Config:
             vision_tokens=(
                 _int(model, "model", "vision_tokens") if "vision_tokens" in model else 0
             ),
+            loop_halt_head=(
+                _bool(model, "model", "loop_halt_head") if "loop_halt_head" in model else False
+            ),
+            loop_halt_weight=_float(model, "model", "loop_halt_weight")
+            if "loop_halt_weight" in model
+            else 0.1,
+            loop_halt_threshold=_float(model, "model", "loop_halt_threshold")
+            if "loop_halt_threshold" in model
+            else 0.0,
             loop_pass_mix=(
                 _bool(model, "model", "loop_pass_mix") if "loop_pass_mix" in model else False
             ),
