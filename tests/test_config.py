@@ -230,11 +230,11 @@ def test_the_loop_slots_are_parsed(tmp_path: Path) -> None:
     assert config.model.loop_log_pass_loss is True
 
 
-@pytest.mark.parametrize("loop", [{"loop_passes": 0}, {"loop_passes": 9}])
-def test_a_loop_pass_count_outside_one_to_eight_is_refused(
+@pytest.mark.parametrize("loop", [{"loop_passes": 0}, {"loop_passes": 65}])
+def test_a_loop_pass_count_outside_one_to_sixty_four_is_refused(
     tmp_path: Path, loop: dict[str, object]
 ) -> None:
-    with pytest.raises(ValueError, match=r"loop_passes must be in \[1, 8\]"):
+    with pytest.raises(ValueError, match=r"loop_passes must be in \[1, 64\]"):
         load_config(write_config(tmp_path, loop=loop))
 
 
