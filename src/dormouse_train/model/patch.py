@@ -95,7 +95,9 @@ class Patcher(nn.Module):
         batch, length = boundaries.shape
         width = hidden.shape[-1]
         marks = boundaries.to(torch.int64).cumsum(dim=1) - 1
-        count = int(marks.max().item()) + 1
+        #: The patch count is fixed by construction, so it comes from the mask, not from a
+        #: host read of the tensor.
+        count = int(boundaries[0].sum())
         out = hidden.new_zeros((batch, count, width))
         out.scatter_add_(1, marks.unsqueeze(-1).expand(-1, -1, width), hidden)
         sizes = torch.zeros((batch, count), device=hidden.device).scatter_add_(
