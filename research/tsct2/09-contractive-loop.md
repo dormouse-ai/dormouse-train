@@ -55,3 +55,28 @@ diminishing returns after two.
 - If a residual loop matches the skip-free one at 8 passes, the mechanism is not the form.
 
 Each of these is one run. That is the point of writing it down.
+
+## The equal-FLOPs answer, and it is not flattering
+
+A 12-layer skip-free loop at 8 passes was run against a 96-layer dense stack with one pass,
+same data, same tokens, same step count. The dense arm has eight times the parameters and
+the same per-token compute; the loop arm has eight times the iterations.
+
+| steps | loop, 8 passes | dense, 96 layers | winner |
+|---|---|---|---|
+| 1999 | 2.09 (interpolated) | **1.987** | dense |
+| 3999 | 1.79 | **1.761** | dense |
+| 5999 | 1.507 | **1.487** | dense |
+
+At equal compute the parameters win, by about 0.02 BPB. That is the honest result and it
+matches the literature: loops lose at iso-FLOPs.
+
+What survives is the other comparison, which is the one that matters for our product: at
+equal **file size** eight passes cost nothing extra, while eight times the layers cost eight
+times the bytes. A 26 MB loop and an 8x larger dense model are the same compute per token,
+but only one of them fits the constraint we chose.
+
+So the loop is not a way to beat a bigger model at equal compute. It is a way to spend a
+fixed byte budget on computation instead of on weights. The equal-parameter result already
+showed that (loop2 beat dense by 0.06 BPB at equal tokens), and the depth curve shows passes
+keep paying while the map stays contractive.
