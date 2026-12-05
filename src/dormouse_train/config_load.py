@@ -462,6 +462,7 @@ def load_config(path: str | Path) -> Config:
             loop_depth_min=(
                 _int(model, "model", "loop_depth_min") if "loop_depth_min" in model else 2
             ),
+            tape_cells=_int(model, "model", "tape_cells") if "tape_cells" in model else 0,
             patch_width=(_int(model, "model", "patch_width") if "patch_width" in model else 128),
             patch_size=(_int(model, "model", "patch_size") if "patch_size" in model else 1),
             loop_pass_mix=(

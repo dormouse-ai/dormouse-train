@@ -149,6 +149,7 @@ def run_loop(
         else:
             write = beta if model.config.loop_contract == 1.0 else beta * model.config.loop_contract
             h = fused.residual_scale(h, inner - h, write, counters)
+        h = apply_tape(model, h, counters)
         if model.halt_head is not None and not torch.is_grad_enabled():
             #: Inference only: leave the loop when the next pass is predicted to save less
             #: than the threshold. The host read is deliberate; a captured step never sees it.
@@ -320,58 +321,21 @@ def halt_loss(
     return out
 
 
-def patch_loss(
-    model: Any,
-    x: torch.Tensor,
-    y: torch.Tensor,
-    counters: Any,
-    chunk: int | None,
-) -> torch.Tensor:
-    """Encode each patch, run the global stack over patches, decode the next patch.
+def apply_tape(model: Any, h: torch.Tensor, counters: Counters | None) -> torch.Tensor:
+    """One tape step between loop passes, addressed per position.
 
-    The encoder sees every byte of a patch, so no input is thrown away. The decoder predicts
-    all bytes of the following patch in one pass with a causal mask, so byte `j` conditions on
-    bytes `< j` without a serial loop. The global stack between them is the looped block and
-    may take any number of passes.
+    A token keeps its own cell across passes, so intermediate results live outside the
+    `d_model` numbers of the state itself.
     """
-    size = model.config.patch_size
-    batch, length = x.shape
-    patches = length // size
-    content = x[:, : patches * size].reshape(batch, patches, size)
-
-    positions = model.local_encoder(content)
-    #: The first byte gives the position its identity through the embedding; the encoded
-    #: patch is added to it, so every byte of the patch reaches the global stack.
-    hidden = model.norm(model._hidden(content[:, :, 0], counters, None, None) + positions)
-    step = model.loss_chunk if chunk is None else chunk
-
-    targets = content[:, 1:]
-    logits = model.local_decoder(hidden[:, : targets.shape[1]], targets)
-    total: torch.Tensor = hidden.new_zeros(())
-    for slot in range(size):
-        piece = chunked_loss(
-            _flat_head(model),
-            logits[:, :, slot].reshape(-1, logits.shape[-1]),
-            targets[:, :, slot].reshape(-1),
-            chunk=step,
-        )
-        total = total + piece
-    for aux, coefficient in model._aux:
-        total = total + coefficient * aux
-    out: torch.Tensor = total / size
+    if model.tape is None:
+        return h
+    shape = h.shape
+    flat = h.reshape(-1, shape[-1])
+    if model.tape_state is None:
+        model.tape_state = model.tape.init(flat.shape[0], h.device, h.dtype)
+    weights = model.tape.move(model.tape_state, flat)
+    flat = flat + model.tape.read(model.tape.write(model.tape_state, weights, flat), weights)
+    if counters is not None:
+        counters.count("tape_write")
+    out: torch.Tensor = flat.reshape(shape)
     return out
-
-
-class _Identity(nn.Module):
-    """The decoder already produced logits; this keeps `chunked_loss` on the same path."""
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x
-
-
-def _flat_head(model: Any) -> nn.Module:
-    """A head that passes decoder logits through unchanged."""
-    if not hasattr(model, "_identity_head"):
-        model._identity_head = _Identity()
-    head: nn.Module = model._identity_head
-    return head

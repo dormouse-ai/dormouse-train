@@ -109,6 +109,8 @@ class ModelConfig:
     hi_precision_blocks: int = 0
     #: Bytes covered by one transformer position. One is byte-by-byte; four is the patch
     #: size where the literature reports parity at a quarter of the positions.
+    #: Cells on the loop's external tape; 0 turns the tape off.
+    tape_cells: int = 0
     patch_size: int = 1
     #: Width of the local encoder and decoder that surround the patch positions.
     patch_width: int = 128

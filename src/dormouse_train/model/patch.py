@@ -19,9 +19,12 @@ transformer position and twelve byte predictions, which is where the savings com
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 from torch import nn
+
+from .loss import chunked_loss
 
 __all__ = ["PatchConfig", "Patcher", "Scratchpad"]
 
@@ -192,3 +195,60 @@ class PatchScratch(nn.Module):
         updated = self.cell(self.embed(flat).to(previous.dtype), previous)
         shaped: torch.Tensor = updated.reshape(byte.shape[0], byte.shape[1], -1)
         return self.to_model(shaped), shaped
+
+
+def patch_loss(
+    model: Any,
+    x: torch.Tensor,
+    y: torch.Tensor,
+    counters: Any,
+    chunk: int | None,
+) -> torch.Tensor:
+    """Encode each patch, run the global stack over patches, decode the next patch.
+
+    The encoder sees every byte of a patch, so no input is thrown away. The decoder predicts
+    all bytes of the following patch in one pass with a causal mask, so byte `j` conditions on
+    bytes `< j` without a serial loop. The global stack between them is the looped block and
+    may take any number of passes.
+    """
+    size = model.config.patch_size
+    batch, length = x.shape
+    patches = length // size
+    content = x[:, : patches * size].reshape(batch, patches, size)
+
+    positions = model.local_encoder(content)
+    #: The first byte gives the position its identity through the embedding; the encoded
+    #: patch is added to it, so every byte of the patch reaches the global stack.
+    hidden = model.norm(model._hidden(content[:, :, 0], counters, None, None) + positions)
+    step = model.loss_chunk if chunk is None else chunk
+
+    targets = content[:, 1:]
+    logits = model.local_decoder(hidden[:, : targets.shape[1]], targets)
+    total: torch.Tensor = hidden.new_zeros(())
+    for slot in range(size):
+        piece = chunked_loss(
+            _flat_head(model),
+            logits[:, :, slot].reshape(-1, logits.shape[-1]),
+            targets[:, :, slot].reshape(-1),
+            chunk=step,
+        )
+        total = total + piece
+    for aux, coefficient in model._aux:
+        total = total + coefficient * aux
+    out: torch.Tensor = total / size
+    return out
+
+
+class _Identity(nn.Module):
+    """The decoder already produced logits; this keeps `chunked_loss` on the same path."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x
+
+
+def _flat_head(model: Any) -> nn.Module:
+    """A head that passes decoder logits through unchanged."""
+    if not hasattr(model, "_identity_head"):
+        model._identity_head = _Identity()
+    head: nn.Module = model._identity_head
+    return head

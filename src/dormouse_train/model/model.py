@@ -49,7 +49,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from ..config import ModelConfig, expand_pattern, switch_deepest
-from . import embed, hbit, local, loops
+from . import embed, hbit, local, loops, patch, tape
 from .block import INIT_STD, Block, RMSNorm
 from .delta import DeltaExperts, load_balance_loss
 from .loops import LoopGates
@@ -112,6 +112,7 @@ class DormouseModel(nn.Module):
                 "of them (set mor or mod, not both)",
             )
         self.loop_gates: LoopGates | None = None
+        self.tape = tape.Tape(config.tape_cells, config.d_model) if config.tape_cells else None
         if self.loop_passes > 1:
             if not (0.0 <= config.loop_start_frac < config.loop_end_frac <= 1.0):
                 raise LoudError(
@@ -254,7 +255,7 @@ class DormouseModel(nn.Module):
                     "patch_size > 1 does not take a mask: prompt tokens would be supervised",
                     "run patch mode on pretraining data, or set patch_size = 1 for SFT",
                 )
-            return loops.patch_loss(self, x, y, counters, chunk)
+            return patch.patch_loss(self, x, y, counters, chunk)
         chunk = self.loss_chunk if chunk is None else chunk
         weights = self._target_weights(mask, x)
         chunks = int(self.config.sleep_chunks)
@@ -417,6 +418,7 @@ class DormouseModel(nn.Module):
         self._aux = []
         self._mor_inputs = []
         self.last_recursion_count = None
+        self.tape_state = None
         if counters is not None:
             if self.loop_passes > 1:
                 counters.enable(
@@ -543,6 +545,6 @@ class DormouseModel(nn.Module):
             threshold=self.adaptive_threshold,
             on_pass=on_pass,
         )
-        self._aux.extend((aux, self.mor_aux_coef) for aux in auxes)
+        self._aux += [(aux, self.mor_aux_coef) for aux in auxes]
         self.last_recursion_count = recursions
         return stream
