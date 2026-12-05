@@ -3,9 +3,9 @@
 AdamW keeps two fp32 moments per parameter: 8 bytes that outlive every step and, at
 1B parameters, 9.2 GB of the device budget. The paper quantises each moment to int8
 in blocks of 2048 with one fp32 absmax per block, so both moments cost 2.00 bytes per
-parameter instead of 8 — a 4x cut. A step dequantises the block, applies the AdamW
-update, and quantises the new moments back; `state_bytes` reports what the state
-actually occupies, so the 4x is measured rather than asserted.
+parameter instead of 8 — a 4x cut, exact for sizes that are a multiple of the block and
+proportionally worse for small tensors, which `state_bytes` reports rather than hides. A
+step dequantises the block, applies the AdamW update, and quantises the new moments back.
 
 WHICH ENGINE. `bitsandbytes.optim.AdamW8bit` is used when the package imports and the
 parameters are on CUDA; its quantisation is a kernel, so it is the fast path. On CPU,
@@ -44,7 +44,9 @@ BLOCK_SIZE = 2048
 #: Symmetric int8 range.
 QMAX = 127
 
-#: AdamW8Bit steps since the last read; zeroed by `take_8bit_steps`.
+#: AdamW8Bit steps since the last read; zeroed by `take_8bit_steps` and by
+#: `reset_8bit_steps`, which the trainer calls when a run starts so a second run in one
+#: process does not inherit the first one's count.
 _8bit_steps = 0
 
 
@@ -160,6 +162,12 @@ class AdamW8Bit(Optimizer):
         return loss
 
 
+def reset_8bit_steps() -> None:
+    """Clear the process-wide counter at the start of a run."""
+    global _8bit_steps
+    _8bit_steps = 0
+
+
 def take_8bit_steps() -> int:
     """Return and reset the number of AdamW8Bit steps since the previous read."""
     global _8bit_steps
@@ -181,11 +189,24 @@ def _bnb(params: list[nn.Parameter], lr: float) -> Optimizer | None:
 
 
 def build_8bit(model: nn.Module, config: Config) -> Optimizer:
-    """Build the fused 8-bit optimizer on CUDA, else the block-wise torch one."""
+    """Build the same AdamW that `build_optimizer` builds, with 8-bit moments.
+
+    The arm is meant to be a drop-in for AdamW, so the betas and the decay partition come
+    from the same two definitions; a different beta2 or a decayed token table would make the
+    comparison measure the recipe rather than the quantisation.
+    """
+    from .adana import decay_groups
+    from .muon import ADAMW_BETAS, WEIGHT_DECAY
+
+    decay, no_decay = decay_groups(model)
+    groups: list[dict[str, Any]] = [
+        {"params": decay, "weight_decay": WEIGHT_DECAY},
+        {"params": no_decay, "weight_decay": 0.0},
+    ]
     params = list(model.parameters())
     device = params[0].device if params else torch.device("cpu")
     if device.type == "cuda":
         fused = _bnb(params, config.train.lr)
         if fused is not None:
             return fused
-    return AdamW8Bit(params, lr=config.train.lr)
+    return AdamW8Bit(groups, lr=config.train.lr, betas=ADAMW_BETAS)

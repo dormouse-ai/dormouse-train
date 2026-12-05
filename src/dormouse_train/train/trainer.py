@@ -172,6 +172,11 @@ class Trainer:
                 model, lr=config.train.lr, device=self.device
             )
         else:
+            if config.train.optimizer == "adamw8bit":
+                from ..optim.eightbit import reset_8bit_steps
+
+                #: A second run in one process must not inherit the first one's count.
+                reset_8bit_steps()
             optimizer = build_optimizer(model, config, total)
         engine = type(optimizer).__name__
 
