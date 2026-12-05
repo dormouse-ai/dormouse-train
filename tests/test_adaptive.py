@@ -501,3 +501,31 @@ def test_the_residual_stop_skips_a_converged_pass() -> None:
     with torch.no_grad():
         model(ids, None)
     assert model.config.loop_residual_stop == 10.0
+
+
+def test_per_pass_supervision_adds_a_loss() -> None:
+    """Each extra pass must be supervised, so a pass cannot just perturb the answer."""
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    config = ModelConfig(
+        layers=4,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=8,
+        d_ffn=64,
+        vocab=32768,
+        seq_len=16,
+        loop_passes=3,
+        loop_loss_weight=0.5,
+    )
+    model = DormouseModel(config).train()
+    x = torch.randint(0, 1000, (1, 16))
+    y = torch.randint(0, 1000, (1, 16))
+    total = model.loss(x, y)
+    plain = DormouseModel(ModelConfig(**{**config.__dict__, "loop_loss_weight": 0.0})).train()
+    single = plain.loss(x, y)
+    assert float(total) != float(single)

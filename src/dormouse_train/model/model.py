@@ -132,6 +132,8 @@ class DormouseModel(nn.Module):
         if self.mor:
             self.mor_router = MoRRouter(config.d_model, self.loop_passes)
         self._aux: list[tuple[torch.Tensor, float]] = []
+        #: States at every extra pass, kept only while `loop_loss_weight` supervises them.
+        self.pass_states: list[torch.Tensor] = []
         self._mor_inputs: list[torch.Tensor] = []
         self.last_recursion_count: torch.Tensor | None = None
         self.vision_tokens = int(config.vision_tokens)
@@ -211,6 +213,7 @@ class DormouseModel(nn.Module):
         With `vision`, the `vision_tokens` placeholder positions are never supervised.
         """
         self.last_pass_losses = []
+        self.pass_states = []
         chunk = self.loss_chunk if chunk is None else chunk
         weights = self._target_weights(mask, x)
         chunks = int(self.config.sleep_chunks)
@@ -242,6 +245,17 @@ class DormouseModel(nn.Module):
         if self.training:
             for aux, coefficient in auxes:
                 value = value + coefficient * aux
+            if self.pass_states and self.config.loop_loss_weight:
+                #: Every pass carries the same target, so a pass that does not improve the
+                #: answer costs loss. This is what makes extra passes monotone at inference.
+                weight = self.config.loop_loss_weight
+                for state in self.pass_states:
+                    flat = state.reshape(-1, self.config.d_model)
+                    piece = chunked_loss(
+                        self.head, flat, y.reshape(-1), weights=weights, chunk=chunk
+                    )
+                    value = value + weight * piece
+                self.pass_states = []
         return value
 
     def _sleep_loss(

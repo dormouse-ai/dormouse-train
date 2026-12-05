@@ -78,6 +78,9 @@ class ModelConfig:
     #: Logit bias the trainer moves over the run, so exposure grows gradually.
     loop_bias_start: float = -2.2
     loop_bias_end: float = 2.2
+    #: Supervise every loop pass with its own loss, so a pass must improve the answer
+    #: rather than merely perturb it; `0` trains only the final state.
+    loop_loss_weight: float = 0.0
     #: Stop an inference pass when the relative change of the state falls below this;
     #: `0` runs the configured number of passes regardless. Inference only, no gradient.
     loop_residual_stop: float = 0.0
