@@ -46,6 +46,7 @@ class Checkpoint:
     config: dict[str, Any]
     model: dict[str, Any]
     optimizer: dict[str, Any]
+    param_names: list[str] | None = None
 
 
 def save(
@@ -67,6 +68,9 @@ def save(
         "config": _plain(dataclasses.asdict(config)),
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
+        #: Adam indexes moments by position. Record which parameter each slot belongs to,
+        #: so a later change in construction order is repaired by name, not guessed.
+        "param_names": _optimizer_names(model, optimizer),
     }
     # Write beside the target, then rename: a crash mid-write leaves the previous
     # checkpoint whole instead of a truncated file the run cannot resume from.
@@ -168,35 +172,38 @@ def load(path: str | Path) -> Checkpoint:
     )
 
 
-def _optimizer_order(names: list[str], dims: dict[str, int]) -> list[str]:
-    """The order AdamW sees: decayed matrices first, then tables, gains and biases."""
-    decayed = {
-        n
-        for n in names
-        if dims[n] == 2 and not n.endswith("embed.weight") and not n.endswith("bias")
-    }
-    return [n for n in names if n in decayed] + [n for n in names if n not in decayed]
+def _optimizer_names(model: nn.Module, optimizer: torch.optim.Optimizer) -> list[str]:
+    """The parameter name behind every optimizer slot, in slot order."""
+    by_id = {id(param): name for name, param in model.named_parameters()}
+    names: list[str] = []
+    for group in optimizer.param_groups:
+        for param in group["params"]:
+            names.append(by_id.get(id(param), ""))
+    return names
 
 
 def realign_optimizer(ckpt: Checkpoint, model: nn.Module) -> int:
-    """Reindex the saved optimizer state by parameter *name*.
+    """Reindex saved optimizer slots by parameter name.
 
-    The state is indexed by the optimizer's position, and `ckpt.model` also carries
-    buffers, so neither the state_dict order nor the raw index can be trusted after a
-    change in construction order. Match by name over the parameters the model still has:
-    anything else is a buffer and never had a moment. Returns how many slots moved.
+    Adam pairs a moment with a gradient by position, so a checkpoint written before a
+    change in construction order would hand an embedding's moment to a norm gain. The
+    names are recorded at save time; a checkpoint from before that is left alone and the
+    caller can pass `--reset-optimizer`. Returns how many slots moved.
     """
-    current_dims = {name: int(param.dim()) for name, param in model.named_parameters()}
-    current = _optimizer_order(list(current_dims), current_dims)
-    saved_dims = {
-        name: int(tensor.dim()) for name, tensor in ckpt.model.items() if name in current_dims
-    }
-    saved = _optimizer_order(list(saved_dims), saved_dims)
-    if saved == current:
+    saved = ckpt.param_names
+    if not saved:
         return 0
+    current = [name for name, _ in model.named_parameters()]
     position = {name: index for index, name in enumerate(current)}
     mapping = {old: position[name] for old, name in enumerate(saved) if name in position}
+    if len(mapping) != len(saved):
+        raise LoudError(
+            "checkpoint names do not match the model",
+            "a parameter was renamed or removed; resume with --reset-optimizer",
+        )
     moved = sum(1 for old, new in mapping.items() if old != new)
+    if not moved:
+        return 0
     state = ckpt.optimizer.get("state", {})
     if state:
         ckpt.optimizer["state"] = {mapping.get(int(k), int(k)): v for k, v in state.items()}

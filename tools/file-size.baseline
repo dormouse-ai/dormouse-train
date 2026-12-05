@@ -41,7 +41,7 @@ src/dormouse_train/posttrain/__init__.py	1
 src/dormouse_train/posttrain/es.py	194
 src/dormouse_train/posttrain/reward.py	75
 src/dormouse_train/train/__init__.py	1
-src/dormouse_train/train/checkpoint.py	168
+src/dormouse_train/train/checkpoint.py	205
 src/dormouse_train/train/graph.py	325
 src/dormouse_train/train/health.py	79
 src/dormouse_train/train/schedule.py	72

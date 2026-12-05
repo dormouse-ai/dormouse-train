@@ -171,6 +171,7 @@ def test_realigning_restores_name_order(tmp_path) -> None:
         step=1,
         config={},
         model=saved,
+        param_names=["embed.weight", "norm.weight"],
         optimizer={
             "state": {0: {"exp_avg": torch.zeros(8, 4)}, 1: {"exp_avg": torch.zeros(4, 4)}},
             "param_groups": [{"params": [0, 1]}],
