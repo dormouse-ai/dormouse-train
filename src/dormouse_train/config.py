@@ -78,6 +78,14 @@ class ModelConfig:
     #: Logit bias the trainer moves over the run, so exposure grows gradually.
     loop_bias_start: float = -2.2
     loop_bias_end: float = 2.2
+    #: Delta experts after the loop: capacity through routing, a few percent of extra bytes.
+    delta_experts: int = 0
+    #: Rank of each delta expert.
+    delta_rank: int = 32
+    #: How many experts a token is routed to.
+    delta_topk: int = 1
+    #: Weight of the load-balancing term that keeps the router from collapsing.
+    delta_balance: float = 0.01
     #: Each loop pass reads the whole trajectory through a small attention (Anderson-style
     #: acceleration); costs four `d_model` projections and no sequence-wide work.
     pass_attention: bool = False

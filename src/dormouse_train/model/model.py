@@ -50,6 +50,7 @@ from torch.utils.checkpoint import checkpoint
 from ..config import ModelConfig, expand_pattern, switch_deepest
 from . import embed, hbit, loops
 from .block import INIT_STD, Block, RMSNorm
+from .delta import DeltaExperts, load_balance_loss
 from .loops import LoopGates
 from .loss import LOSS_CHUNK, chunked_loss
 from .mod import MoDBlock
@@ -136,6 +137,11 @@ class DormouseModel(nn.Module):
         self.pass_states: list[torch.Tensor] = []
         #: Reads the loop's trajectory; only built when the config asks for it.
         self.pass_attention = loops.PassAttention(config.d_model) if config.pass_attention else None
+        self.experts = (
+            DeltaExperts(config.d_model, config.delta_experts, config.delta_rank, config.delta_topk)
+            if config.delta_experts
+            else None
+        )
         self._mor_inputs: list[torch.Tensor] = []
         self.last_recursion_count: torch.Tensor | None = None
         self.vision_tokens = int(config.vision_tokens)
@@ -486,6 +492,10 @@ class DormouseModel(nn.Module):
                     h = self._run_mor(h, counters, on_pass)
                 else:
                     h = loops.run_loop(self, h, counters, on_pass)
+        if self.experts is not None:
+            correction, probabilities, _ = self.experts(h)
+            h = h + correction
+            self._aux.append((load_balance_loss(probabilities), self.config.delta_balance))
         return cast(torch.Tensor, self.norm(h))
 
     def _project_vision(

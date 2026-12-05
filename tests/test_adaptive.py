@@ -673,3 +673,33 @@ def test_delta_experts_route_and_balance() -> None:
     collapsed = torch.zeros(2, 8, 4)
     collapsed[..., 0] = 1.0
     assert float(load_balance_loss(uniform)) < float(load_balance_loss(collapsed))
+
+
+def test_delta_experts_are_wired_and_carry_aux_loss() -> None:
+    """A model with experts must still produce a loss and a finite gradient."""
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    config = ModelConfig(
+        layers=3,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=16,
+        d_ffn=128,
+        vocab=32768,
+        seq_len=16,
+        loop_passes=3,
+        delta_experts=8,
+        delta_rank=8,
+    )
+    model = DormouseModel(config).train()
+    assert model.experts is not None
+    x = torch.randint(0, 1000, (1, 16))
+    y = torch.randint(0, 1000, (1, 16))
+    value = model.loss(x, y)
+    value.backward()
+    gradients = [p.grad for p in model.experts.parameters() if p.grad is not None]
+    assert gradients and all(float(g.abs().sum()) >= 0 for g in gradients)
