@@ -95,3 +95,18 @@ weights with half.
   elsewhere (4x cheaper than dense at d=2048, 5x dearer than Monarch).
 - Evolution on post-training: rejection sampling with exact checks, plus evolving the
   compute policy (which pass count solves the task).
+
+## Loop mechanisms, measured at 3000 steps (baseline 1.8854)
+
+| arm | BPB | speed | verdict |
+|---|---|---|---|
+| pass attention | 1.8692 | -19% | better per step, loses per second |
+| pass mixing (mHC, 144 numbers) | 1.9015 | ~0% | worse |
+| per-pass scale and bias | 1.8981 | ~0% | worse |
+| mixing + modulation | 1.8880 | ~0% | level, within noise |
+
+At equal wall-clock the baseline wins: 714 extra steps at its slope reach 1.8145 against
+1.8692 for pass attention. None of the four per-pass mechanisms pays for itself at this
+scale. The plain skip-free loop with per-pass supervision remains the best form.
+
+That is a useful null: the loop's weakness was contraction, not missing per-pass machinery.
