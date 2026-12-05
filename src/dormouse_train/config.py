@@ -86,6 +86,9 @@ class ModelConfig:
     #: (2611.29704) is that including one collapses the gates to small corrections, so the
     #: useful range starts at two.
     loop_depth_min: int = 2
+    #: Passes that receive their own loss. Zero means all of them; a small number keeps the
+    #: gradient and drops the activation memory that blocks a larger batch.
+    loop_loss_passes: int = 0
     #: Delta experts after the loop: capacity through routing, a few percent of extra bytes.
     delta_experts: int = 0
     #: Rank of each delta expert.

@@ -285,7 +285,10 @@ class DormouseModel(nn.Module):
                 #: Every pass carries the same target, so a pass that does not improve the
                 #: answer costs loss. This is what makes extra passes monotone at inference.
                 weight = self.config.loop_loss_weight
-                for state in self.pass_states:
+                #: Only the last few passes need a direct loss. Every state kept alive for a
+                #: loss costs memory, and memory is what forbids batch > 1.
+                keep = self.config.loop_loss_passes or len(self.pass_states)
+                for state in self.pass_states[-keep:]:
                     flat = state.reshape(-1, self.config.d_model)
                     piece = chunked_loss(
                         self.head, flat, y.reshape(-1), weights=weights, chunk=chunk
