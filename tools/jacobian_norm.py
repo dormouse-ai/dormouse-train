@@ -37,7 +37,8 @@ def pass_map(model: DormouseModel, hidden: torch.Tensor, gate: bool = True) -> t
     if not gate or model.loop_gates is None:
         return out
     beta = model.loop_gates.score(hidden, 0).clamp(1e-4, 1.0)
-    return hidden + beta * (out - hidden)
+    gated: torch.Tensor = hidden + beta * (out - hidden)
+    return gated
 
 
 def spectral_norm(model: DormouseModel, hidden: torch.Tensor, iters: int = 8) -> float:
@@ -131,12 +132,12 @@ def main() -> None:
         label = "full update, gate included" if gate else "block map alone"
         print(f"power iteration, {label}: {value:.3f}")
     print("a random probe is a lower bound; the gap is the dimension it missed, not a bug")
-    if norm < 1.0:
-        steady = 1.0 / (1.0 - norm)
-        print(f"contractive: error after L passes <= noise * (1 - {norm:.2f}^L) / (1 - {norm:.2f})")
-        print(f"steady-state amplification at L->inf: {steady:.1f}x per-pass noise")
+    driven = spectral_radius(model, hidden, iters=args.iters, gate=True)
+    if driven < 1.0:
+        steady = 1.0 / (1.0 - driven)
+        print(f"the driven update contracts: steady-state error <= {steady:.1f}x per-pass noise")
     else:
-        print("expansive: a per-pass error grows as the pass count rises")
+        print("the driven update expands: extra passes amplify whatever error is present")
 
 
 if __name__ == "__main__":
