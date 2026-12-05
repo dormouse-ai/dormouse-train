@@ -155,3 +155,40 @@ def run_loop(
         ):
             break
     return h
+
+
+def pass_map(model: Any, hidden: torch.Tensor) -> torch.Tensor:
+    """One traversal of the looped window as a pure map, gates bypassed."""
+    out = hidden
+    for block in model.blocks[model.loop_start : model.loop_end]:
+        if hasattr(block, "run_pure"):
+            out = block.run_pure(out)[0]
+        else:
+            out = block(out)
+    return out
+
+
+def measure_lipschitz(model: Any, device: torch.device, eps: float = 1e-3, seed: int = 0) -> float:
+    """One forward finite difference of the window map, on a fixed probe state."""
+    with torch.no_grad():
+        torch.manual_seed(seed)
+        length = min(32, model.config.seq_len)
+        hidden = torch.randn(1, length, model.config.d_model, device=device) * 0.5
+        direction = torch.randn_like(hidden)
+        direction = direction / (direction.norm() + 1e-12)
+        first = pass_map(model, hidden)
+        second = pass_map(model, hidden + eps * direction)
+        return float((second - first).norm() / eps)
+
+
+def calibrate_lipschitz(model: Any, target: float, device: torch.device) -> float:
+    """Scale every looped block's output so the measured map sits at `target`."""
+    measured = measure_lipschitz(model, device)
+    if measured <= 1e-6:
+        return measured
+    factor = min(1.0, target / measured)
+    if factor < 1.0:
+        for block in model.blocks[model.loop_start : model.loop_end]:
+            if hasattr(block, "pure_scale"):
+                block.pure_scale.mul_(factor ** (1.0 / max(1, model.loop_end - model.loop_start)))
+    return measured

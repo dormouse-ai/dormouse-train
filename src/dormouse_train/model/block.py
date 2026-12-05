@@ -120,6 +120,9 @@ class Block(nn.Module):
                 f"use one of: {', '.join(ATTENTION_KINDS)}",
             )
         write_std = INIT_STD / (2.0 * config.layers) ** 0.5
+        #: Output gain of the pure form; the trainer lowers it until the pass map's
+        #: measured Lipschitz constant is below the target.
+        self.register_buffer("pure_scale", torch.ones(()))
         self.norm1 = RMSNorm(config.d_model)
         self.attn: GQA | KDA
         if kind == "kda":
@@ -198,7 +201,8 @@ class Block(nn.Module):
             attn_out, state = self.attn.run(normed, counters, state0=state0)
         else:
             attn_out, state = self.attn(normed, counters), None
-        return cast(torch.Tensor, self.mlp(self.norm2(attn_out), counters)), state
+        out = self.mlp(self.norm2(attn_out), counters)
+        return cast(torch.Tensor, out * self.pure_scale), state
 
     def project_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """First-pass keys and values for recursive KV sharing (GQA only)."""

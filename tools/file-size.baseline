@@ -23,7 +23,7 @@ src/dormouse_train/model/gqa.py	247
 src/dormouse_train/model/hbit.py	111
 src/dormouse_train/model/kda.py	443
 src/dormouse_train/model/kda_fla.py	48
-src/dormouse_train/model/loops.py	152
+src/dormouse_train/model/loops.py	194
 src/dormouse_train/model/loss.py	53
 src/dormouse_train/model/mod.py	142
 src/dormouse_train/model/model.py	493

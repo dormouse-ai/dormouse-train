@@ -579,3 +579,37 @@ def test_self_distillation_changes_the_loss() -> None:
     x = torch.randint(0, 1000, (1, 16))
     y = torch.randint(0, 1000, (1, 16))
     assert float(with_distill.loss(x, y)) != float(plain.loss(x, y))
+
+
+def test_lipschitz_calibration_lowers_the_measured_constant() -> None:
+    """Calibration must move the map towards the target, not just record it."""
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.loops import calibrate_lipschitz, measure_lipschitz
+    from dormouse_train.model.model import DormouseModel
+
+    model = DormouseModel(
+        ModelConfig(
+            layers=4,
+            d_model=32,
+            n_heads=4,
+            n_kv_heads=2,
+            head_dim=8,
+            d_ffn=64,
+            vocab=32768,
+            seq_len=16,
+            loop_passes=2,
+            loop_no_skip=True,
+        )
+    ).eval()
+    device = torch.device("cpu")
+    for block in model.blocks[model.loop_start : model.loop_end]:
+        if hasattr(block, "pure_scale"):
+            block.pure_scale.fill_(4000.0)
+    before = measure_lipschitz(model, device, seed=3)
+    assert before > 0.05, f"the probe must start above the target, got {before}"
+    for _ in range(8):
+        calibrate_lipschitz(model, before / 4.0, device)
+    after = measure_lipschitz(model, device, seed=3)
+    assert after < before

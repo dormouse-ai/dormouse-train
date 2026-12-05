@@ -87,6 +87,11 @@ class ModelConfig:
     #: Stop an inference pass when the relative change of the state falls below this;
     #: `0` runs the configured number of passes regardless. Inference only, no gradient.
     loop_residual_stop: float = 0.0
+    #: Keep the pure window's measured Lipschitz constant at or below this value by
+    #: scaling the block output every `loop_lipschitz_every` steps; `0` disables it.
+    loop_lipschitz: float = 0.0
+    #: Steps between two Lipschitz calibrations.
+    loop_lipschitz_every: int = 200
     #: Run the looped window as a pure map (`mlp(norm(attn(norm(x))))`) with no skips, the
     #: only form whose Jacobian can be bounded below one.
     loop_no_skip: bool = False

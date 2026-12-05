@@ -461,6 +461,15 @@ class Trainer:
                     loss=round(loss, 6),
                     bpb=round(bpb(loss, self.heldout_bytes), 6),
                 )
+            if (
+                config.model.loop_lipschitz
+                and done % config.model.loop_lipschitz_every == 0
+                and config.model.loop_no_skip
+            ):
+                from ..model.loops import calibrate_lipschitz
+
+                measured = calibrate_lipschitz(model, config.model.loop_lipschitz, self.device)
+                journal.write("lipschitz", step=done, measured=round(measured, 4))
             if done % config.train.ckpt_every == 0 or done == total:
                 save(
                     checkpoint_path,
