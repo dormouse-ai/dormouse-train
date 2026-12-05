@@ -35,6 +35,11 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--config", type=Path, required=True)
     train.add_argument("--steps", type=int, default=None, help="absolute step budget")
     train.add_argument("--resume", action="store_true", help="continue from ckpt.pt")
+    train.add_argument(
+        "--reset-optimizer",
+        action="store_true",
+        help="resume the weights but start AdamW moments fresh; costs about 1000 steps",
+    )
     train.add_argument("--device", default=DEFAULT_DEVICE)
     train.add_argument("--init-from", type=Path, default=None, help="warm start from ckpt.pt")
     health = commands.add_parser("health")
@@ -136,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             device=args.device,
             steps=args.steps,
             resume=args.resume,
+            reset_optimizer=args.reset_optimizer,
             init_from=args.init_from,
         ).run()
         return 0

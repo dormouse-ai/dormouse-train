@@ -148,3 +148,37 @@ def test_a_checkpoint_loads_with_the_safe_loader(tmp_path: Path) -> None:
     payload = torch.load(path, map_location="cpu", weights_only=True)
     assert payload["step"] == 3
     assert all(not hasattr(value, "read_text") for value in payload["config"].values())
+
+
+def test_realigning_restores_name_order(tmp_path) -> None:
+    """A checkpoint written under a different construction order must be repaired by name."""
+    import torch
+    from torch import nn
+
+    from dormouse_train.train.checkpoint import Checkpoint, realign_optimizer
+
+    class Reordered(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.norm = nn.Linear(4, 4, bias=False)
+            self.embed = nn.Embedding(8, 4)
+
+    model = Reordered()
+    # saved order: embed then norm; current order: norm then embed
+    saved = {"embed.weight": torch.zeros(8, 4), "norm.weight": torch.zeros(4, 4)}
+    ckpt = Checkpoint(
+        version=2,
+        step=1,
+        config={},
+        model=saved,
+        optimizer={
+            "state": {0: {"exp_avg": torch.zeros(8, 4)}, 1: {"exp_avg": torch.zeros(4, 4)}},
+            "param_groups": [{"params": [0, 1]}],
+        },
+    )
+    model.norm.weight.data.zero_()
+    moved = realign_optimizer(ckpt, model)
+    assert moved == 2
+    order = [name for name, _ in model.named_parameters()]
+    assert order == ["norm.weight", "embed.weight"]
+    assert tuple(ckpt.optimizer["state"][order.index("embed.weight")]["exp_avg"].shape) == (8, 4)

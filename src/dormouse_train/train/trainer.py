@@ -34,7 +34,7 @@ from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from ..model import fused
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
-from .checkpoint import FILENAME, load, save, truncate_journal
+from .checkpoint import FILENAME, load, realign_optimizer, save, truncate_journal
 from .graph import GraphStep
 from .schedule import lr_at
 from .steering import HallucinationSteering
@@ -98,6 +98,7 @@ class Trainer:
         device: torch.device | str | None = None,
         steps: int | None = None,
         resume: bool = False,
+        reset_optimizer: bool = False,
         init_from: str | Path | None = None,
     ) -> None:
         """Bind one config; `steps` overrides the budget, `resume` continues `ckpt.pt`.
@@ -106,6 +107,8 @@ class Trainer:
         optimizer state or step count, which is what pretrain → SFT is.
         """
         self.config = config
+        #: Resume the weights but rebuild AdamW's moments; see `--reset-optimizer`.
+        self.reset_optimizer = reset_optimizer
         #: The held-out split's own bytes per token, not the training stream's: they
         #: differ by 3.3% on the 100M mix, which is 3.3% on every reported BPB.
         self.heldout_bytes = heldout_bytes_per_token(
@@ -205,7 +208,19 @@ class Trainer:
                     "new run in another directory",
                 )
             model.load_state_dict(checkpoint.model)
-            optimizer.load_state_dict(checkpoint.optimizer)
+            if self.reset_optimizer:
+                #: Escape hatch for a checkpoint whose moment order cannot be trusted:
+                #: AdamW's second moment re-converges within about 1000 steps.
+                print("checkpoint: moments reset on request")
+                moved = 0
+                skip_load = True
+            else:
+                skip_load = False
+                moved = realign_optimizer(checkpoint, model)
+            if moved:
+                print(f"checkpoint: realigned {moved} optimizer slots by parameter name")
+            if not skip_load:
+                optimizer.load_state_dict(checkpoint.optimizer)
             if config.train.cuda_graph:
                 #: `load_state_dict` restores a float rate from a checkpoint written by
                 #: the eager path, and capturable AdamW divides by a device tensor; the

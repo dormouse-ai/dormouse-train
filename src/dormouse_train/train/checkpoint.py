@@ -166,3 +166,40 @@ def load(path: str | Path) -> Checkpoint:
         model=cast(dict[str, Any], raw["model"]),
         optimizer=cast(dict[str, Any], raw["optimizer"]),
     )
+
+
+def _optimizer_order(names: list[str], dims: dict[str, int]) -> list[str]:
+    """The order AdamW sees: decayed matrices first, then tables, gains and biases."""
+    decayed = {
+        n
+        for n in names
+        if dims[n] == 2 and not n.endswith("embed.weight") and not n.endswith("bias")
+    }
+    return [n for n in names if n in decayed] + [n for n in names if n not in decayed]
+
+
+def realign_optimizer(ckpt: Checkpoint, model: nn.Module) -> int:
+    """Reindex the saved optimizer state by parameter *name*.
+
+    The state is indexed by the optimizer's position, and `ckpt.model` also carries
+    buffers, so neither the state_dict order nor the raw index can be trusted after a
+    change in construction order. Match by name over the parameters the model still has:
+    anything else is a buffer and never had a moment. Returns how many slots moved.
+    """
+    current_dims = {name: int(param.dim()) for name, param in model.named_parameters()}
+    current = _optimizer_order(list(current_dims), current_dims)
+    saved_dims = {
+        name: int(tensor.dim()) for name, tensor in ckpt.model.items() if name in current_dims
+    }
+    saved = _optimizer_order(list(saved_dims), saved_dims)
+    if saved == current:
+        return 0
+    position = {name: index for index, name in enumerate(current)}
+    mapping = {old: position[name] for old, name in enumerate(saved) if name in position}
+    moved = sum(1 for old, new in mapping.items() if old != new)
+    state = ckpt.optimizer.get("state", {})
+    if state:
+        ckpt.optimizer["state"] = {mapping.get(int(k), int(k)): v for k, v in state.items()}
+    for group in ckpt.optimizer.get("param_groups", []):
+        group["params"] = [mapping.get(int(i), int(i)) for i in group.get("params", [])]
+    return moved
