@@ -19,7 +19,7 @@ at `../dormouse-kernels` and run `make install-kernels`.
 
 `make check` must pass before a pull request. It runs:
 
-- `tools/file-size.sh`: source files stay under 550 lines and under 120% of their recorded
+- `tools/file-size.sh`: source files stay under 600 lines and under 120% of their recorded
   baseline.
 - `tools/anti_slop.py`: no `.item()` or `data_ptr` in the training path.
 - `ruff check`, `ruff format --check`, and strict `mypy`.

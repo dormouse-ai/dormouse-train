@@ -51,7 +51,7 @@ step count. `health` exits 1 when the journal stops moving.
 
 ## Invariants the engine enforces
 
-- File-size ratchet: no source file above 550 lines, and no file above 10 baseline lines may
+- File-size ratchet: no source file above 600 lines, and no file above 10 baseline lines may
   grow more than 20%.
 - Anti-slop AST gate: the training path may not call `.item()` or touch `data_ptr`, both of
   which serialize a step. Tests and tools are exempt.

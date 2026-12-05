@@ -14,6 +14,8 @@ tagged on `main`.
   supervision (`loop_loss_passes`), random depth from two passes, pass attention, pass
   mixing, bounded per-pass scale and bias, a learned halt head, self-distillation,
   residual stop, Lipschitz calibration, and a per-matrix spectral cap.
+- `loop_stagger` asks pass `p` for the token `p` steps ahead, so later passes stop solving
+  the same next-token problem as the first.
 - Delta experts: 32 rank-32 low-rank corrections on the shared weights, top-1 routing, and
   a load-balancing term.
 - An external tape between loop passes, with content addressing, plus copy, reverse, and
@@ -34,8 +36,11 @@ tagged on `main`.
 ### Changed
 
 - The config parser now reads `delta_experts` and `pass_attention`, which the model had
-  been reading while the loader silently left them at their defaults.
+  been reading while the loader silently left them at their defaults. It also reads
+  `loop_loss_weight`, `loop_self_distill`, `loop_spectral`, and `loop_loss_passes`, which
+  had been declared on the model but never read from the TOML.
 - A loop may run up to 64 passes; the limit is validated at config load.
+- The source file cap is 600 lines (from 550), with the same 120% growth ratchet.
 - The flagship config moved to 3 shared blocks x 12 passes with 32 delta experts. The
   100M hybrid configs remain for comparison.
 - 8-bit AdamW builds the same betas and decay partition as AdamW, so an A/B measures
@@ -48,6 +53,8 @@ tagged on `main`.
 
 - The captured CUDA graph decides finiteness before scrubbing gradients, so a NaN batch is
   skipped rather than turned into a zero update.
+- The tape keeps its written bank between passes instead of reading and dropping it, so a
+  pass no longer addresses an empty tape. `tape_cells` with a single pass is refused.
 - The pure block scale stays out of the state dict, so older checkpoints load unchanged.
 - Patch mode carries delta-expert and MoD auxiliary losses, feeds the encoded patch into the
   global stack rather than adding it to the output, and refuses losses or masks it cannot
