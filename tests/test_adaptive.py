@@ -703,3 +703,18 @@ def test_delta_experts_are_wired_and_carry_aux_loss() -> None:
     value.backward()
     gradients = [p.grad for p in model.experts.parameters() if p.grad is not None]
     assert gradients and all(float(g.abs().sum()) >= 0 for g in gradients)
+
+
+def test_delta_experts_parse_from_the_config(tmp_path) -> None:
+    """A key that is not parsed is a config that silently does nothing."""
+    from dormouse_train.config_load import load_config
+
+    source = (tmp_path / "c.toml").write_text(
+        open("configs/depth_c3x12_sparse.toml")
+        .read()
+        .replace('out = "runs/depth_c3x12_sparse"', f'out = "{tmp_path}/run"')
+    )
+    del source
+    config = load_config(tmp_path / "c.toml")
+    assert config.model.delta_experts == 32
+    assert config.model.delta_rank == 32

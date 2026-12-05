@@ -419,6 +419,14 @@ def load_config(path: str | Path) -> Config:
             vision_tokens=(
                 _int(model, "model", "vision_tokens") if "vision_tokens" in model else 0
             ),
+            delta_experts=(
+                _int(model, "model", "delta_experts") if "delta_experts" in model else 0
+            ),
+            delta_rank=(_int(model, "model", "delta_rank") if "delta_rank" in model else 32),
+            delta_topk=(_int(model, "model", "delta_topk") if "delta_topk" in model else 1),
+            delta_balance=(
+                _float(model, "model", "delta_balance") if "delta_balance" in model else 0.01
+            ),
         ),
         data=DataConfig(
             train=_path(data, "data", "train"),
