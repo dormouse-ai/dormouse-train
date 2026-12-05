@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, cite it as below."
+title: "dormouse-train"
+abstract: "Training engine for dormouse models: a skip-free loop, delta experts, and ternary weights."
+authors:
+  - family-names: Dernovski
+    given-names: Arseniy
+    email: arseniydernovski@waifu.club
+repository-code: "https://github.com/dormouse-ai/dormouse-train"
+url: "https://github.com/dormouse-ai/dormouse-train"
+license: Apache-2.0
+version: 0.2.0
+date-released: "2026-12-06"
+type: software
+keywords:
+  - language model
+  - training
+  - PyTorch
+  - ternary weights

@@ -288,9 +288,26 @@ requires-dist = [
 provides-extras = ["dev"]
 
 [[package]]
-name = "dormouse-train"
+name = "dormouse-kernels"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "../dormouse-kernels" }
+dependencies = [
+    { name = "numpy" },
+    { name = "torch" },
+    { name = "triton" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "torch", specifier = ">=2.15" },
+    { name = "triton", specifier = ">=3.9" },
+]
+
+[[package]]
+name = "dormouse-train"
+version = "0.2.0"
+source = { editable = "." }
 dependencies = [
     { name = "dormouse-core" },
     { name = "numpy" },
@@ -305,10 +322,14 @@ dev = [
     { name = "pytest-cov" },
     { name = "ruff" },
 ]
+kernels = [
+    { name = "dormouse-kernels" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "dormouse-core", editable = "../core" },
+    { name = "dormouse-kernels", marker = "extra == 'kernels'", editable = "../dormouse-kernels" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.18" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
@@ -317,7 +338,7 @@ requires-dist = [
     { name = "tokenizers", specifier = ">=0.23" },
     { name = "torch", specifier = ">=2.9" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["dev", "kernels"]
 
 [[package]]
 name = "filelock"

@@ -1,8 +1,14 @@
-PYTHON ?= ../app/.venv/bin/python
-GPU ?= ../app/.venv-cuda/bin/python
+PYTHON ?= .venv/bin/python
 export PYTHONPATH := src:../core/src:../dormouse-kernels/src
 
-.PHONY: check test smoke
+.PHONY: install install-kernels check test smoke repro
+
+install:
+	uv sync --extra dev
+
+#: The fused Triton path lives in dormouse-kernels, a separate repository.
+install-kernels:
+	uv sync --extra dev --extra kernels
 
 check:
 	bash tools/file-size.sh

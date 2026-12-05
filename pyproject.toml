@@ -1,19 +1,18 @@
 [project]
 name = "dormouse-train"
-version = "0.1.0"
-description = "Clean training engine for dormouse models"
-license = { text = "Apache-2.0" }
+version = "0.2.0"
+description = "Training engine for dormouse models"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 readme = "README.md"
 authors = [{ name = "Arseniy Dernovski", email = "arseniydernovski@waifu.club" }]
 classifiers = [
-  "License :: OSI Approved :: Apache Software License",
   "Programming Language :: Python :: 3.13",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 requires-python = ">=3.13"
 dependencies = [
   "dormouse-core",
-  "dormouse-kernels",
   "numpy>=2.0",
   "tokenizers>=0.23",
   "torch>=2.9",
@@ -29,9 +28,19 @@ dev = [
   "pytest-cov>=6.0",
   "ruff>=0.14",
 ]
+#: The fused Triton path is optional: without it the engine uses the eager path.
+kernels = ["dormouse-kernels"]
 
 [project.urls]
 Homepage = "https://github.com/dormouse-ai/dormouse-train"
+Issues = "https://github.com/dormouse-ai/dormouse-train/issues"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.uv.sources]
 dormouse-core = { path = "../core", editable = true }

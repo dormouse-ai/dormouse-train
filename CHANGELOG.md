@@ -3,6 +3,72 @@
 All notable changes to `dormouse-train`. Format follows Keep a Changelog; versions are
 tagged on `main`.
 
+## [0.2.0] — 2026-12-06
+
+### Added
+
+- Skip-free loop form: `loop_no_skip` runs the looped window as a pure map without the
+  residual identity, and `loop_form = "pure"` replaces the state on every pass. The
+  released model runs 3 shared blocks for 12 passes.
+- Loop supervision and inference controls: per-pass loss (`loop_loss_weight`), last-k pass
+  supervision (`loop_loss_passes`), random depth from two passes, pass attention, pass
+  mixing, bounded per-pass scale and bias, a learned halt head, self-distillation,
+  residual stop, Lipschitz calibration, and a per-matrix spectral cap.
+- Delta experts: 32 rank-32 low-rank corrections on the shared weights, top-1 routing, and
+  a load-balancing term.
+- An external tape between loop passes, with content addressing, plus copy, reverse, and
+  sort probes. Reverse is a recorded negative result.
+- Quantisation arms: native ternary, INT4, FP4 (E2M1), TSCT-M with 4-bit factors and a
+  factored token table, BitNet v2 rotated INT4 activations, and leading blocks kept at
+  higher precision. Straight-through estimators are functorch-compatible.
+- Adaptive byte patching: coding-rate boundaries, a hierarchical patcher, a local encoder
+  and decoder around the patch positions, a patch scratchpad, and one byte alphabet for
+  text, image, and audio.
+- Optimizer state realignment by parameter name on resume, `--reset-optimizer`, and a
+  version-1 checkpoint migration tool.
+- A model file budget (`train.max_file_mb`) and `python -m dormouse_train.model.bits`,
+  which reports parameter buckets and file size for a config before training.
+- Study tools: pass sweep, Jacobian norm with power iteration, quantisation error,
+  sensitivity map, and the deploy quality chain.
+
+### Changed
+
+- The config parser now reads `delta_experts` and `pass_attention`, which the model had
+  been reading while the loader silently left them at their defaults.
+- A loop may run up to 64 passes; the limit is validated at config load.
+- The flagship config moved to 3 shared blocks x 12 passes with 32 delta experts. The
+  100M hybrid configs remain for comparison.
+- 8-bit AdamW builds the same betas and decay partition as AdamW, so an A/B measures
+  quantisation rather than a different recipe.
+- Per-parameter byte accounting is exact only for block-aligned sizes; the reported figure
+  says so.
+- A new run resets the step counter instead of inheriting a stale journal value.
+
+### Fixed
+
+- The captured CUDA graph decides finiteness before scrubbing gradients, so a NaN batch is
+  skipped rather than turned into a zero update.
+- The pure block scale stays out of the state dict, so older checkpoints load unchanged.
+- Patch mode carries delta-expert and MoD auxiliary losses, feeds the encoded patch into the
+  global stack rather than adding it to the output, and refuses losses or masks it cannot
+  apply.
+- Boundary scoring uses the cost of the next byte instead of a self-prediction.
+
+## [0.1.2] — 2026-12-04
+
+### Added
+
+- Checkpoint schema version 2: the config travels as plain data so `weights_only=True` can
+  read the file. `tools/migrate_checkpoint.py` converts a version-1 checkpoint.
+
+### Fixed
+
+- The NaN guard test used a disconnected loss and passed with the guard removed. It now
+  uses a model-connected NaN, and a mutation check fails without the guard.
+- The captured step masks gradients on both loss finiteness and gradient finiteness.
+- `health` tolerates malformed journal lines instead of crashing in the tool that reports
+  problems.
+
 ## [0.1.1] — 2026-12-04
 
 ### Added
