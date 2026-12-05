@@ -100,6 +100,8 @@ def run_loop(
     adaptive = model.adaptive_loop and not torch.is_grad_enabled()
     stop = model.config.loop_residual_stop
     history: list[torch.Tensor] = [h] if model.pass_attention is not None else []
+    if model.config.loop_pass_mix:
+        history = [h]
     for pass_index in range(model.loop_passes - 1):
         if stop and not torch.is_grad_enabled():
             #: Inference-only: a pass that moves the state by less than `stop` has
@@ -124,6 +126,10 @@ def run_loop(
         start = h
         if model.pass_attention is not None:
             start = h + model.pass_attention(h, history)
+        if model.config.loop_pass_mix:
+            seen = torch.stack(history)
+            weights = torch.tanh(model.pass_mix[pass_index, : len(history)])
+            start = start + torch.tensordot(weights, seen, dims=1)
         if model.config.loop_pass_film:
             scale = 1.0 + 0.1 * torch.tanh(model.pass_scale[pass_index])
             start = start * scale + 0.1 * torch.tanh(model.pass_shift[pass_index])
@@ -145,7 +151,7 @@ def run_loop(
             moved = float((h - before).norm() / (before.norm() + 1e-6))
             if moved < stop:
                 break
-        if model.pass_attention is not None:
+        if model.pass_attention is not None or model.config.loop_pass_mix:
             history.append(h)
         passes = pass_index + 1
         if on_pass is not None:

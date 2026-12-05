@@ -761,3 +761,19 @@ def test_pass_film_is_identity_at_initialisation(tmp_path) -> None:
     model = DormouseModel(config.model)
     assert model.pass_scale.abs().max() == 0
     assert model.pass_shift.abs().max() == 0
+
+
+def test_pass_mix_is_the_plain_loop_at_initialisation(tmp_path) -> None:
+    """A mixing matrix at zero must leave the state untouched, or the arm is not comparable."""
+    from dormouse_train.config_load import load_config
+    from dormouse_train.model.model import DormouseModel
+
+    body = Path("configs/train_v2_sparse.toml").read_text()
+    body = body.replace('out = "runs/v2_sparse"', f'out = "{tmp_path}/run"')
+    body = body.replace("[model]", "[model]\nloop_pass_mix = true", 1)
+    path = tmp_path / "c.toml"
+    path.write_text(body)
+    config = load_config(path)
+    model = DormouseModel(config.model)
+    assert model.pass_mix is not None
+    assert model.pass_mix.abs().max() == 0

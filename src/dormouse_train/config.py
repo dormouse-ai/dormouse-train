@@ -95,6 +95,8 @@ class ModelConfig:
     pass_attention: bool = False
     #: Bounded per-pass scale and bias, so a shared block can differ between passes.
     loop_pass_film: bool = False
+    #: Learned mixing over earlier passes: the mHC idea at 144 numbers per model.
+    loop_pass_mix: bool = False
     #: Distill the converged pass's own distribution into the earlier passes (KL), so a
     #: shallow pass learns to imitate the deep one; no external teacher is involved.
     loop_self_distill: float = 0.0

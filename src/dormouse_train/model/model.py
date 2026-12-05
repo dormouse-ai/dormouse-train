@@ -137,6 +137,11 @@ class DormouseModel(nn.Module):
         self.pass_states: list[torch.Tensor] = []
         #: Reads the loop's trajectory; only built when the config asks for it.
         self.pass_attention = loops.PassAttention(config.d_model) if config.pass_attention else None
+        if config.loop_pass_mix:
+            #: A learned, zero-initialised mixing over earlier passes. Twelve by twelve
+            #: numbers buy the same "read the trajectory" ability that attention over the
+            #: history buys for a full head's cost, and at zero it is the plain loop.
+            self.pass_mix = nn.Parameter(torch.zeros(config.loop_passes, config.loop_passes))
         if config.loop_pass_film:
             #: A shared block computes one function at every pass. A bounded per-pass scale
             #: and bias let the same weights behave differently at pass 1 and pass 12 for
