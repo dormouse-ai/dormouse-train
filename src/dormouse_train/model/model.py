@@ -139,6 +139,9 @@ class DormouseModel(nn.Module):
         #: Reads the loop's trajectory; only built when the config asks for it.
         self.pass_attention = loops.PassAttention(config.d_model) if config.pass_attention else None
         self.halt_head = nn.Linear(config.d_model, 1) if config.loop_halt_head else None
+        if config.patch_size > 1:
+            #: Each byte of a patch reads the same hidden state through its own offset.
+            self.slot_embed = nn.Parameter(torch.zeros(config.patch_size, config.d_model))
         if config.loop_pass_mix:
             #: A learned, zero-initialised mixing over earlier passes. Twelve by twelve
             #: numbers buy the same "read the trajectory" ability that attention over the
@@ -239,6 +242,8 @@ class DormouseModel(nn.Module):
         """
         self.last_pass_losses = []
         self.pass_states = []
+        if self.config.patch_size > 1:
+            return loops.patch_loss(self, x, y, counters, chunk)
         chunk = self.loss_chunk if chunk is None else chunk
         weights = self._target_weights(mask, x)
         chunks = int(self.config.sleep_chunks)

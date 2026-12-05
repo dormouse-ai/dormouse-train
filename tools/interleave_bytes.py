@@ -18,10 +18,15 @@ from pathlib import Path
 EOS = 0
 
 
-def documents(path: Path):
-    """Yield one NUL-terminated document at a time."""
+def documents(path: Path, start_frac: float = 0.0):
+    """Yield one NUL-terminated document at a time, optionally from a later offset."""
     buffer = bytearray()
     with path.open("rb") as handle:
+        if start_frac > 0.0:
+            #: A held-out split reads from the tail of every source, so it cannot share a
+            #: document with the training stream by accident.
+            handle.seek(int(path.stat().st_size * start_frac))
+            handle.readline()
         while True:
             chunk = handle.read(1 << 20)
             if not chunk:
@@ -47,6 +52,13 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--gb", type=float, default=10.0)
     parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--start-frac", type=float, default=0.0)
+    parser.add_argument(
+        "--dtype",
+        default="uint16",
+        choices=["uint8", "uint16"],
+        help="uint16 lets the existing token loader read the stream unchanged",
+    )
     args = parser.parse_args()
 
     manifest = json.loads((args.data / "manifest.json").read_text())
@@ -58,13 +70,16 @@ def main() -> None:
     if not sources:
         raise SystemExit("no source files found")
 
-    generators = [(name, share, documents(path)) for name, share, path in sources]
+    generators = [(name, share, documents(path, args.start_frac)) for name, share, path in sources]
     weights = [share for _, share, _ in generators]
     rng = random.Random(args.seed)
     target = int(args.gb * 1e9)
     written = 0
     counts = {name: 0 for name, _, _ in generators}
 
+    import numpy as np
+
+    code = np.uint16 if args.dtype == "uint16" else np.uint8
     with args.out.open("wb") as handle:
         while written < target:
             name, _, gen = rng.choices(generators, weights=weights, k=1)[0]
@@ -77,8 +92,8 @@ def main() -> None:
                 if not generators:
                     break
                 continue
-            handle.write(payload)
-            handle.write(bytes([EOS]))
+            handle.write(np.frombuffer(payload, dtype=np.uint8).astype(code).tobytes())
+            handle.write(np.array([EOS], dtype=code).tobytes())
             written += len(payload) + 1
             counts[name] += 1
 

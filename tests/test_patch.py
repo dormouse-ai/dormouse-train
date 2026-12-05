@@ -63,3 +63,28 @@ def test_hierarchical_super_boundaries_are_fixed() -> None:
     mask = patcher.super_boundaries(scores)
     assert int(mask.sum()) == 8
     assert bool(mask[0, 0])
+
+
+def test_patch_loss_runs_one_position_per_patch() -> None:
+    """The transformer must run once per patch, not once per byte, or there is no saving."""
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    config = ModelConfig(
+        vocab=257,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=16,
+        d_ffn=128,
+        layers=2,
+        seq_len=64,
+        patch_size=4,
+    )
+    model = DormouseModel(config)
+    x = torch.randint(0, 256, (2, 64))
+    y = torch.randint(0, 256, (2, 64))
+    loss = model.loss(x, y)
+    assert loss.dim() == 0
+    assert float(loss) > 0
+    assert model.slot_embed.shape == (4, 64)

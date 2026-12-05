@@ -318,3 +318,33 @@ def halt_loss(
     penalty = torch.nn.functional.mse_loss(torch.stack(predicted), target)
     out: torch.Tensor = value + model.config.loop_halt_weight * penalty
     return out
+
+
+def patch_loss(
+    model: Any,
+    x: torch.Tensor,
+    y: torch.Tensor,
+    counters: Any,
+    chunk: int | None,
+) -> torch.Tensor:
+    """One position covers `patch_size` bytes and predicts all of them.
+
+    The position sees the first byte of its patch; the rest are its targets, each read
+    through its own learned slot offset on the same small head. This is where the saving
+    comes from: the transformer runs once per patch, not once per byte.
+    """
+    size = model.config.patch_size
+    batch, length = x.shape
+    patches = length // size
+    first = x[:, : patches * size].reshape(batch, patches, size)[:, :, 0]
+    targets = y[:, : patches * size].reshape(batch, patches, size)
+    hidden = model.norm(model._hidden(first, counters, None, None))
+    step = model.loss_chunk if chunk is None else chunk
+    total: torch.Tensor = hidden.new_zeros(())
+    for slot in range(size):
+        shifted = hidden + model.slot_embed[slot]
+        flat = shifted.reshape(-1, model.config.d_model)
+        piece = chunked_loss(model.head, flat, targets[:, :, slot].reshape(-1), chunk=step)
+        total = total + piece
+    out: torch.Tensor = total / size
+    return out

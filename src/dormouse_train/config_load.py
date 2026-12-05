@@ -108,8 +108,10 @@ def _validate(config: Config) -> None:
         raise ValueError(f"train.batch must be > 0, got {train.batch}")
     if train.accum <= 0:
         raise ValueError(f"train.accum must be > 0, got {train.accum}")
-    if model.vocab != DEFAULT_VOCAB:
-        raise ValueError(f"model.vocab must be {DEFAULT_VOCAB}, got {model.vocab}")
+    #: A byte model runs on 256 values plus an end marker; a token model on the shared
+    #: vocabulary. Anything else means two vocabularies compete for the same answer.
+    if model.vocab not in (DEFAULT_VOCAB, 257):
+        raise ValueError(f"model.vocab must be {DEFAULT_VOCAB} or 257, got {model.vocab}")
     if train.tokens <= 0:
         raise ValueError(f"train.tokens must be > 0, got {train.tokens}")
     if train.eval_batches <= 0:
@@ -442,6 +444,7 @@ def load_config(path: str | Path) -> Config:
             loop_depth_min=(
                 _int(model, "model", "loop_depth_min") if "loop_depth_min" in model else 2
             ),
+            patch_size=(_int(model, "model", "patch_size") if "patch_size" in model else 1),
             loop_pass_mix=(
                 _bool(model, "model", "loop_pass_mix") if "loop_pass_mix" in model else False
             ),

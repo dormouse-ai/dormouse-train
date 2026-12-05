@@ -107,6 +107,9 @@ class ModelConfig:
     #: map puts 48% of the 2-bit damage in block 0, so a few thousand extra bytes there can
     #: recover most of what two bits cost.
     hi_precision_blocks: int = 0
+    #: Bytes covered by one transformer position. One is byte-by-byte; four is the patch
+    #: size where the literature reports parity at a quarter of the positions.
+    patch_size: int = 1
     loop_pass_mix: bool = False
     #: A learned predictor of how much loss the next pass saves; the exit criterion.
     loop_halt_head: bool = False
