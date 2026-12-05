@@ -1,6 +1,6 @@
 src/dormouse_train/__init__.py	1
 src/dormouse_train/cli.py	148
-src/dormouse_train/config.py	222
+src/dormouse_train/config.py	268
 src/dormouse_train/config_load.py	458
 src/dormouse_train/data/__init__.py	1
 src/dormouse_train/data/bin.py	91
@@ -26,7 +26,7 @@ src/dormouse_train/model/kda_fla.py	48
 src/dormouse_train/model/loops.py	194
 src/dormouse_train/model/loss.py	53
 src/dormouse_train/model/mod.py	142
-src/dormouse_train/model/model.py	493
+src/dormouse_train/model/model.py	551
 src/dormouse_train/model/mor.py	202
 src/dormouse_train/model/parallax.py	118
 src/dormouse_train/model/projections.py	118
