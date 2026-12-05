@@ -745,3 +745,19 @@ def test_pass_attention_parses_from_the_config(tmp_path) -> None:
     path = tmp_path / "c.toml"
     path.write_text(body)
     assert load_config(path).model.pass_attention is True
+
+
+def test_pass_film_is_identity_at_initialisation(tmp_path) -> None:
+    """A per-pass modulation that changes the state at step zero is not a modulation."""
+    from dormouse_train.config_load import load_config
+    from dormouse_train.model.model import DormouseModel
+
+    body = Path("configs/train_v2_sparse.toml").read_text()
+    body = body.replace('out = "runs/v2_sparse"', f'out = "{tmp_path}/run"')
+    body = body.replace("[model]", "[model]\nloop_pass_film = true", 1)
+    path = tmp_path / "c.toml"
+    path.write_text(body)
+    config = load_config(path)
+    model = DormouseModel(config.model)
+    assert model.pass_scale.abs().max() == 0
+    assert model.pass_shift.abs().max() == 0

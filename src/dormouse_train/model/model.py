@@ -137,6 +137,12 @@ class DormouseModel(nn.Module):
         self.pass_states: list[torch.Tensor] = []
         #: Reads the loop's trajectory; only built when the config asks for it.
         self.pass_attention = loops.PassAttention(config.d_model) if config.pass_attention else None
+        if config.loop_pass_film:
+            #: A shared block computes one function at every pass. A bounded per-pass scale
+            #: and bias let the same weights behave differently at pass 1 and pass 12 for
+            #: 0.05% more parameters, while the 0.9-1.1 range keeps the pass contractive.
+            self.pass_shift = nn.Parameter(torch.zeros(config.loop_passes, config.d_model))
+            self.pass_scale = nn.Parameter(torch.zeros(config.loop_passes))
         self.experts = (
             DeltaExperts(config.d_model, config.delta_experts, config.delta_rank, config.delta_topk)
             if config.delta_experts

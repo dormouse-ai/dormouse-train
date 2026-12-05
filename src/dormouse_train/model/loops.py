@@ -124,6 +124,9 @@ def run_loop(
         start = h
         if model.pass_attention is not None:
             start = h + model.pass_attention(h, history)
+        if model.config.loop_pass_film:
+            scale = 1.0 + 0.1 * torch.tanh(model.pass_scale[pass_index])
+            start = start * scale + 0.1 * torch.tanh(model.pass_shift[pass_index])
         inner = start
         for block in model.blocks[model.loop_start : model.loop_end]:
             if isinstance(block, MoDBlock):
