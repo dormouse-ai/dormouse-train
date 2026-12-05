@@ -91,17 +91,29 @@ class _TernarySTE(torch.autograd.Function):
     """Forward `scale·{-1,0,+1}`; straight-through to the shadow, real gradient to scale."""
 
     @staticmethod
-    def forward(
-        ctx: Any, shadow: torch.Tensor, scale: torch.Tensor, threshold: torch.Tensor
-    ) -> torch.Tensor:
+    def forward(shadow: torch.Tensor, scale: torch.Tensor, threshold: torch.Tensor) -> torch.Tensor:
         """Return the ternary read; no fp32 shadow value reaches the matmul."""
         if _THRESHOLD_MODE == "gaussian":
             sigma = shadow.detach().std().clamp_min(1e-8)
             t = torch.sign(shadow) * (shadow.abs() > 0.6120 * sigma).to(shadow.dtype)
         else:
             t = (shadow / threshold).round().clamp(-1, 1)
-        ctx.save_for_backward(t)
         return scale * t
+
+    @staticmethod
+    def setup_context(ctx: Any, inputs: tuple[Any, ...], output: Any) -> None:
+        """Save what backward needs, so functorch transforms (jvp, jacrev) can use this op.
+
+        Without it `torch.func.jvp` refuses the ternarised projection, which blocks every
+        Jacobian measurement on a quantised model.
+        """
+        shadow = inputs[0]
+        if _THRESHOLD_MODE == "gaussian":
+            sigma = shadow.detach().std().clamp_min(1e-8)
+            t = torch.sign(shadow) * (shadow.abs() > 0.6120 * sigma).to(shadow.dtype)
+        else:
+            t = (shadow / inputs[2]).round().clamp(-1, 1)
+        ctx.save_for_backward(t)
 
     @staticmethod
     def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, None]:

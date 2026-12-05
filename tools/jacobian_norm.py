@@ -64,11 +64,14 @@ def spectral_norm(model: DormouseModel, hidden: torch.Tensor, iters: int = 8) ->
     return best
 
 
-def spectral_radius(
+def operator_norm_power(
     model: DormouseModel, hidden: torch.Tensor, iters: int = 8, gate: bool = True
 ) -> float:
-    """Power iteration on Jacobian-vector products, which converges to the top singular
-    value: the operator norm, a lower bound on how fast a perturbation can grow."""
+    """Power iteration on Jacobian-vector products: the top singular value, i.e. the norm.
+
+    This is *not* the spectral radius. The radius is the largest |eigenvalue| and can sit
+    below one while the norm sits above it, which is the case 2607.10681 describes for
+    non-normal recurrences. Use `spectral_radius_arnoldi` for the eigenvalue."""
 
     def flat(z: torch.Tensor) -> torch.Tensor:
         return pass_map(model, z.reshape(hidden.shape), gate=gate).reshape(-1)
@@ -87,6 +90,60 @@ def spectral_radius(
             break
         vector = product / product.norm()
     return estimate
+
+
+def spectral_radius_arnoldi(
+    model: DormouseModel,
+    hidden: torch.Tensor,
+    iterations: int = 24,
+    gate: bool = True,
+) -> float:
+    """Largest |eigenvalue| of the pass map by a small Arnoldi run on Jacobian-vector products.
+
+    The Jacobian is never formed: each step is one forward-mode derivative of the pass map
+    along the current basis vector. Complex pairs are handled by returning the modulus.
+    """
+    import torch.func
+
+    size = hidden.numel()
+    shape = hidden.shape
+
+    def flat(z: torch.Tensor) -> torch.Tensor:
+        return pass_map(model, z.reshape(shape), gate=gate).reshape(-1)
+
+    basis: list[torch.Tensor] = [torch.randn(size, device=hidden.device, dtype=hidden.dtype)]
+    basis[0] = basis[0] / basis[0].norm()
+    h = [[torch.tensor(0.0, device=hidden.device, dtype=hidden.dtype)] * iterations][0]
+    radius = 0.0
+    for j in range(iterations):
+        vector = basis[j]
+        _, tangent = torch.func.jvp(flat, (hidden.reshape(-1),), (vector,))[0:2]
+        w = tangent
+        for i in range(j + 1):
+            coefficient = torch.dot(w, basis[i])
+            h[j][i] = coefficient
+            w = w - coefficient * basis[i]
+        column = [h[j][i] for i in range(j + 1)]
+        if j + 1 < iterations:
+            norm = float(w.norm())
+            h[j][j + 1] = torch.tensor(norm, device=hidden.device, dtype=hidden.dtype)
+            if norm < 1e-8:
+                column = column[: j + 1]
+                matrix = torch.zeros((j + 1, j + 1), device=hidden.device)
+                for row in range(j + 1):
+                    for col in range(min(row + 1, j + 1)):
+                        matrix[row][col] = h[row][col]
+                radius = float(matrix.diagonal().abs().max())
+                break
+            basis.append(w / norm)
+        matrix_size = j + 1
+        matrix = torch.zeros((matrix_size, matrix_size), device=hidden.device, dtype=hidden.dtype)
+        for row in range(matrix_size):
+            for col in range(matrix_size):
+                if col <= row:
+                    matrix[row][col] = h[row][col]
+        radius = float(matrix.diagonal().abs().max())
+    return radius
 
 
 def main() -> None:
@@ -128,11 +185,11 @@ def main() -> None:
     sampled = spectral_norm(model, hidden, iters=args.iters)
     print(f"finite-difference probe over {args.iters} random directions: {sampled:.3f}")
     for gate in (True, False):
-        value = spectral_radius(model, hidden, iters=args.iters, gate=gate)
+        value = operator_norm_power(model, hidden, iters=args.iters, gate=gate)
         label = "full update, gate included" if gate else "block map alone"
         print(f"power iteration, {label}: {value:.3f}")
     print("a random probe is a lower bound; the gap is the dimension it missed, not a bug")
-    driven = spectral_radius(model, hidden, iters=args.iters, gate=True)
+    driven = operator_norm_power(model, hidden, iters=args.iters, gate=True)
     if driven < 1.0:
         steady = 1.0 / (1.0 - driven)
         print(f"the driven update contracts: steady-state error <= {steady:.1f}x per-pass noise")

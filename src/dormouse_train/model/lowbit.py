@@ -34,11 +34,14 @@ class _BinarySTE(torch.autograd.Function):
     """`sign(w)·scale` forward, straight-through backward with a scale gradient."""
 
     @staticmethod
-    def forward(ctx: Any, shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    def forward(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
         """Read the sign of every weight, scaled; the shadow never reaches the GEMM."""
-        codes = torch.sign(shadow)
-        ctx.save_for_backward(codes)
-        return codes * scale
+        return torch.sign(shadow) * scale
+
+    @staticmethod
+    def setup_context(ctx: Any, inputs: tuple[Any, ...], output: Any) -> None:
+        """Save the codes, so functorch transforms can differentiate this op."""
+        ctx.save_for_backward(torch.sign(inputs[0]))
 
     @staticmethod
     def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -106,7 +109,7 @@ class _Int4STE(torch.autograd.Function):
     """Forward `E2M1(w/s)·s`, straight-through to the shadow."""
 
     @staticmethod
-    def forward(ctx: Any, shadow: torch.Tensor, levels: torch.Tensor) -> torch.Tensor:
+    def forward(shadow: torch.Tensor, levels: torch.Tensor) -> torch.Tensor:
         """Quantise in 32-weight groups; the shadow itself never reaches the GEMM."""
         shape = shadow.shape
         if shadow.numel() % INT4_GROUP:
@@ -121,8 +124,12 @@ class _Int4STE(torch.autograd.Function):
         index = (normalised.detach().abs().unsqueeze(-1) - levels.view(1, 1, -1)).abs().argmin(-1)
         code = torch.gather(levels.expand(rows.shape[0], INT4_GROUP, -1), 2, index.unsqueeze(-1))
         signed = torch.sign(rows) * code.squeeze(-1)
-        ctx.save_for_backward(signed)
         return (signed * scale).reshape(shape)
+
+    @staticmethod
+    def setup_context(ctx: Any, inputs: tuple[Any, ...], output: Any) -> None:
+        """Save the quantised read, so functorch transforms can differentiate this op."""
+        ctx.save_for_backward(output.detach())
 
     @staticmethod
     def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None]:

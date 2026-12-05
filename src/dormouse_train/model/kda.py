@@ -309,7 +309,9 @@ class KDA(LatentProjections):
             alpha = torch.exp(-nn.functional.softplus(work))
         #: A decay this fast forgets inside three tokens and underflows the chunk
         #: product; clamping it keeps the chunk form equal to the recurrence.
-        self._alpha_floor_hit |= (alpha < self.alpha_floor).any()
+        #: Out of place: the in-place form blocks functorch transforms, and the Jacobian
+        #: measurement needs jvp through this projection.
+        self._alpha_floor_hit = self._alpha_floor_hit | (alpha < self.alpha_floor).any()
         alpha = alpha.clamp_min(self.alpha_floor)
         return q, k, v, alpha, torch.sigmoid(self.beta(x))
 
