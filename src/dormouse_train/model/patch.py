@@ -92,7 +92,7 @@ class Patcher(nn.Module):
 
     def pool(self, hidden: torch.Tensor, boundaries: torch.Tensor) -> torch.Tensor:
         """Mean the hidden states inside each patch: byte resolution in, patch resolution out."""
-        batch, length = boundaries.shape
+        batch = boundaries.shape[0]
         width = hidden.shape[-1]
         marks = boundaries.to(torch.int64).cumsum(dim=1) - 1
         #: The patch count is fixed by construction, so it comes from the mask, not from a
