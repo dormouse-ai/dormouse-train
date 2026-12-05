@@ -58,3 +58,30 @@ def test_tape_off_is_the_plain_loop() -> None:
     )
     assert DormouseModel(off).tape is None
     assert DormouseModel(on).tape is not None
+
+
+def test_the_tape_remembers_between_passes() -> None:
+    """An empty tape between passes would make the cells a projection, not memory."""
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    config = ModelConfig(
+        vocab=256,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=16,
+        d_ffn=128,
+        layers=2,
+        seq_len=32,
+        loop_passes=4,
+        loop_no_skip=True,
+        tape_cells=8,
+    )
+    model = DormouseModel(config)
+    x = torch.randint(0, 256, (2, 32))
+    model.loss(x, x.clone())
+    assert model.tape_state is not None
+    assert float(model.tape_state.cells.abs().max()) > 0.0

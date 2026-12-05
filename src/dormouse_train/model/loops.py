@@ -334,8 +334,24 @@ def apply_tape(model: Any, h: torch.Tensor, counters: Counters | None) -> torch.
     if model.tape_state is None:
         model.tape_state = model.tape.init(flat.shape[0], h.device, h.dtype)
     weights = model.tape.move(model.tape_state, flat)
-    flat = flat + model.tape.read(model.tape.write(model.tape_state, weights, flat), weights)
+    #: The written state is kept on the module: if it is only read and dropped, every pass
+    #: addresses an empty tape and the tape is a projection plus a tanh, not memory.
+    model.tape_state = model.tape.write(model.tape_state, weights, flat)
+    flat = flat + model.tape.read(model.tape_state, weights)
     if counters is not None:
         counters.count("tape_write")
     out: torch.Tensor = flat.reshape(shape)
     return out
+
+
+def staggered(
+    state: torch.Tensor, y: torch.Tensor, ahead: int, d_model: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Pass `ahead` is asked for the token `ahead` steps further on.
+
+    Every pass of a plain loop is asked for the same next token, so after the first pass it is
+    re-deriving an answer it already has. Staggering gives each pass its own target: pass 1
+    the next token, pass 2 the one after, and so on. One head, no new parameters.
+    """
+    flat = state[:, : state.shape[1] - ahead].reshape(-1, d_model)
+    return flat, y[:, ahead:].reshape(-1)

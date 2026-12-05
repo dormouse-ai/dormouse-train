@@ -216,10 +216,10 @@ def patch_loss(
     patches = length // size
     content = x[:, : patches * size].reshape(batch, patches, size)
 
+    #: The encoded patch *is* the input of the global stack. Adding it to the output instead
+    #: would leave the stack reading only the first byte of every patch.
     positions = model.local_encoder(content)
-    #: The first byte gives the position its identity through the embedding; the encoded
-    #: patch is added to it, so every byte of the patch reaches the global stack.
-    hidden = model.norm(model._hidden(content[:, :, 0], counters, None, None) + positions)
+    hidden = model._hidden(positions, counters, None, None, embedded=True)
     step = model.loss_chunk if chunk is None else chunk
 
     targets = content[:, 1:]

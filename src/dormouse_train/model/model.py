@@ -305,11 +305,23 @@ class DormouseModel(nn.Module):
                 #: Only the last few passes need a direct loss. Every state kept alive for a
                 #: loss costs memory, and memory is what forbids batch > 1.
                 keep = self.config.loop_loss_passes or len(self.pass_states)
-                for state in self.pass_states[-keep:]:
+                kept = self.pass_states[-keep:]
+                for index, state in enumerate(kept):
                     flat = state.reshape(-1, self.config.d_model)
-                    piece = chunked_loss(
-                        self.head, flat, y.reshape(-1), weights=weights, chunk=chunk
-                    )
+                    target = y.reshape(-1)
+                    if self.config.loop_stagger:
+                        #: Pass `p` is asked for the token `p` steps further ahead, so each
+                        #: pass solves a different task instead of re-deriving the same
+                        #: answer. One head, no extra parameters, and the later passes stop
+                        #: being a copy of the first one.
+                        ahead = len(kept) - len(kept) + index
+                        if ahead:
+                            flat = flat.reshape(state.shape[0], state.shape[1], -1)
+                            flat = flat[:, : state.shape[1] - ahead].reshape(
+                                -1, self.config.d_model
+                            )
+                            target = y[:, ahead:].reshape(-1)
+                    piece = chunked_loss(self.head, flat, target, weights=weights, chunk=chunk)
                     value = value + weight * piece
                 self.pass_states = []
         return value
@@ -437,6 +449,12 @@ class DormouseModel(nn.Module):
                     "mor",
                     counter="mor_fwd",
                     why="each adaptive recursion must report the tokens it kept",
+                )
+            if self.tape is not None:
+                counters.enable(
+                    "tape",
+                    counter="tape_write",
+                    why="every pass with tape cells must write and read the bank",
                 )
             if self.config.attn_parallax:
                 counters.enable(

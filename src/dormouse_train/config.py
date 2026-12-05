@@ -109,6 +109,8 @@ class ModelConfig:
     hi_precision_blocks: int = 0
     #: Bytes covered by one transformer position. One is byte-by-byte; four is the patch
     #: size where the literature reports parity at a quarter of the positions.
+    #: Pass `p` predicts the token `p` further ahead instead of the same next token.
+    loop_stagger: bool = False
     #: Cells on the loop's external tape; 0 turns the tape off.
     tape_cells: int = 0
     patch_size: int = 1

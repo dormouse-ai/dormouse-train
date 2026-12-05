@@ -108,6 +108,11 @@ def _validate(config: Config) -> None:
         raise ValueError(f"train.batch must be > 0, got {train.batch}")
     if train.accum <= 0:
         raise ValueError(f"train.accum must be > 0, got {train.accum}")
+    if model.tape_cells and model.loop_passes < 2:
+        raise ValueError(
+            f"model.tape_cells={model.tape_cells} needs loop_passes >= 2: the tape runs between "
+            "passes, so with one pass the parameters would be built and never used"
+        )
     if model.patch_size < 1:
         raise ValueError(f"model.patch_size must be >= 1, got {model.patch_size}")
     if model.patch_size > 1:
@@ -394,6 +399,17 @@ def load_config(path: str | Path) -> Config:
             rope=_bool(model, "model", "rope") if "rope" in model else True,
             ffn_act=_str(model, "model", "ffn_act") if "ffn_act" in model else "swiglu",
             loop_passes=(_int(model, "model", "loop_passes") if "loop_passes" in model else 1),
+            #: These four were declared on the dataclass but never read from the file, so a
+            #: config could ask for per-pass supervision and silently train without it.
+            loop_loss_weight=(
+                _float(model, "model", "loop_loss_weight") if "loop_loss_weight" in model else 0.0
+            ),
+            loop_self_distill=(
+                _float(model, "model", "loop_self_distill") if "loop_self_distill" in model else 0.0
+            ),
+            loop_spectral=(
+                _float(model, "model", "loop_spectral") if "loop_spectral" in model else 1.0
+            ),
             loop_start_frac=(
                 _float(model, "model", "loop_start_frac") if "loop_start_frac" in model else 0.25
             ),
@@ -462,6 +478,9 @@ def load_config(path: str | Path) -> Config:
             loop_depth_min=(
                 _int(model, "model", "loop_depth_min") if "loop_depth_min" in model else 2
             ),
+            loop_stagger=_bool(model, "model", "loop_stagger")
+            if "loop_stagger" in model
+            else False,
             tape_cells=_int(model, "model", "tape_cells") if "tape_cells" in model else 0,
             patch_width=(_int(model, "model", "patch_width") if "patch_width" in model else 128),
             patch_size=(_int(model, "model", "patch_size") if "patch_size" in model else 1),
