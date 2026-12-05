@@ -225,3 +225,21 @@ class PassAttention(nn.Module):
         scores = (query * keys).sum(-1) / (hidden.shape[-1] ** 0.5)
         weights = torch.softmax(scores, dim=-1).unsqueeze(-1)
         return cast(torch.Tensor, self.out((weights * values).sum(dim=2)))
+
+
+def distill(
+    head: torch.nn.Module, teacher: torch.Tensor, student: torch.Tensor, chunk: int
+) -> torch.Tensor:
+    """Mean KL from the settled pass to an earlier one, over token chunks."""
+    total = teacher.new_zeros(())
+    tokens = 0
+    for start in range(0, teacher.shape[0], chunk):
+        t = teacher[start : start + chunk]
+        s = student[start : start + chunk]
+        total = total + torch.nn.functional.kl_div(
+            torch.log_softmax(head(s), dim=-1),
+            torch.softmax(head(t), dim=-1),
+            reduction="sum",
+        )
+        tokens += t.shape[0]
+    return total / tokens
