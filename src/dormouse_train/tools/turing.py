@@ -67,22 +67,34 @@ class TuringMachine(nn.Module):
 
 
 def make_copy_batch(
-    batch: int, length: int, device: torch.device
+    batch: int, length: int, device: torch.device, task: str = "copy"
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """A random string, then a separator; the target is the same string again."""
+    """A random string, then a separator; the target is the string transformed by `task`."""
     body = torch.randint(0, VOCAB, (batch, length), device=device)
     tokens = torch.cat([body, torch.full((batch, 1), SEP, device=device)], dim=1)
-    return tokens, body
+    if task == "reverse":
+        target = torch.flip(body, dims=[1])
+    elif task == "sort":
+        target = torch.sort(body, dim=1).values
+    else:
+        target = body
+    return tokens, target
 
 
-def train(length: int, steps: int, device: torch.device, curriculum: bool = False) -> TuringMachine:
+def train(
+    length: int,
+    steps: int,
+    device: torch.device,
+    curriculum: bool = False,
+    task: str = "copy",
+) -> TuringMachine:
     """Fit the copy task; with `curriculum` every batch samples a fresh length."""
     torch.manual_seed(0)
     model = TuringMachine().to(device)
     opt = torch.optim.Adam(model.parameters(), lr=3e-3)
     for step in range(steps):
         span = length if not curriculum else max(4, int(torch.randint(4, length + 1, (1,))))
-        tokens, target = make_copy_batch(32, span, device)
+        tokens, target = make_copy_batch(32, span, device, task)
         logits = model.run(tokens, max_steps=span)
         loss = torch.nn.functional.cross_entropy(
             logits.reshape(-1, logits.shape[-1]), target.reshape(-1)
@@ -118,9 +130,10 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=3000)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--curriculum", action="store_true")
+    parser.add_argument("--task", default="copy", choices=["copy", "reverse", "sort"])
     args = parser.parse_args()
     device = torch.device(args.device)
-    model = train(args.train, args.steps, device, curriculum=args.curriculum)
+    model = train(args.train, args.steps, device, curriculum=args.curriculum, task=args.task)
     for length in args.test:
         accuracy = score(model, length, device)
         print(f"length {length:2d}: exact match {accuracy:.1%}")
