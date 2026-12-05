@@ -70,7 +70,7 @@ def main() -> None:
             print(f"skip {split}: no {source}")
             continue
         total = convert(source, args.out / f"{split}.bytes", table)
-        print(f"{split}: {total/1e9:.2f}B bytes")
+        print(f"{split}: {total / 1e9:.2f}B bytes")
 
 
 if __name__ == "__main__":

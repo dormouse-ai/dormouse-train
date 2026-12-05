@@ -50,7 +50,10 @@ def main() -> None:
     args = parser.parse_args()
 
     manifest = json.loads((args.data / "manifest.json").read_text())
-    sources = [(s["name"], s["share"], args.data / f"{s['name'].replace('/', '-')}.bytes") for s in manifest["sources"]]
+    sources = [
+        (s["name"], s["share"], args.data / f"{s['name'].replace('/', '-')}.bytes")
+        for s in manifest["sources"]
+    ]
     sources = [(name, share, path) for name, share, path in sources if path.exists()]
     if not sources:
         raise SystemExit("no source files found")
@@ -79,9 +82,11 @@ def main() -> None:
             written += len(payload) + 1
             counts[name] += 1
 
-    print(f"wrote {written/1e9:.2f}B bytes to {args.out}")
+    print(f"wrote {written / 1e9:.2f}B bytes to {args.out}")
     for name, count in counts.items():
-        print(f"  {name}: {count} documents ({count/sum(counts.values())*100:.1f}% of documents)")
+        print(
+            f"  {name}: {count} documents ({count / sum(counts.values()) * 100:.1f}% of documents)"
+        )
 
 
 if __name__ == "__main__":

@@ -19,14 +19,70 @@ EOS = b"\x00"
 
 #: name, config, split, candidate columns, share, why it is in the mix
 SOURCES: list[tuple[str, str | None, str | None, list[str], float, str]] = [
-    ("HuggingFaceFW/fineweb-edu", "sample-10BT", "train", ["text"], 0.32, "language floor: a chatbot has to speak"),
-    ("HuggingFaceFW/fineweb-2", "rus_Cyrl", "train", ["text"], 0.08, "Russian prose: the assistant answers in Russian"),
-    ("bigcode/the-stack-dedup", None, "train", ["content"], 0.15, "code: structure and state, not the majority"),
-    ("nvidia/Nemotron-CC-Math-v1", "4plus", "train", ["text"], 0.15, "curated mathematics, four quality filters"),
-    ("open-r1/OpenR1-Math-220k", None, "train", ["solution", "problem"], 0.08, "competition mathematics with worked solutions"),
-    ("HuggingFaceTB/smollm-corpus", "cosmopedia-v2", "train", ["text"], 0.09, "textbook-style exposition"),
-    ("wikimedia/wikipedia", "20231101.en", "train", ["text"], 0.09, "dense factual prose, the knowledge carrier"),
-    ("nvidia/OpenMathReasoning", None, "cot", ["generated_solution", "problem"], 0.04, "reasoning traces over competition problems"),
+    (
+        "HuggingFaceFW/fineweb-edu",
+        "sample-10BT",
+        "train",
+        ["text"],
+        0.32,
+        "language floor: a chatbot has to speak",
+    ),
+    (
+        "HuggingFaceFW/fineweb-2",
+        "rus_Cyrl",
+        "train",
+        ["text"],
+        0.08,
+        "Russian prose: the assistant answers in Russian",
+    ),
+    (
+        "bigcode/the-stack-dedup",
+        None,
+        "train",
+        ["content"],
+        0.15,
+        "code: structure and state, not the majority",
+    ),
+    (
+        "nvidia/Nemotron-CC-Math-v1",
+        "4plus",
+        "train",
+        ["text"],
+        0.15,
+        "curated mathematics, four quality filters",
+    ),
+    (
+        "open-r1/OpenR1-Math-220k",
+        None,
+        "train",
+        ["solution", "problem"],
+        0.08,
+        "competition mathematics with worked solutions",
+    ),
+    (
+        "HuggingFaceTB/smollm-corpus",
+        "cosmopedia-v2",
+        "train",
+        ["text"],
+        0.09,
+        "textbook-style exposition",
+    ),
+    (
+        "wikimedia/wikipedia",
+        "20231101.en",
+        "train",
+        ["text"],
+        0.09,
+        "dense factual prose, the knowledge carrier",
+    ),
+    (
+        "nvidia/OpenMathReasoning",
+        None,
+        "cot",
+        ["generated_solution", "problem"],
+        0.04,
+        "reasoning traces over competition problems",
+    ),
 ]
 
 
@@ -65,9 +121,15 @@ def main() -> None:
         path = args.out / f"{name.split('/')[-1]}.bytes"
         if path.exists() and path.stat().st_size >= target * 0.95:
             #: Resume: a source that already reached its share is not streamed again.
-            print(f"{name}: already {path.stat().st_size/1e9:.2f}B, skipping", flush=True)
+            print(f"{name}: already {path.stat().st_size / 1e9:.2f}B, skipping", flush=True)
             written_sources.append(
-                {"name": name, "config": config, "share": share, "why": why, "bytes": path.stat().st_size}
+                {
+                    "name": name,
+                    "config": config,
+                    "share": share,
+                    "why": why,
+                    "bytes": path.stat().st_size,
+                }
             )
             continue
         written = 0
@@ -86,8 +148,10 @@ def main() -> None:
         except Exception as exc:  # a missing config must not kill the rest of the mix
             print(f"{name}: FAILED {str(exc)[:120]}", flush=True)
             continue
-        print(f"{name}: {written/1e9:.2f}B bytes ({why})", flush=True)
-        written_sources.append({"name": name, "config": config, "share": share, "why": why, "bytes": written})
+        print(f"{name}: {written / 1e9:.2f}B bytes ({why})", flush=True)
+        written_sources.append(
+            {"name": name, "config": config, "share": share, "why": why, "bytes": written}
+        )
 
     manifest = {
         "kind": "bytes",

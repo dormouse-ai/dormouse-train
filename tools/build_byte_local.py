@@ -85,10 +85,31 @@ def hf_stream(name: str, config: str | None, split: str | None, columns: list[st
 REMOTE = [
     ("bigcode/the-stack-dedup", None, "train", ["content"], 0.16, "code: state, not surface"),
     ("nvidia/Nemotron-CC-Math-v1", "4plus", "train", ["text"], 0.19, "curated mathematics"),
-    ("open-r1/OpenR1-Math-220k", None, "train", ["solution", "problem"], 0.09, "competition mathematics"),
-    ("nvidia/OpenMathReasoning", None, "cot", ["generated_solution", "problem"], 0.05, "reasoning traces"),
+    (
+        "open-r1/OpenR1-Math-220k",
+        None,
+        "train",
+        ["solution", "problem"],
+        0.09,
+        "competition mathematics",
+    ),
+    (
+        "nvidia/OpenMathReasoning",
+        None,
+        "cot",
+        ["generated_solution", "problem"],
+        0.05,
+        "reasoning traces",
+    ),
     ("wikimedia/wikipedia", "20231101.en", "train", ["text"], 0.12, "facts worth recalling"),
-    ("HuggingFaceTB/smollm-corpus", "cosmopedia-v2", "train", ["text"], 0.10, "textbook exposition"),
+    (
+        "HuggingFaceTB/smollm-corpus",
+        "cosmopedia-v2",
+        "train",
+        ["text"],
+        0.10,
+        "textbook exposition",
+    ),
 ]
 
 
@@ -119,7 +140,7 @@ def main() -> None:
         except Exception as exc:
             print(f"{name}: FAILED {str(exc)[:100]}", flush=True)
             return
-        print(f"{name}: {written/1e9:.2f}B bytes ({why})", flush=True)
+        print(f"{name}: {written / 1e9:.2f}B bytes ({why})", flush=True)
         sources.append({"name": name, "share": share, "bytes": written, "why": why})
 
     write("dclm", dclm, 0.15, "DCLM: the language floor, one fifth and no more")
