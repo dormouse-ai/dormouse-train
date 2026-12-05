@@ -718,3 +718,18 @@ def test_delta_experts_parse_from_the_config(tmp_path) -> None:
     config = load_config(tmp_path / "c.toml")
     assert config.model.delta_experts == 32
     assert config.model.delta_rank == 32
+
+
+def test_random_depth_is_refused_with_a_captured_graph(tmp_path) -> None:
+    """One graph holds one pass count; sampling depths needs the graph off."""
+    import pytest
+
+    from dormouse_train.config_load import load_config
+
+    body = open("configs/train_v2_sparse.toml").read()
+    body = body.replace('out = "runs/v2_sparse"', f'out = "{tmp_path}/run"')
+    body = body.replace("[model]", "[model]\nloop_depth_sampling = true", 1)
+    target = tmp_path / "c.toml"
+    target.write_text(body)
+    with pytest.raises(ValueError, match="do not combine"):
+        load_config(target)

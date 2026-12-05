@@ -203,6 +203,11 @@ def _validate(config: Config) -> None:
         raise ValueError(f"model.mod_aux_coef must be >= 0, got {model.mod_aux_coef}")
     if model.mor_aux_coef < 0.0:
         raise ValueError(f"model.mor_aux_coef must be >= 0, got {model.mor_aux_coef}")
+    if model.loop_depth_sampling and config.train.cuda_graph:
+        raise ValueError(
+            "model.loop_depth_sampling and train.cuda_graph do not combine: the graph "
+            "captures one fixed pass count; run the graph off"
+        )
     if model.mor and model.loop_passes < 2:
         raise ValueError(
             f"model.mor needs at least one extra pass, got loop_passes={model.loop_passes}"
@@ -418,6 +423,11 @@ def load_config(path: str | Path) -> Config:
             vision=_bool(model, "model", "vision") if "vision" in model else False,
             vision_tokens=(
                 _int(model, "model", "vision_tokens") if "vision_tokens" in model else 0
+            ),
+            loop_depth_sampling=(
+                _bool(model, "model", "loop_depth_sampling")
+                if "loop_depth_sampling" in model
+                else False
             ),
             delta_experts=(
                 _int(model, "model", "delta_experts") if "delta_experts" in model else 0

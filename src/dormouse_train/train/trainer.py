@@ -175,6 +175,7 @@ class Trainer:
             optimizer = build_optimizer(model, config, total)
         engine = type(optimizer).__name__
 
+        max_passes = model.loop_passes
         start = 0
         checkpoint_path = out / FILENAME
         #: A fresh start over a finished run's journal silently replaces its weights; a
@@ -378,6 +379,10 @@ class Trainer:
             train_bin = TokenBin(config.data.train, config.data.dtype)
             heldout_bin = TokenBin(config.data.heldout, config.data.dtype)
         for step in range(start, total):
+            if config.model.loop_depth_sampling:
+                #: Every step sees a different budget, so no single pass count is special
+                #: and the model can be stopped early at inference.
+                model.loop_passes = int(torch.randint(1, max_passes + 1, (1,)))
             model.set_loop_progress(step / total)
             fraction = lr_at(
                 step,

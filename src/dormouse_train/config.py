@@ -78,6 +78,10 @@ class ModelConfig:
     #: Logit bias the trainer moves over the run, so exposure grows gradually.
     loop_bias_start: float = -2.2
     loop_bias_end: float = 2.2
+    #: Sample a random pass count in `[1, loop_passes]` every step, so the model learns to
+    #: work at any depth and inference can stop early. Refused with `cuda_graph`, which
+    #: captures one fixed number of passes.
+    loop_depth_sampling: bool = False
     #: Delta experts after the loop: capacity through routing, a few percent of extra bytes.
     delta_experts: int = 0
     #: Rank of each delta expert.
