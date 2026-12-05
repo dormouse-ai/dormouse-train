@@ -38,6 +38,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, cast
 
 import torch
@@ -176,10 +177,14 @@ class DormouseModel(nn.Module):
         #: Cross-entropy chunk. A deeper loop holds more checkpoints alive, so the
         #: logits transient has to be tunable without editing the constant.
         self.loss_chunk = int(os.environ.get("DORMOUSE_LOSS_CHUNK", LOSS_CHUNK))
+        #: The measured sensitivity map is not uniform: the first block carries about half
+        #: the quantisation damage, so it is built at four bits while the rest stay ternary.
+        #: The choice has to be made at construction; a ternarised module is not a Linear.
+        wide = replace(config, weight_qat="int4_native") if config.hi_precision_blocks else config
         self.blocks = nn.ModuleList(
-            MoDBlock(config, kind)
+            MoDBlock(wide if index < config.hi_precision_blocks else config, kind)
             if self.mod and index % config.mod_every == 0
-            else Block(config, kind)
+            else Block(wide if index < config.hi_precision_blocks else config, kind)
             for index, kind in enumerate(kinds)
         )
         if config.hbit_bits:

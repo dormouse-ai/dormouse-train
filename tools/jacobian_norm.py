@@ -55,6 +55,32 @@ def spectral_norm(model: DormouseModel, hidden: torch.Tensor, iters: int = 8) ->
     return best
 
 
+def spectral_radius(model: DormouseModel, hidden: torch.Tensor, iters: int = 8) -> float:
+    """Power iteration on Jacobian-vector products: the eigenvalue that decides convergence.
+
+    The operator norm bounds how a perturbation grows in the worst direction; the spectral
+    radius bounds what actually survives repeated passes, and can be below one while the
+    norm is above it. Conjugate gradients and Adam both converge at the spectral radius.
+    """
+    def flat(z: torch.Tensor) -> torch.Tensor:
+        return pass_map(model, z.reshape(hidden.shape)).reshape(-1)
+
+    size = hidden.numel()
+    vector = torch.randn(size, device=hidden.device, dtype=hidden.dtype)
+    vector = vector / vector.norm()
+    estimate = 0.0
+    for _ in range(iters):
+        probe = hidden.reshape(-1) + 1e-3 * vector
+        base = flat(hidden.reshape(-1))
+        shifted = flat(probe)
+        product = (shifted - base) / 1e-3
+        estimate = float(product.norm())
+        if estimate == 0.0 or estimate != estimate:
+            break
+        vector = product / product.norm()
+    return estimate
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ckpt", type=Path, required=True)
@@ -93,6 +119,12 @@ def main() -> None:
     print(f"one pass moves the residual by {drift:.4f} relative")
     norm = spectral_norm(model, hidden, iters=args.iters)
     print(f"||J|| of one pass = {norm:.3f}")
+    radius = spectral_radius(model, hidden, iters=args.iters)
+    print(f"spectral radius of one pass = {radius:.3f}")
+    if radius < 1.0:
+        print(f"the pass is stable: perturbations decay by {1 - radius:.3f} per pass")
+    else:
+        print("the pass is unstable in its dominant direction")
     if norm < 1.0:
         steady = 1.0 / (1.0 - norm)
         print(f"contractive: error after L passes <= noise * (1 - {norm:.2f}^L) / (1 - {norm:.2f})")

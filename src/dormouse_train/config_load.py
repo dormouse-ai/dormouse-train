@@ -433,6 +433,9 @@ def load_config(path: str | Path) -> Config:
             loop_halt_threshold=_float(model, "model", "loop_halt_threshold")
             if "loop_halt_threshold" in model
             else 0.0,
+            hi_precision_blocks=(
+                _int(model, "model", "hi_precision_blocks") if "hi_precision_blocks" in model else 0
+            ),
             loop_pass_mix=(
                 _bool(model, "model", "loop_pass_mix") if "loop_pass_mix" in model else False
             ),

@@ -96,6 +96,10 @@ class ModelConfig:
     #: Bounded per-pass scale and bias, so a shared block can differ between passes.
     loop_pass_film: bool = False
     #: Learned mixing over earlier passes: the mHC idea at 144 numbers per model.
+    #: Leading blocks kept at 4-bit weights while the rest stay ternary. The sensitivity
+    #: map puts 48% of the 2-bit damage in block 0, so a few thousand extra bytes there can
+    #: recover most of what two bits cost.
+    hi_precision_blocks: int = 0
     loop_pass_mix: bool = False
     #: A learned predictor of how much loss the next pass saves; the exit criterion.
     loop_halt_head: bool = False
