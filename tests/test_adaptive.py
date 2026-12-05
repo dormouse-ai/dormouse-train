@@ -650,3 +650,26 @@ def test_pass_attention_reads_the_trajectory_and_starts_as_identity() -> None:
     with torch.no_grad():
         third = mixed(ids, None)
     assert not torch.allclose(first, third)
+
+
+def test_delta_experts_route_and_balance() -> None:
+    """A correction must reach every token, and a uniform router must beat a collapsed one."""
+    import torch
+
+    from dormouse_train.model.delta import DeltaExperts, load_balance_loss
+
+    torch.manual_seed(0)
+    experts = DeltaExperts(d_model=16, experts=4, rank=4, top_k=1)
+    hidden = torch.randn(2, 8, 16)
+    with torch.no_grad():
+        experts.up.normal_(std=0.1)
+        experts.down.normal_(std=0.1)
+    correction, probabilities, chosen = experts(hidden)
+    assert correction.shape == hidden.shape
+    assert probabilities.shape == (2, 8, 4)
+    assert chosen.shape == (2, 8, 1)
+    assert float(correction.abs().sum()) > 0.0
+    uniform = torch.full((2, 8, 4), 0.25)
+    collapsed = torch.zeros(2, 8, 4)
+    collapsed[..., 0] = 1.0
+    assert float(load_balance_loss(uniform)) < float(load_balance_loss(collapsed))
