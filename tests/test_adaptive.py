@@ -606,7 +606,7 @@ def test_lipschitz_calibration_lowers_the_measured_constant() -> None:
     device = torch.device("cpu")
     for block in model.blocks[model.loop_start : model.loop_end]:
         if hasattr(block, "pure_scale"):
-            block.pure_scale.fill_(4000.0)
+            block.pure_scale = 4000.0
     before = measure_lipschitz(model, device, seed=3)
     assert before > 0.05, f"the probe must start above the target, got {before}"
     for _ in range(8):

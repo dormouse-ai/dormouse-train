@@ -188,5 +188,5 @@ def calibrate_lipschitz(model: Any, target: float, device: torch.device) -> floa
     if factor < 1.0:
         for block in model.blocks[model.loop_start : model.loop_end]:
             if hasattr(block, "pure_scale"):
-                block.pure_scale.mul_(factor ** (1.0 / max(1, model.loop_end - model.loop_start)))
+                block.pure_scale *= factor ** (1.0 / max(1, model.loop_end - model.loop_start))
     return measured

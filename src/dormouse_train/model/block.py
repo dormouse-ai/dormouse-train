@@ -121,8 +121,9 @@ class Block(nn.Module):
             )
         write_std = INIT_STD / (2.0 * config.layers) ** 0.5
         #: Output gain of the pure form; the trainer lowers it until the pass map's
-        #: measured Lipschitz constant is below the target.
-        self.register_buffer("pure_scale", torch.ones(()))
+        #: measured Lipschitz constant is below the target. A plain float, not a buffer,
+        #: so the state dict and every older checkpoint stay exactly as they were.
+        self.pure_scale = 1.0
         self.norm1 = RMSNorm(config.d_model)
         self.attn: GQA | KDA
         if kind == "kda":
