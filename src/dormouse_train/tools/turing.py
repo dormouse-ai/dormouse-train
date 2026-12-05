@@ -75,14 +75,15 @@ def make_copy_batch(
     return tokens, body
 
 
-def train(length: int, steps: int, device: torch.device) -> TuringMachine:
-    """Fit the copy task at one length; the caller then tests other lengths."""
+def train(length: int, steps: int, device: torch.device, curriculum: bool = False) -> TuringMachine:
+    """Fit the copy task; with `curriculum` every batch samples a fresh length."""
     torch.manual_seed(0)
     model = TuringMachine().to(device)
     opt = torch.optim.Adam(model.parameters(), lr=3e-3)
     for step in range(steps):
-        tokens, target = make_copy_batch(32, length, device)
-        logits = model.run(tokens, max_steps=length)
+        span = length if not curriculum else max(4, int(torch.randint(4, length + 1, (1,))))
+        tokens, target = make_copy_batch(32, span, device)
+        logits = model.run(tokens, max_steps=span)
         loss = torch.nn.functional.cross_entropy(
             logits.reshape(-1, logits.shape[-1]), target.reshape(-1)
         )
@@ -116,9 +117,10 @@ def main() -> None:
     parser.add_argument("--test", type=int, nargs="+", default=[8, 16, 32])
     parser.add_argument("--steps", type=int, default=3000)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--curriculum", action="store_true")
     args = parser.parse_args()
     device = torch.device(args.device)
-    model = train(args.train, args.steps, device)
+    model = train(args.train, args.steps, device, curriculum=args.curriculum)
     for length in args.test:
         accuracy = score(model, length, device)
         print(f"length {length:2d}: exact match {accuracy:.1%}")
