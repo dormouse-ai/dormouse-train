@@ -183,8 +183,8 @@ def _validate(config: Config) -> None:
         raise ValueError(
             f"model.ffn_tsct_rank={model.ffn_tsct_rank} exceeds min(d_model, d_ffn)={short}"
         )
-    if not 1 <= model.loop_passes <= 8:
-        raise ValueError(f"model.loop_passes must be in [1, 8], got {model.loop_passes}")
+    if not 1 <= model.loop_passes <= 64:
+        raise ValueError(f"model.loop_passes must be in [1, 64], got {model.loop_passes}")
     if not 0.0 <= model.loop_start_frac < model.loop_end_frac <= 1.0:
         raise ValueError(
             "model.loop_start_frac must be < loop_end_frac, both in [0, 1], got "
