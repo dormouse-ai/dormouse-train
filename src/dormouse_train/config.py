@@ -82,6 +82,10 @@ class ModelConfig:
     #: work at any depth and inference can stop early. Refused with `cuda_graph`, which
     #: captures one fixed number of passes.
     loop_depth_sampling: bool = False
+    #: Lowest pass count sampled while `loop_depth_sampling` is on. The published finding
+    #: (2611.29704) is that including one collapses the gates to small corrections, so the
+    #: useful range starts at two.
+    loop_depth_min: int = 2
     #: Delta experts after the loop: capacity through routing, a few percent of extra bytes.
     delta_experts: int = 0
     #: Rank of each delta expert.

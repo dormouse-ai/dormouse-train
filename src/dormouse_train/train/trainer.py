@@ -382,7 +382,11 @@ class Trainer:
             if config.model.loop_depth_sampling:
                 #: Every step sees a different budget, so no single pass count is special
                 #: and the model can be stopped early at inference.
-                model.loop_passes = int(torch.randint(1, max_passes + 1, (1,)))
+                model.loop_passes = int(
+                    torch.randint(
+                        min(config.model.loop_depth_min, max_passes), max_passes + 1, (1,)
+                    )
+                )
             model.set_loop_progress(step / total)
             fraction = lr_at(
                 step,

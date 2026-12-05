@@ -436,6 +436,9 @@ def load_config(path: str | Path) -> Config:
             hi_precision_blocks=(
                 _int(model, "model", "hi_precision_blocks") if "hi_precision_blocks" in model else 0
             ),
+            loop_depth_min=(
+                _int(model, "model", "loop_depth_min") if "loop_depth_min" in model else 2
+            ),
             loop_pass_mix=(
                 _bool(model, "model", "loop_pass_mix") if "loop_pass_mix" in model else False
             ),
