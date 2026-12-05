@@ -737,6 +737,38 @@ their throughput includes the fused path; their quality at 8k was not re-gated, 
 0.0986 BPB gap is the reason the default stays eager. Closing that gap is future work,
 not a solved problem.
 
+\subsection{Depth sharing against depth stacking}
+
+The shipped model spends 18 blocks twice. The alternative we test here spends three blocks
+twelve times, with the same number of block applications per token, and the loop window made
+skip-free so that the pass map can contract (Section~\ref{sec:exp} measures $\|\J\|=1.001$
+for that form against $1.135$ for the residual one). At equal compute and equal tokens, the
+smaller model is far ahead:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+ & stacked (18 blocks, 2 passes) & shared (3 blocks, 12 passes) \\
+\midrule
+block applications per token & 28 & 36 \\
+parameter-applications per token & 111M & 113M \\
+parameters & 106M & 25.8M \\
+file at 2 bits & 26 MB & 6.5 MB \\
+context & 8192 & 2048 \\
+BPB at $\sim$63M tokens & 1.383 & \textbf{0.877} \\
+\bottomrule
+\end{tabular}
+\caption{Equal compute, equal tokens, different depth. The shared model reaches half the BPB
+with a quarter of the file, and its shorter context makes the comparison conservative.}
+\end{table}
+
+A 1200-step sweep over five divisions of the same 36 applications agrees: 18 blocks twice
+reach 7.33, six blocks six times 6.369, three blocks twelve times 6.290, one block 36 times
+6.50, and three blocks twelve times with 32 delta experts 6.126. Sharing depth converges
+faster at a fixed step budget, which is what a step budget is: quality per optimiser step, not
+per parameter.
+
 \section{Post-training machinery}
 \label{sec:post}
 

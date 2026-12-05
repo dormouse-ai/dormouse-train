@@ -101,32 +101,33 @@
 \@writefile{lof}{\contentsline {figure}{\numberline {7}{\ignorespaces Measured learning curves. Top left: pretrain loss on the pilot mixture, raw steps in grey and a 200-step mean in blue. Top right: held-out BPB on that corpus, with the resume discontinuity at step 31{,}199 and the plateau that follows. Bottom left: SFT loss on the assistant-masked stream. Bottom right: the mixtures and the downstream scores reported in Table~\ref {tab:sft}.}}{13}{figure.caption.16}\protected@file@percent }
 \newlabel{fig:curves}{{7}{13}{Measured learning curves. Top left: pretrain loss on the pilot mixture, raw steps in grey and a 200-step mean in blue. Top right: held-out BPB on that corpus, with the resume discontinuity at step 31{,}199 and the plateau that follows. Bottom left: SFT loss on the assistant-masked stream. Bottom right: the mixtures and the downstream scores reported in Table~\ref {tab:sft}}{figure.caption.16}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {4.9}Optimizer state and the FLA risk}{13}{subsection.4.9}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {5}Post-training machinery}{13}{section.5}\protected@file@percent }
-\newlabel{sec:post}{{5}{13}{Post-training machinery}{section.5}{}}
-\@writefile{toc}{\contentsline {paragraph}{Offline recurrence is a pretraining knob, not a post-training one.}{13}{section*.19}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.10}Depth sharing against depth stacking}{13}{subsection.4.10}\protected@file@percent }
 \citation{eggroll}
 \@writefile{lot}{\contentsline {table}{\numberline {4}{\ignorespaces Three-seed 200-step optimizer gate on the dense 18$\times $576 control, batch 2, sequence 8{,}192, held-out BPB. Muon uses Newton--Schulz with five iterations, momentum 0.95, and the same weight decay. The best Muon rate is still 0.0162 BPB behind AdamW, and it is 36\% slower per step (1.457 versus 1.072 s).}}{14}{table.caption.17}\protected@file@percent }
 \newlabel{tab:muon}{{4}{14}{Three-seed 200-step optimizer gate on the dense 18$\times $576 control, batch 2, sequence 8{,}192, held-out BPB. Muon uses Newton--Schulz with five iterations, momentum 0.95, and the same weight decay. The best Muon rate is still 0.0162 BPB behind AdamW, and it is 36\% slower per step (1.457 versus 1.072 s)}{table.caption.17}{}}
 \@writefile{lot}{\contentsline {table}{\numberline {5}{\ignorespaces Twenty-step FP8 A/B on the dense 18$\times $576 control, batch 2, sequence 8{,}192. The FP8 arms wrap the projections in \texttt  {\_scaled\_mm} with fast accumulation. Quality is within 0.004 BPB, but the step is 6.6\% to 20.8\% slower.}}{14}{table.caption.18}\protected@file@percent }
 \newlabel{tab:fp8}{{5}{14}{Twenty-step FP8 A/B on the dense 18$\times $576 control, batch 2, sequence 8{,}192. The FP8 arms wrap the projections in \texttt {\_scaled\_mm} with fast accumulation. Quality is within 0.004 BPB, but the step is 6.6\% to 20.8\% slower}{table.caption.18}{}}
-\@writefile{toc}{\contentsline {paragraph}{Evolution strategies for alignment.}{14}{section*.20}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {5}Post-training machinery}{14}{section.5}\protected@file@percent }
+\newlabel{sec:post}{{5}{14}{Post-training machinery}{section.5}{}}
+\@writefile{toc}{\contentsline {paragraph}{Offline recurrence is a pretraining knob, not a post-training one.}{14}{section*.20}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Evolution strategies for alignment.}{14}{section*.21}\protected@file@percent }
 \newlabel{eq:es}{{14}{14}{Evolution strategies for alignment}{equation.14}{}}
-\@writefile{toc}{\contentsline {paragraph}{Refusal, grounding, and a verifier.}{14}{section*.21}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {6}Discussion and Limitations}{14}{section.6}\protected@file@percent }
-\newlabel{sec:limits}{{6}{14}{Discussion and Limitations}{section.6}{}}
-\@writefile{toc}{\contentsline {paragraph}{What the measurements support.}{14}{section*.22}\protected@file@percent }
-\@writefile{lof}{\contentsline {figure}{\numberline {8}{\ignorespaces Post-training order and what each stage is allowed to fix. Grounding and refusal are SFT; preferring a refusal over a plausible error is DPO; hidden tests are RLVR; the verifier and retrieval sit at inference. The ES box is the optional forward-only last stage and is not measured yet.}}{15}{figure.caption.23}\protected@file@percent }
-\newlabel{fig:pipeline}{{8}{15}{Post-training order and what each stage is allowed to fix. Grounding and refusal are SFT; preferring a refusal over a plausible error is DPO; hidden tests are RLVR; the verifier and retrieval sit at inference. The ES box is the optional forward-only last stage and is not measured yet}{figure.caption.23}{}}
-\@writefile{toc}{\contentsline {paragraph}{What is not measured.}{15}{section*.24}\protected@file@percent }
-\@writefile{toc}{\contentsline {paragraph}{Architectural risks.}{15}{section*.26}\protected@file@percent }
-\@writefile{toc}{\contentsline {paragraph}{Systems risks.}{15}{section*.27}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Refusal, grounding, and a verifier.}{14}{section*.22}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {6}{\ignorespaces Equal compute, equal tokens, different depth. The shared model reaches half the BPB with a quarter of the file, and its shorter context makes the comparison conservative.}}{15}{table.caption.19}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {8}{\ignorespaces Post-training order and what each stage is allowed to fix. Grounding and refusal are SFT; preferring a refusal over a plausible error is DPO; hidden tests are RLVR; the verifier and retrieval sit at inference. The ES box is the optional forward-only last stage and is not measured yet.}}{15}{figure.caption.24}\protected@file@percent }
+\newlabel{fig:pipeline}{{8}{15}{Post-training order and what each stage is allowed to fix. Grounding and refusal are SFT; preferring a refusal over a plausible error is DPO; hidden tests are RLVR; the verifier and retrieval sit at inference. The ES box is the optional forward-only last stage and is not measured yet}{figure.caption.24}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {6}Discussion and Limitations}{15}{section.6}\protected@file@percent }
+\newlabel{sec:limits}{{6}{15}{Discussion and Limitations}{section.6}{}}
+\@writefile{toc}{\contentsline {paragraph}{What the measurements support.}{15}{section*.23}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{What is not measured.}{15}{section*.25}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {9}{\ignorespaces Mechanism ledger at the time of writing. The middle column is code with tests, not results: nothing there has a paired A/B on the production path yet, and the paper does not rank those mechanisms against the kept ones.}}{16}{figure.caption.26}\protected@file@percent }
+\newlabel{fig:ledger}{{9}{16}{Mechanism ledger at the time of writing. The middle column is code with tests, not results: nothing there has a paired A/B on the production path yet, and the paper does not rank those mechanisms against the kept ones}{figure.caption.26}{}}
+\@writefile{toc}{\contentsline {paragraph}{Architectural risks.}{16}{section*.27}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Systems risks.}{16}{section*.28}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Planned work.}{16}{section*.29}\protected@file@percent }
 \bibstyle{plainnat}
 \bibdata{refs}
 \bibcite{ainslie2023gqa}{{1}{2023}{{Ainslie et~al.}}{{Ainslie, Lee-Thorp, de~Jong, Zemlyanskiy, Lebr{\'o}n, and Sanghai}}}
-\@writefile{lof}{\contentsline {figure}{\numberline {9}{\ignorespaces Mechanism ledger at the time of writing. The middle column is code with tests, not results: nothing there has a paired A/B on the production path yet, and the paper does not rank those mechanisms against the kept ones.}}{16}{figure.caption.25}\protected@file@percent }
-\newlabel{fig:ledger}{{9}{16}{Mechanism ledger at the time of writing. The middle column is code with tests, not results: nothing there has a paired A/B on the production path yet, and the paper does not rank those mechanisms against the kept ones}{figure.caption.25}{}}
-\@writefile{toc}{\contentsline {paragraph}{Planned work.}{16}{section*.28}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {7}Conclusion}{16}{section.7}\protected@file@percent }
 \bibcite{bae2025mor}{{2}{2025}{{Bae et~al.}}{{Bae, Kim, Bayat, Kim, Ha, Schuster, Fisch, Harutyunyan, Ji, Courville, and Yun}}}
 \bibcite{bae2026hybrid}{{3}{2026}{{Bae et~al.}}{{Bae, Acun, Lin, Habeeb, Kim, Luo, Wang, and Wu}}}
 \bibcite{sleep2}{{4}{2026}{{Behrouz et~al.}}{{Behrouz, Hashemi, Javanmard, and Mirrokni}}}
@@ -134,6 +135,7 @@
 \bibcite{deepseek2026v41}{{6}{2026}{{DeepSeek-AI}}{{}}}
 \bibcite{dettmers2022eightbit}{{7}{2022}{{Dettmers et~al.}}{{Dettmers, Lewis, Shleifer, and Zettlemoyer}}}
 \bibcite{geiping2025huginn}{{8}{2025}{{Geiping et~al.}}{{Geiping, McLeish, Jain, Kirchenbauer, Singh, Bartoldson, Kailkhura, Bhatele, and Goldstein}}}
+\@writefile{toc}{\contentsline {section}{\numberline {7}Conclusion}{17}{section.7}\protected@file@percent }
 \bibcite{hagele2024wsd}{{9}{2024}{{H{\"a}gele et~al.}}{{H{\"a}gele, Bakouch, Kosson, Ben~Allal, Von~Werra, and Jaggi}}}
 \bibcite{jordan2024muon}{{10}{2024}{{Jordan}}{{}}}
 \bibcite{kaplan2020scaling}{{11}{2020}{{Kaplan et~al.}}{{Kaplan, McCandlish, Henighan, Brown, Chess, Child, Gray, Radford, Wu, and Amodei}}}
@@ -152,4 +154,4 @@
 \bibcite{yang2024gated}{{24}{2024}{{Yang et~al.}}{{Yang, Kautz, and Hatamizadeh}}}
 \bibcite{zhang2019rmsnorm}{{25}{2019}{{Zhang and Sennrich}}{{}}}
 \bibcite{zheng2026tala}{{26}{2026}{{Zheng et~al.}}{{Zheng, Zhu, Chai, Chen, He, Xu, Hu, Zhang, Wu, Zhang, Li, and Cheng}}}
-\gdef \@abspage@last{18}
+\gdef \@abspage@last{19}
