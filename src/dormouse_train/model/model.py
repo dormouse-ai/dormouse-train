@@ -439,6 +439,12 @@ class DormouseModel(nn.Module):
                 if counters is not None:
                     counters.count("ckpt_blocks")
                 outcome = checkpoint(block, h, counters, use_reentrant=False)
+            elif (
+                self.config.loop_no_skip
+                and self.loop_start <= index < self.loop_end
+                and isinstance(block, Block)
+            ):
+                outcome = block.run_pure(h, counters)[0]
             else:
                 outcome = block(h, counters)
             if isinstance(block, MoDBlock):

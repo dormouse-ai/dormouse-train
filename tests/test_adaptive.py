@@ -529,3 +529,25 @@ def test_per_pass_supervision_adds_a_loss() -> None:
     plain = DormouseModel(ModelConfig(**{**config.__dict__, "loop_loss_weight": 0.0})).train()
     single = plain.loss(x, y)
     assert float(total) != float(single)
+
+
+def test_chunk_memory_reads_back_what_it_wrote() -> None:
+    """A written summary must be retrievable, and the fold starts at zero."""
+    import torch
+
+    from dormouse_train.model.memory import ChunkMemory
+
+    torch.manual_seed(0)
+    bank = ChunkMemory(cells=8, d_model=16)
+    state = bank.bank.init(batch=2, device=torch.device("cpu"), dtype=torch.float32)
+    assert float(state.abs().sum()) == 0.0
+    hidden = torch.randn(2, 4, 16)
+    state = bank.update(state, hidden)
+    assert state.shape == (2, 8, 16)
+    assert float(state.abs().sum()) > 0.0
+    folded = bank.fold(state, hidden[:, 0])
+    assert folded.shape == (2, 16)
+    assert float(folded.abs().sum()) == 0.0, "the fold must be zero at init"
+    with torch.no_grad():
+        bank.project.weight.normal_()
+    assert float(bank.fold(state, hidden[:, 0]).abs().sum()) > 0.0

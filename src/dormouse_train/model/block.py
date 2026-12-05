@@ -180,6 +180,26 @@ class Block(nn.Module):
         x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)
         return cast(torch.Tensor, x + self.mlp(normed, counters)), state
 
+    def run_pure(
+        self,
+        x: torch.Tensor,
+        counters: Counters | None = None,
+        state0: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """The block as a map, not a residual write: `mlp(norm2(attn(norm1(x))))`.
+
+        A residual block has Jacobian `I + J_branch`, which cannot fall below one while the
+        branch has a positive gain; three attempts to bound it on our checkpoints all left
+        the pass map at 1.10. This form drops the identity term, so the Jacobian is the
+        branch's own and can be kept below one by construction.
+        """
+        normed = self.norm1(x)
+        if isinstance(self.attn, KDA):
+            attn_out, state = self.attn.run(normed, counters, state0=state0)
+        else:
+            attn_out, state = self.attn(normed, counters), None
+        return cast(torch.Tensor, self.mlp(self.norm2(attn_out), counters)), state
+
     def project_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """First-pass keys and values for recursive KV sharing (GQA only)."""
         if not isinstance(self.attn, GQA) or self.attn.parallax:

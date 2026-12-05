@@ -84,6 +84,9 @@ class ModelConfig:
     #: Stop an inference pass when the relative change of the state falls below this;
     #: `0` runs the configured number of passes regardless. Inference only, no gradient.
     loop_residual_stop: float = 0.0
+    #: Run the looped window as a pure map (`mlp(norm(attn(norm(x))))`) with no skips, the
+    #: only form whose Jacobian can be bounded below one.
+    loop_no_skip: bool = False
     #: Loop form: `residual` adds the block write to the state, `pure` replaces the state
     #: with the block output, which is the only form whose Jacobian can fall below one.
     loop_form: str = "residual"
