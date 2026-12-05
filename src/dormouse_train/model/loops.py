@@ -27,6 +27,8 @@ from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch import nn
 
+from dormouse_train.model.loss import chunked_loss
+
 from . import fused
 from .mod import MoDBlock
 
@@ -259,3 +261,60 @@ def distill(
         )
         tokens += t.shape[0]
     return total / tokens
+
+
+def project_vision(
+    model: Any,
+    h: torch.Tensor,
+    vision: torch.Tensor | None,
+    counters: Any,
+) -> torch.Tensor:
+    """Replace the leading placeholder embeddings with projected features."""
+    projector = model.projector
+    assert projector is not None
+    if vision is None:
+        raise LoudError(
+            f"model.vision is on with {model.vision_tokens} placeholders, "
+            "but no vision features were passed",
+            "pass vision [batch, vision_tokens, d_model], or set model.vision = false",
+        )
+    want = (h.shape[0], model.vision_tokens, model.config.d_model)
+    if tuple(vision.shape) != want:
+        raise LoudError(
+            f"vision features have shape {tuple(vision.shape)}, the placeholders want {want}",
+            "features are [batch, vision_tokens, d_model] in the model's d_model",
+        )
+    placeholders = h[:, : model.vision_tokens]
+    merged = projector(torch.cat((placeholders, vision.to(h.dtype)), dim=-1))
+    if counters is not None:
+        counters.count("vision_tokens", model.vision_tokens * h.shape[0])
+    return torch.cat((merged, h[:, model.vision_tokens :]), dim=1)
+
+
+def halt_loss(
+    model: Any,
+    value: torch.Tensor,
+    y: torch.Tensor,
+    weights: torch.Tensor | None,
+    chunk: int,
+) -> torch.Tensor:
+    """Train the exit head on the loss each pass actually saved."""
+    if model.halt_head is None or len(model.pass_states) < 2:
+        return value
+    gains = []
+    with torch.no_grad():
+        for state in model.pass_states:
+            flat = state.reshape(-1, model.config.d_model)
+            gains.append(
+                float(chunked_loss(model.head, flat, y.reshape(-1), weights=weights, chunk=chunk))
+            )
+    predicted = [
+        torch.tanh(model.halt_head(state.reshape(-1, model.config.d_model))).mean()
+        for state in model.pass_states[:-1]
+    ]
+    target = torch.tensor(
+        [gains[i] - gains[i + 1] for i in range(len(gains) - 1)], device=value.device
+    )
+    penalty = torch.nn.functional.mse_loss(torch.stack(predicted), target)
+    out: torch.Tensor = value + model.config.loop_halt_weight * penalty
+    return out

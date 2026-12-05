@@ -97,7 +97,7 @@ class DormouseModel(nn.Module):
         self.adaptive_loop = bool(config.adaptive_loop)
         self.adaptive_threshold = float(config.adaptive_threshold)
         self.log_pass_loss = bool(config.loop_log_pass_loss)
-        self.last_pass_losses: list[float] = []
+        self.last_pass_losses: list[float] = []  # per-pass, for logs and halting
         self.loop_start = round(config.loop_start_frac * config.layers)
         self.loop_end = max(self.loop_start + 1, round(config.loop_end_frac * config.layers))
         self.loop_start = min(self.loop_start, config.layers - 1)
@@ -274,33 +274,8 @@ class DormouseModel(nn.Module):
                 for state in self.pass_states[-1:]:
                     piece = loops.distill(self.head, final, state, chunk)
                     value = value + coefficient * piece
-            if self.pass_states and self.halt_head is not None:
-                #: The head predicts the loss a pass will save, and is trained on the gain
-                #: that was actually measured. At inference it is the exit criterion: stop
-                #: when the predicted gain falls under the threshold.
-                gains = []
-                with torch.no_grad():
-                    for state in self.pass_states:
-                        flat = state.reshape(-1, self.config.d_model)
-                        gains.append(
-                            float(
-                                chunked_loss(
-                                    self.head, flat, y.reshape(-1), weights=weights, chunk=chunk
-                                )
-                            )
-                        )
-                predicted = [
-                    torch.tanh(self.halt_head(state.reshape(-1, self.config.d_model))).mean()
-                    for state in self.pass_states[:-1]
-                ]
-                if len(gains) > 1:
-                    target = torch.tensor(
-                        [gains[i] - gains[i + 1] for i in range(len(gains) - 1)],
-                        device=value.device,
-                    )
-                    value = value + self.config.loop_halt_weight * torch.nn.functional.mse_loss(
-                        torch.stack(predicted), target
-                    )
+            if self.pass_states:
+                value = loops.halt_loss(self, value, y, weights, chunk)
             if self.pass_states and self.config.loop_loss_weight:
                 #: Every pass carries the same target, so a pass that does not improve the
                 #: answer costs loss. This is what makes extra passes monotone at inference.
@@ -450,7 +425,7 @@ class DormouseModel(nn.Module):
                 )
         h = cast(torch.Tensor, self.embed(x))
         if self.projector is not None:
-            h = self._project_vision(h, vision, counters)
+            h = loops.project_vision(self, h, vision, counters)
         elif vision is not None:
             raise LoudError(
                 "vision features were passed to a text-only model",
@@ -519,33 +494,6 @@ class DormouseModel(nn.Module):
             h = h + correction
             self._aux.append((load_balance_loss(probabilities), self.config.delta_balance))
         return cast(torch.Tensor, self.norm(h))
-
-    def _project_vision(
-        self,
-        h: torch.Tensor,
-        vision: torch.Tensor | None,
-        counters: Counters | None,
-    ) -> torch.Tensor:
-        """Replace the leading placeholder embeddings with projected features."""
-        projector = self.projector
-        assert projector is not None
-        if vision is None:
-            raise LoudError(
-                f"model.vision is on with {self.vision_tokens} placeholders, "
-                "but no vision features were passed",
-                "pass vision [batch, vision_tokens, d_model], or set model.vision = false",
-            )
-        want = (h.shape[0], self.vision_tokens, self.config.d_model)
-        if tuple(vision.shape) != want:
-            raise LoudError(
-                f"vision features have shape {tuple(vision.shape)}, the placeholders want {want}",
-                "features are [batch, vision_tokens, d_model] in the model's d_model",
-            )
-        placeholders = h[:, : self.vision_tokens]
-        merged = projector(torch.cat((placeholders, vision.to(h.dtype)), dim=-1))
-        if counters is not None:
-            counters.count("vision_tokens", self.vision_tokens * h.shape[0])
-        return torch.cat((merged, h[:, self.vision_tokens :]), dim=1)
 
     def _run_mor(
         self,
