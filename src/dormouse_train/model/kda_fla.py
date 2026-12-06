@@ -10,6 +10,7 @@ eager core. A missing dependency is a LoudError, never a silent fall back.
 from __future__ import annotations
 
 import os
+from typing import cast
 
 import torch
 from dormouse_core.errors import LoudError
@@ -45,4 +46,4 @@ def _chunk_kda_fla(
             "put dormouse-kernels/src on PYTHONPATH, or set DORMOUSE_KDA_FLA=0 "
             "to run the eager chunk core",
         ) from exc
-    return chunk_kda_fla(q, k, v, alpha, beta, chunk=chunk)
+    return cast(tuple[torch.Tensor, torch.Tensor], chunk_kda_fla(q, k, v, alpha, beta, chunk=chunk))
