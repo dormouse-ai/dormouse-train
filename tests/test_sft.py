@@ -6,16 +6,28 @@ ids) rather than a golden array, so a change to the span rule has to be argued t
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 from dormouse_core.errors import LoudError
+from tokenizers import Tokenizer
 from torch.nn import functional as F
 
 from dormouse_train.config import ModelConfig
-from dormouse_train.data.sft import SFTBin, assistant_mask
+from dormouse_train.data.sft import (
+    ASSISTANT as ASSISTANT_MARKER,
+)
+from dormouse_train.data.sft import (
+    END as END_MARKER,
+)
+from dormouse_train.data.sft import (
+    SFTBin,
+    assistant_mask,
+    render_chat,
+)
 from dormouse_train.model.model import DormouseModel
 
 #: The ids the shipped tokenizer assigns: end 4, system 5, user 6, assistant 7,
@@ -59,6 +71,41 @@ SMALL = ModelConfig(
     seq_len=8,
 )
 
+#: The real 32k tokenizer: the one the corpus was built with, three added tokens only.
+TOKENIZER = Path(__file__).resolve().parents[2] / "app" / "tokenizer32k.json"
+
+
+def find_seq(ids: list[int], pattern: list[int], start: int = 0) -> int:
+    """Return the first index of `pattern` in `ids`, raising when it is absent."""
+    for index in range(start, len(ids) - len(pattern) + 1):
+        if ids[index : index + len(pattern)] == pattern:
+            return index
+    raise AssertionError(f"{pattern} not found in the token stream from {start}")
+
+
+def naive_literal_mask(ids: list[int], assistant_ids: list[int], end_ids: list[int]) -> list[bool]:
+    """The span rule as a token state machine over the marker interiors."""
+    start = assistant_ids[1:]
+    stop = end_ids[:-1]
+    mask = [False] * len(ids)
+    index = 0
+    while index < len(ids):
+        if index > 0 and ids[index : index + len(start)] == start:
+            body = index + len(start)
+            close = body
+            while close + len(stop) < len(ids):
+                if ids[close : close + len(stop)] == stop:
+                    for at in range(body, close + len(stop) + 1):
+                        mask[at] = True
+                    index = close + len(stop) + 1
+                    break
+                close += 1
+            else:
+                index += len(start)
+            continue
+        index += 1
+    return mask
+
 
 def write_stream(tmp_path: Path, ids: list[int], name: str = "train.bin") -> Path:
     """Write `ids` as a `uint16` stream, the SFT bin's on-disk format."""
@@ -83,19 +130,25 @@ def naive_mask(ids: list[int]) -> list[bool]:
 
 
 def test_assistant_mask_matches_the_state_machine() -> None:
-    got = assistant_mask(np.asarray(STREAM, dtype=np.uint16), assistant_id=ASSISTANT, end_id=END)
+    got = assistant_mask(
+        np.asarray(STREAM, dtype=np.uint16), assistant_ids=[ASSISTANT], end_ids=[END]
+    )
     assert got.tolist() == naive_mask(STREAM)
 
 
 def test_the_think_block_is_supervised_as_answer_content() -> None:
-    mask = assistant_mask(np.asarray(STREAM, dtype=np.uint16), assistant_id=ASSISTANT, end_id=END)
+    mask = assistant_mask(
+        np.asarray(STREAM, dtype=np.uint16), assistant_ids=[ASSISTANT], end_ids=[END]
+    )
     assert mask[STREAM.index(THINK)]
     assert mask[STREAM.index(UNTHINK)]
     assert mask[STREAM.index(61)]
 
 
 def test_prompt_and_role_markers_are_not_supervised() -> None:
-    mask = assistant_mask(np.asarray(STREAM, dtype=np.uint16), assistant_id=ASSISTANT, end_id=END)
+    mask = assistant_mask(
+        np.asarray(STREAM, dtype=np.uint16), assistant_ids=[ASSISTANT], end_ids=[END]
+    )
     for index, token in enumerate(STREAM):
         if token in (SYSTEM, USER, ASSISTANT):
             assert not mask[index], (index, token)
@@ -103,18 +156,18 @@ def test_prompt_and_role_markers_are_not_supervised() -> None:
 
 def test_an_assistant_turn_without_a_stop_is_left_unsupervised() -> None:
     ids = np.asarray([USER, 1, ASSISTANT, 2, 3], dtype=np.uint16)
-    assert not assistant_mask(ids, assistant_id=ASSISTANT, end_id=END).any()
+    assert not assistant_mask(ids, assistant_ids=[ASSISTANT], end_ids=[END]).any()
 
 
 def test_a_stream_with_no_assistant_turn_is_refused(tmp_path) -> None:
     path = write_stream(tmp_path, [USER, 1, 2, END] * 4)
     with pytest.raises(ValueError, match=r"no .* turn"):
-        SFTBin(path, assistant_id=ASSISTANT, end_id=END)
+        SFTBin(path, assistant_ids=[ASSISTANT], end_ids=[END])
 
 
 def test_batch_masked_shape_shift_and_supervision(tmp_path) -> None:
     path = write_stream(tmp_path, STREAM * 20)
-    stream = SFTBin(path, assistant_id=ASSISTANT, end_id=END)
+    stream = SFTBin(path, assistant_ids=[ASSISTANT], end_ids=[END])
     x, y, mask = stream.batch_masked(step=2, batch_size=4, seq_len=8, seed=7)
     assert x.shape == y.shape == mask.shape == (4, 8)
     assert x.dtype == y.dtype == mask.dtype == torch.int64
@@ -125,7 +178,7 @@ def test_batch_masked_shape_shift_and_supervision(tmp_path) -> None:
 
 
 def test_batch_masked_is_deterministic_by_seed_and_step(tmp_path) -> None:
-    stream = SFTBin(write_stream(tmp_path, STREAM * 20), assistant_id=ASSISTANT, end_id=END)
+    stream = SFTBin(write_stream(tmp_path, STREAM * 20), assistant_ids=[ASSISTANT], end_ids=[END])
     first = stream.batch_masked(step=3, batch_size=4, seq_len=8, seed=7)
     second = stream.batch_masked(step=3, batch_size=4, seq_len=8, seed=7)
     for left, right in zip(first, second, strict=True):
@@ -137,13 +190,13 @@ def test_batch_masked_is_deterministic_by_seed_and_step(tmp_path) -> None:
 def test_batch_masked_refuses_a_window_with_no_assistant_turn(tmp_path) -> None:
     # One short assistant turn at the start, then a long unsupervised tail.
     path = write_stream(tmp_path, [ASSISTANT, 80, END] + [USER, 1, 2, END] * 1000)
-    stream = SFTBin(path, assistant_id=ASSISTANT, end_id=END)
+    stream = SFTBin(path, assistant_ids=[ASSISTANT], end_ids=[END])
     with pytest.raises(ValueError, match=r"no .* turn after 16 redraws"):
         stream.batch_masked(step=0, batch_size=8, seq_len=16, seed=1)
 
 
 def test_batch_masked_validates_arguments(tmp_path) -> None:
-    stream = SFTBin(write_stream(tmp_path, STREAM * 20), assistant_id=ASSISTANT, end_id=END)
+    stream = SFTBin(write_stream(tmp_path, STREAM * 20), assistant_ids=[ASSISTANT], end_ids=[END])
     with pytest.raises(ValueError, match="step must be >= 0"):
         stream.batch_masked(step=-1, batch_size=1, seq_len=8, seed=7)
     with pytest.raises(ValueError, match="batch_size must be > 0"):
@@ -151,9 +204,9 @@ def test_batch_masked_validates_arguments(tmp_path) -> None:
     with pytest.raises(ValueError, match="seq_len must be > 0"):
         stream.batch_masked(step=0, batch_size=1, seq_len=0, seed=7)
     with pytest.raises(ValueError, match="a window needs"):
-        SFTBin(write_stream(tmp_path, STREAM), assistant_id=ASSISTANT, end_id=END).batch_masked(
-            step=0, batch_size=1, seq_len=len(STREAM), seed=7
-        )
+        SFTBin(
+            write_stream(tmp_path, STREAM), assistant_ids=[ASSISTANT], end_ids=[END]
+        ).batch_masked(step=0, batch_size=1, seq_len=len(STREAM), seed=7)
 
 
 def test_masked_loss_matches_the_manual_mean() -> None:
@@ -193,7 +246,7 @@ TILING = [ASSISTANT, 80, END] * 200
 
 
 def test_eval_batch_is_deterministic_and_seed_free(tmp_path) -> None:
-    stream = SFTBin(write_stream(tmp_path, STREAM * 20), assistant_id=ASSISTANT, end_id=END)
+    stream = SFTBin(write_stream(tmp_path, STREAM * 20), assistant_ids=[ASSISTANT], end_ids=[END])
     first = stream.eval_batch(index=0, batch_size=4, seq_len=8)
     second = stream.eval_batch(index=0, batch_size=4, seq_len=8)
     for left, right in zip(first, second, strict=True):
@@ -201,7 +254,7 @@ def test_eval_batch_is_deterministic_and_seed_free(tmp_path) -> None:
 
 
 def test_eval_batch_tiles_the_stream_without_overlap(tmp_path) -> None:
-    stream = SFTBin(write_stream(tmp_path, TILING), assistant_id=ASSISTANT, end_id=END)
+    stream = SFTBin(write_stream(tmp_path, TILING), assistant_ids=[ASSISTANT], end_ids=[END])
     batches, batch, seq_len = 4, 3, 8
     need = seq_len + 1
 
@@ -214,3 +267,87 @@ def test_eval_batch_tiles_the_stream_without_overlap(tmp_path) -> None:
 
     assert covered.numel() == batches * batch * need <= len(stream)
     assert torch.equal(covered, torch.tensor(TILING[: covered.numel()]))
+
+
+# --------------------------------------------------- literal markers, real tokenizer
+@pytest.fixture(scope="module")
+def tokenizer() -> Tokenizer:
+    """The shipped tokenizer; skip only when the sibling app checkout is absent."""
+    if not TOKENIZER.exists():
+        pytest.skip(f"the real tokenizer is not checked out at {TOKENIZER}")
+    return Tokenizer.from_file(str(TOKENIZER))
+
+
+CONVERSATION = [
+    {"role": "system", "content": "Be brief."},
+    {"role": "user", "content": "hello"},
+    {"role": "assistant", "content": "Hi there"},
+]
+
+
+def test_rendered_conversation_mask_starts_after_marker_and_ends_at_stop(
+    tokenizer: Tokenizer,
+) -> None:
+    ids = np.asarray(tokenizer.encode(render_chat(CONVERSATION)).ids, dtype=np.uint16)
+    mask = assistant_mask(
+        ids,
+        assistant_ids=tokenizer.encode(ASSISTANT_MARKER).ids,
+        end_ids=tokenizer.encode(END_MARKER).ids,
+    )
+    prompt = render_chat([*CONVERSATION[:-1], {"role": "assistant", "content": ""}])
+    first = len(tokenizer.encode(prompt).ids)
+    assert ids[:first].tolist() == tokenizer.encode(prompt).ids
+    assert not mask[:first].any()
+    assert mask[first]
+    assert mask[-1]
+    assert mask[first:].all()
+
+
+def test_multi_turn_rendered_conversation_supervises_only_assistant_turns(
+    tokenizer: Tokenizer,
+) -> None:
+    messages = [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "Hi there"},
+        {"role": "user", "content": "say more"},
+        {"role": "assistant", "content": "A little more."},
+    ]
+    ids = np.asarray(tokenizer.encode(render_chat(messages)).ids, dtype=np.uint16)
+    mask = assistant_mask(
+        ids,
+        assistant_ids=tokenizer.encode(ASSISTANT_MARKER).ids,
+        end_ids=tokenizer.encode(END_MARKER).ids,
+    )
+    expected = naive_literal_mask(
+        ids.tolist(),
+        tokenizer.encode(ASSISTANT_MARKER).ids,
+        tokenizer.encode(END_MARKER).ids,
+    )
+    assert mask.tolist() == expected
+    runs = np.diff(np.concatenate(([0], mask.astype(np.int8), [0])))
+    assert (runs == 1).sum() == 2  # exactly the two assistant turns
+
+
+def test_a_window_with_a_marker_cut_in_half_marks_nothing(tokenizer: Tokenizer) -> None:
+    ids = tokenizer.encode(render_chat(CONVERSATION)).ids
+    assistant_ids = tokenizer.encode(ASSISTANT_MARKER).ids
+    end_ids = tokenizer.encode(END_MARKER).ids
+    # The opening `<` is fused into `><`; slicing at `|assistant|>` cuts it off.
+    marker = find_seq(ids, assistant_ids[1:])
+    left = np.asarray(ids[marker:], dtype=np.uint16)
+    assert not assistant_mask(left, assistant_ids=assistant_ids, end_ids=end_ids).any()
+    # Cutting the closing `>` off the stop marker leaves the turn unterminated.
+    stop = find_seq(ids, end_ids[:-1], marker)
+    right = np.asarray(ids[: stop + len(end_ids) - 1], dtype=np.uint16)
+    assert not assistant_mask(right, assistant_ids=assistant_ids, end_ids=end_ids).any()
+
+
+def test_chat_probes_sends_the_training_prefix() -> None:
+    path = Path(__file__).resolve().parents[1] / "tools" / "chat_probes.py"
+    spec = importlib.util.spec_from_file_location("chat_probes", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for _, user in module.PROBES:
+        assert module.prompt_for(user) == f"<|user|>{user}<|end|><|assistant|>"

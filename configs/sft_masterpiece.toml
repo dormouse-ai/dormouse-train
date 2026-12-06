@@ -43,7 +43,6 @@ seed = 7
 grad_clip = 1.0
 grad_checkpoint = true
 torch_compile = false
-cuda_graph = true
 eval_batches = 20
 bytes_per_token = 4.529084
 max_file_mb = 12.0

@@ -2,25 +2,32 @@
 
 The SFT bin is built by `build_sft_mix.py`; every document is `format_turn` output, so
 each turn opens with `<|system|>`, `<|user|>` or `<|assistant|>` and closes with
-`<|end|>`. The loader needs no sidecar for that structure: a position is supervised when
-the nearest preceding role marker is `<|assistant|>` and that turn's `<|end|>` has not
-been reached. `<|think|>` and `<|/think|>` are content inside the assistant span, so the
-reasoning block is trained exactly like the answer.
+`<|end|>`. The tokenizer that produced the corpus has only the three byte sentinels as
+added tokens, so the role and stop spellings are ordinary text, not reserved ids. The
+mask therefore finds their *token sequences*: `render_chat` encodes `ASSISTANT` and
+`END`, the stream is scanned for the sequence, and a position is supervised when it lies
+between the end of an assistant marker and the end of the following stop marker.
 
-THE MASK IS BUILT ONCE. Assistant spans are `(assistant marker, next end marker]`, so the
-whole file's mask is one difference array and one cumulative sum at open. A window that
-starts mid-turn is still labelled correctly, and `(seed, step)` still determines the
-batch, which is the property resume relies on.
+BPE can merge a marker's outer `<` or `>` with a neighbouring token (`<|end|><|user|>`
+often becomes `><|user|>`), so the scan matches the marker's interior: the sequence
+after the opening `<` for `ASSISTANT`, and the sequence before the closing `>` for
+`END`. A match whose opening or closing token falls outside the array is not a marker;
+that is the window-boundary rule.
 
-A WINDOW WITH NO SUPERVISED TOKEN IS REDRAWN, not quiet: a zero denominator would divide
-the loss by zero, and a training step that silently reads no assistant turn is the
-defect `Counters` exists to refuse. After `REDRAWS` attempts the loader raises instead.
+THE MASK IS BUILT PER WINDOW. A window that starts in the middle of a turn has no
+assistant marker in its own context, so it is not supervised: training it would ask the
+model to write assistant text without the prompt. A window with no complete turn is
+redrawn, never trained on a zero denominator. After `REDRAWS` attempts the loader raises
+instead of quietly reading no assistant turn.
+
+The span rule is checked against a second implementation in `tests/test_sft.py`, so a
+change to it has to be argued there.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import cast
 
 import numpy as np
 import torch
@@ -28,29 +35,109 @@ import torch
 from .bin import TokenBin
 from .tokenizer import Tokenizer
 
-__all__ = ["SFTBin", "assistant_mask"]
+__all__ = ["SFTBin", "assistant_mask", "render_chat"]
 
 #: The role and stop spellings the SFT stream was rendered with.
 ASSISTANT = "<|assistant|>"
 END = "<|end|>"
+ROLES = ("system", "user", "assistant")
 
 #: Redraws for a window that missed every assistant turn; 16 is far past chance.
 REDRAWS = 16
 
+#: Token starts scanned per vectorised chunk; keeps a full-file scan near 4 MB of bools.
+_CHUNK = 1 << 22
 
-def assistant_mask(ids: np.ndarray, *, assistant_id: int, end_id: int) -> np.ndarray:
-    """Return a boolean per id: true on assistant content, including its stop token."""
-    begins = np.flatnonzero(ids == assistant_id)
-    if begins.size == 0:
-        return np.zeros(ids.size, dtype=bool)
-    ends = np.flatnonzero(ids == end_id)
-    stop = np.searchsorted(ends, begins, side="right")
-    matched = stop < ends.size
-    if not matched.any():
+
+def render_chat(messages: Sequence[Mapping[str, object]]) -> str:
+    """Render a conversation in exactly the format the SFT stream was tokenised from.
+
+    A completed turn is `<|role|>text<|end|>`. A final assistant message with empty
+    content is the open prompt: only `<|assistant|>`, which is the byte prefix the model
+    continues from, and is what `tools/chat_probes.py` sends. This is the one place the
+    training format is spelled.
+    """
+    items = list(messages)
+    parts: list[str] = []
+    for index, message in enumerate(items):
+        role = str(message.get("role", ""))
+        if role not in ROLES:
+            raise ValueError(f"no role {role!r} in the chat format")
+        content = message.get("content", "")
+        text = "" if content is None else str(content)
+        open_turn = role == "assistant" and index == len(items) - 1 and not text
+        parts.append(f"<|{role}|>{text}{'' if open_turn else END}")
+    return "".join(parts)
+
+
+def _find(ids: np.ndarray, pattern: np.ndarray) -> np.ndarray:
+    """Return the starts where `pattern` occurs in `ids`, scanning in bounded chunks."""
+    size = int(ids.size)
+    width = int(pattern.size)
+    if width == 0 or size < width:
+        return np.empty(0, dtype=np.int64)
+    found: list[np.ndarray] = []
+    start = 0
+    while start <= size - width:
+        stop = min(size, start + _CHUNK + width - 1)
+        window = ids[start:stop]
+        count = int(window.size) - width + 1
+        match = np.ones(count, dtype=bool)
+        for offset in range(width):
+            match &= window[offset : offset + count] == pattern[offset]
+        found.append(np.flatnonzero(match).astype(np.int64) + start)
+        start += _CHUNK
+    return np.concatenate(found) if found else np.empty(0, dtype=np.int64)
+
+
+def _turn_spans(
+    ids: np.ndarray, assistant_ids: Sequence[int], end_ids: Sequence[int]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return `(marker_start, content_start, span_end)` for every complete turn.
+
+    `marker_start` is the token carrying the marker's opening `<`, `content_start` is the
+    first token after the assistant marker, and `span_end` is exclusive after the stop
+    marker's closing `>`. A marker whose opening or closing token is outside `ids` is
+    absent, which is what a window boundary looks like.
+    """
+    a = np.asarray(assistant_ids, dtype=ids.dtype)
+    e = np.asarray(end_ids, dtype=ids.dtype)
+    if a.size == 0 or e.size == 0:
+        raise ValueError("the assistant and end marker sequences cannot be empty")
+    a_pattern = a[1:] if a.size > 1 else a
+    e_pattern = e[:-1] if e.size > 1 else e
+    a_starts = _find(ids, a_pattern)
+    if a.size > 1:
+        # The opening `<` was dropped: it must exist in this array, not across an edge.
+        a_starts = a_starts[a_starts > 0]
+        marker_starts = a_starts - 1
+    else:
+        marker_starts = a_starts
+    content_starts = a_starts + int(a_pattern.size)
+    e_starts = _find(ids, e_pattern)
+    if e.size > 1:
+        # The closing `>` was dropped: the token carrying it must be inside the array.
+        e_starts = e_starts[e_starts + int(e_pattern.size) < int(ids.size)]
+    slot = np.searchsorted(e_starts, content_starts, side="left")
+    matched = slot < e_starts.size
+    extra = 1 if e.size > 1 else 0
+    return (
+        marker_starts[matched],
+        content_starts[matched],
+        e_starts[slot[matched]] + int(e_pattern.size) + extra,
+    )
+
+
+def assistant_mask(
+    ids: np.ndarray, *, assistant_ids: Sequence[int], end_ids: Sequence[int]
+) -> np.ndarray:
+    """Return a boolean per id: true on assistant content, including its stop marker."""
+    _, content_starts, span_ends = _turn_spans(ids, assistant_ids, end_ids)
+    if content_starts.size == 0:
         return np.zeros(ids.size, dtype=bool)
     delta = np.zeros(ids.size + 1, dtype=np.int8)
-    delta[begins[matched] + 1] += 1
-    delta[ends[stop[matched]] + 1] -= 1
+    delta[content_starts] += 1
+    delta[span_ends] -= 1
     return np.cumsum(delta[:-1], dtype=np.int8) > 0
 
 
@@ -61,25 +148,29 @@ class SFTBin:
         self,
         path: str | Path,
         *,
-        assistant_id: int,
-        end_id: int,
+        assistant_ids: Sequence[int],
+        end_ids: Sequence[int],
         dtype: str = "uint16",
     ) -> None:
         self._bin = TokenBin(path, dtype)
-        self._mask = assistant_mask(self._bin.tokens, assistant_id=assistant_id, end_id=end_id)
-        if not self._mask.any():
+        (
+            self._marker_starts,
+            self._content_starts,
+            self._span_ends,
+        ) = _turn_spans(self._bin.tokens, assistant_ids, end_ids)
+        if self._marker_starts.size == 0:
             raise ValueError(f"no {ASSISTANT} turn in {self._bin.path}")
 
     @classmethod
     def from_tokenizer(
         cls, path: str | Path, tokenizer_path: str | Path, dtype: str = "uint16"
     ) -> SFTBin:
-        """Build the loader, reading the two role ids from the tokenizer file."""
+        """Build the loader, encoding the two role spellings into token sequences."""
         tokenizer = Tokenizer.from_json(tokenizer_path)
         return cls(
             path,
-            assistant_id=tokenizer.token_to_id(ASSISTANT),
-            end_id=tokenizer.token_to_id(END),
+            assistant_ids=tokenizer.encode(ASSISTANT),
+            end_ids=tokenizer.encode(END),
             dtype=dtype,
         )
 
@@ -94,7 +185,7 @@ class SFTBin:
 
         Windows come from `numpy.random.default_rng([seed, step])`, exactly like
         `TokenBin`, so a resumed run reads the same tokens. `mask` labels the target
-        tokens that belong to an assistant turn; a window with none is redrawn.
+        tokens that belong to a complete assistant turn; a window with none is redrawn.
         """
         if step < 0:
             raise ValueError(f"step must be >= 0, got {step}")
@@ -125,8 +216,18 @@ class SFTBin:
         return window[:, :-1], window[:, 1:], torch.from_numpy(masks.astype(np.int64))
 
     def _masked(self, starts: np.ndarray, need: int) -> np.ndarray:
-        """Target mask for each window: `mask[start + 1 : start + need]`."""
-        return np.stack([self._mask[s + 1 : s + need] for s in starts])
+        """Target mask for each window: complete turns inside `[start, start + need)`."""
+        masks = np.zeros((starts.size, need), dtype=bool)
+        for row, start in enumerate(starts):
+            stop = int(start) + need
+            first = int(np.searchsorted(self._marker_starts, start, side="left"))
+            last = int(np.searchsorted(self._marker_starts, stop, side="left"))
+            for index in range(first, last):
+                end = int(self._span_ends[index])
+                if end <= stop:
+                    begin = int(self._content_starts[index]) - int(start)
+                    masks[row, begin : end - int(start)] = True
+        return masks[:, 1:]
 
     def eval_batch(
         self, index: int, batch_size: int, seq_len: int
@@ -134,7 +235,7 @@ class SFTBin:
         """Return batch `index` of the non-overlapping held-out pass.
 
         Windows tile the stream from its start with stride `seq_len + 1`, so no position
-        is scored twice. A window with no assistant target is skipped rather than
+        is scored twice. A window with no complete assistant turn is skipped rather than
         redrawn: the pass stays deterministic and the denominator never becomes zero.
         """
         if index < 0:
@@ -160,7 +261,10 @@ class SFTBin:
         return window[:, :-1], window[:, 1:], torch.from_numpy(masks.astype(np.int64))
 
     def _supervised_starts(self, need: int) -> np.ndarray:
-        """Starts of the non-overlapping windows with at least one supervised target."""
+        """Starts of the non-overlapping windows with at least one complete turn."""
         starts: np.ndarray = np.arange(0, len(self) - need + 1, need)
-        keep = np.asarray([bool(self._mask[s + 1 : s + need].any()) for s in starts])
-        return cast(np.ndarray, starts[keep])
+        slot = np.searchsorted(self._marker_starts, starts, side="left")
+        keep = np.zeros(starts.size, dtype=bool)
+        inside = slot < self._marker_starts.size
+        keep[inside] = self._span_ends[slot[inside]] <= starts[inside] + need
+        return starts[keep]
