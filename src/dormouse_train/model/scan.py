@@ -13,8 +13,6 @@ from typing import Any
 import torch
 from dormouse_core.counters import Counters
 
-from .delta import load_balance_loss
-
 __all__ = ["scan"]
 
 

@@ -20,7 +20,7 @@ from typing import Any
 
 import torch
 
-__all__ = ["window_for", "generate"]
+__all__ = ["generate", "window_for"]
 
 
 def window_for(history: list[int], seq_len: int, pad_id: int = 0) -> tuple[torch.Tensor, int]:
