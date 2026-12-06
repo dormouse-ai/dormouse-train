@@ -12,6 +12,7 @@ refused by name instead of being half-restored.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import pickle
@@ -37,6 +38,9 @@ VERSION = 2
 FILENAME = "ckpt.pt"
 
 
+_CORPUS_EDGE = 1 << 20
+
+
 @dataclass(frozen=True)
 class Checkpoint:
     """A loaded checkpoint, already mapped to CPU."""
@@ -47,6 +51,27 @@ class Checkpoint:
     model: dict[str, Any]
     optimizer: dict[str, Any]
     param_names: list[str] | None = None
+    #: The token stream the run was reading: its length and a digest of its first and last
+    #: megabyte. A rebuild in place keeps the path and changes every window, so a path is not
+    #: an identity.
+    corpus: dict[str, Any] | None = None
+
+
+def corpus_stamp(path: str | Path) -> dict[str, Any]:
+    """Length and digest of a token stream, cheap enough to take at every checkpoint.
+
+    Hashing 4 GB at every save would stall the run, so the digest covers the head and the tail:
+    a rebuild changes both, and the length catches the rest.
+    """
+    source = Path(path)
+    size = source.stat().st_size
+    digest = hashlib.sha256()
+    with source.open("rb") as handle:
+        digest.update(handle.read(_CORPUS_EDGE))
+        if size > 2 * _CORPUS_EDGE:
+            handle.seek(-_CORPUS_EDGE, 2)
+            digest.update(handle.read(_CORPUS_EDGE))
+    return {"size": size, "digest": digest.hexdigest()}
 
 
 def save(
@@ -56,6 +81,7 @@ def save(
     optimizer: torch.optim.Optimizer,
     step: int,
     config: Config,
+    corpus: dict[str, Any] | None = None,
 ) -> Path:
     """Write `ckpt.pt`, creating its directory; return the path written."""
     target = Path(path)
@@ -71,6 +97,9 @@ def save(
         #: Adam indexes moments by position. Record which parameter each slot belongs to,
         #: so a later change in construction order is repaired by name, not guessed.
         "param_names": _optimizer_names(model, optimizer),
+        #: What the run was reading. A rebuild in place keeps the path, so the path is not an
+        #: identity: without this a resumed run silently reads a different data set.
+        "corpus": corpus,
     }
     # Write beside the target, then rename: a crash mid-write leaves the previous
     # checkpoint whole instead of a truncated file the run cannot resume from.
@@ -167,6 +196,7 @@ def load(path: str | Path) -> Checkpoint:
         version=cast(int, version),
         step=cast(int, raw["step"]),
         param_names=raw.get("param_names"),
+        corpus=raw.get("corpus"),
         config=cast(dict[str, Any], raw["config"]),
         model=cast(dict[str, Any], raw["model"]),
         optimizer=cast(dict[str, Any], raw["optimizer"]),

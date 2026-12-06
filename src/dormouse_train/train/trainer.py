@@ -34,7 +34,14 @@ from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from ..model import fused
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
-from .checkpoint import FILENAME, load, realign_optimizer, save, truncate_journal
+from .checkpoint import (
+    FILENAME,
+    corpus_stamp,
+    load,
+    realign_optimizer,
+    save,
+    truncate_journal,
+)
 from .graph import GraphStep
 from .schedule import lr_at
 from .steering import HallucinationSteering
@@ -227,6 +234,14 @@ class Trainer:
             )
         if self.resume:
             checkpoint = load(checkpoint_path)
+            #: The path is not an identity: a rebuild in place changes every window that
+            #: `default_rng([seed, step])` picks, with no other signal. Compare the stream.
+            stamp = corpus_stamp(config.data.train)
+            if checkpoint.corpus is not None and checkpoint.corpus != stamp:
+                raise LoudError(
+                    "resume would read a different token stream",
+                    f"the checkpoint holds {checkpoint.corpus}, the file is now {stamp}",
+                )
             changes = _changed_config(checkpoint.config, config)
             if changes:
                 raise LoudError(
@@ -358,9 +373,13 @@ class Trainer:
                 counter=HallucinationSteering.COUNTER,
                 why="the hook must fire on every forward it steers",
             )
+        #: Identity of the token stream, taken once, journalled and checkpointed. A rebuild in
+        #: place keeps the path and changes every window, so a path is not an identity.
+        corpus = corpus_stamp(config.data.train)
         journal.write(
             "start",
             tokens=config.train.tokens,
+            corpus=corpus,
             batch=config.train.batch,
             seq_len=config.model.seq_len,
             steps=total,
@@ -512,5 +531,6 @@ class Trainer:
                     optimizer=optimizer,
                     step=done,
                     config=config,
+                    corpus=corpus,
                 )
         journal.write("end", step=total)

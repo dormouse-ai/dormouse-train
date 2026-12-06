@@ -1,0 +1,92 @@
+"""The token mix must realize the shares its byte manifest declares."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+from tokenizers import Tokenizer, models, pre_tokenizers, trainers
+
+TOOL = Path(__file__).resolve().parents[1] / "tools" / "build_token_mix.py"
+WORDS = [f"word{index:02d}" for index in range(40)]
+DOC_TOKENS = 10
+
+
+def word_tokenizer(path: Path) -> None:
+    """A whitespace tokenizer whose vocabulary makes one word one token."""
+    corpus = path.parent / "vocab.txt"
+    corpus.write_text("\n".join(" ".join(WORDS) for _ in range(20)))
+    tokenizer = Tokenizer(models.WordLevel(unk_token="<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    trainer = trainers.WordLevelTrainer(
+        vocab_size=len(WORDS) + 1, special_tokens=["<unk>"], show_progress=False
+    )
+    tokenizer.train([str(corpus)], trainer)
+    tokenizer.save(str(path))
+
+
+def write_source(path: Path, documents: int, seed: int) -> None:
+    """Write `documents` NUL-terminated documents of `DOC_TOKENS` words each."""
+    rng = np.random.default_rng(seed)
+    docs = (" ".join(rng.choice(WORDS, size=DOC_TOKENS)).encode() for _ in range(documents))
+    path.write_bytes(b"".join(doc + b"\x00" for doc in docs))
+
+
+def test_each_source_share_is_within_one_point(tmp_path: Path) -> None:
+    """Unequal sources still land on their target shares, not on their byte sizes."""
+    tokenizer = tmp_path / "tokenizer.json"
+    word_tokenizer(tokenizer)
+    shares = {"a": 0.5, "b": 0.3, "c": 0.2}
+    #: Every source holds more than its target, and their sizes differ.
+    sizes = {"a": 400, "b": 260, "c": 180}
+    for name, documents in sizes.items():
+        write_source(tmp_path / f"{name}.bytes", documents, seed=ord(name))
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(
+            {
+                "kind": "bytes",
+                "sources": [{"name": name, "share": share} for name, share in shares.items()],
+            }
+        )
+    )
+
+    out = tmp_path / "out"
+    subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--manifest",
+            str(tmp_path / "manifest.json"),
+            "--tokenizer",
+            str(tokenizer),
+            "--out",
+            str(out),
+            "--tokens",
+            "3007",
+            "--heldout-tokens",
+            "120",
+            "--chunk-bytes",
+            "128",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    manifest = json.loads((out / "train.bin.json").read_text())
+    assert manifest["tokens"] == 3007
+    assert manifest["tokens"] == (out / "train.bin").stat().st_size // 2
+    for name, share in shares.items():
+        realized = manifest["sources"][name]["tokens"] / manifest["tokens"]
+        assert abs(realized - share) <= 0.01, (name, realized, share)
+
+    heldout = json.loads((out / "heldout.bin.json").read_text())
+    assert heldout["tokens"] == (out / "heldout.bin").stat().st_size // 2
+    assert heldout["tokens"] >= 120
+    #: A whole number of documents: the cut never lands mid-document.
+    assert heldout["tokens"] % DOC_TOKENS == 0
+    assert heldout["bytes_per_token"] > 0
+    assert heldout["tokenizer_sha"] == hashlib.sha256(tokenizer.read_bytes()).hexdigest()[:16]

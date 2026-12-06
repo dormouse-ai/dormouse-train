@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from dormouse_core.errors import LoudError
 from tokenizers import Tokenizer as HFTokenizer
 from tokenizers import models
 
@@ -131,8 +132,6 @@ def test_resume_continues_the_same_trajectory(tmp_path: Path) -> None:
 def test_resume_refuses_a_changed_config(tmp_path: Path) -> None:
     """A resume that changed lr would mix two trajectories under one checkpoint."""
     import dataclasses
-
-    from dormouse_core.errors import LoudError
 
     config = tiny_config(tmp_path, steps=2)
     Trainer(config, steps=2, device="cpu").run()
@@ -275,8 +274,6 @@ def test_a_run_with_npz_steering_changes_the_loss_and_completes(tmp_path: Path) 
 
 def test_a_fresh_run_refuses_to_overwrite_a_checkpoint(tmp_path: Path) -> None:
     """Pointing a benchmark at a live run directory must not replace its weights."""
-    from dormouse_core.errors import LoudError
-
     config = tiny_config(tmp_path, name="live")
     out = Path(config.train.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -293,8 +290,6 @@ def test_a_resume_may_not_change_the_seed(tmp_path: Path) -> None:
     """
     config = tiny_config(tmp_path)
     Trainer(config, steps=2, device="cpu").run()
-    from dormouse_core.errors import LoudError
-
     other = dataclasses.replace(config.train, seed=99)
     changed = dataclasses.replace(config, train=other)
     with pytest.raises(LoudError, match="resume would mix two configs"):
@@ -305,9 +300,23 @@ def test_a_resume_may_not_switch_the_objective(tmp_path: Path) -> None:
     """Turning the pass loss or the scan on at a resume changes what is optimised."""
     config = tiny_config(tmp_path)
     Trainer(config, steps=2, device="cpu").run()
-    from dormouse_core.errors import LoudError
-
     other = dataclasses.replace(config.model, loop_loss_weight=0.5)
     changed = dataclasses.replace(config, model=other)
     with pytest.raises(LoudError, match="resume would mix two configs"):
         Trainer(changed, steps=3, device="cpu", resume=True).run()
+
+
+def test_a_resume_refuses_a_rebuilt_corpus(tmp_path: Path) -> None:
+    """A rebuild in place keeps the path and changes every window.
+
+    `default_rng([seed, step])` picks starts from the file length, so the same seed on a longer
+    file reads different tokens. Without the stamp the run continues on data it never saw.
+    """
+    config = tiny_config(tmp_path)
+    Trainer(config, steps=2, device="cpu").run()
+    before = config.data.train.stat().st_size
+    with config.data.train.open("ab") as handle:
+        handle.write(b"\x07\x00")
+    assert config.data.train.stat().st_size == before + 2
+    with pytest.raises(LoudError, match="resume would read a different token stream"):
+        Trainer(config, steps=3, device="cpu", resume=True).run()
