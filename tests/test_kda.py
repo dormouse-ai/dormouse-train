@@ -414,6 +414,66 @@ def test_the_eager_forward_runs_under_cuda_bf16_autocast() -> None:
         assert torch.isfinite(parameter.grad).all(), name
 
 
+def test_a_floor_pinned_chunk_keeps_its_backward_finite() -> None:
+    """The forward of a floor-pinned chunk is finite; its backward used to be NaN.
+
+    `alpha` clamped to the floor makes one chunk's cumulative decay `2·tiny`. The old
+    core split the Γ gram into `a·k` and `k/a`, and the reciprocal's backward is
+    `-1/a² ≈ 1e75`: every gradient became non-finite while the loss stayed finite.
+    The kernel is called directly because `run()`'s RMSNorm makes its last position
+    scale-invariant, which hides the failure.
+    """
+    layer = KDA(32, 2, 16, n_kv_heads=1, chunk=8)
+    with torch.no_grad():
+        layer.a_bias.fill_(50.0)  # alpha = exp(-softplus(50)) is far below the floor
+    x = torch.randn(1, 8, 32)
+    q, k, v, alpha, beta = layer._project(x)
+    assert float(alpha.detach().min()) == pytest.approx(layer.alpha_floor)
+    alpha.retain_grad()
+    groups = layer.n_heads // layer.n_kv_heads
+    out, state = layer._chunkwise(
+        q.transpose(1, 2),
+        k.repeat_interleave(groups, dim=2).transpose(1, 2),
+        v.repeat_interleave(groups, dim=2).transpose(1, 2),
+        alpha.transpose(1, 2),
+        beta.transpose(1, 2),
+    )
+    assert torch.isfinite(out).all() and torch.isfinite(state).all()
+    (out.square().sum() + state.square().sum()).backward()
+    assert alpha.grad is not None and torch.isfinite(alpha.grad).all()
+    for name, parameter in layer.named_parameters():
+        if parameter.grad is not None:
+            assert torch.isfinite(parameter.grad).all(), name
+
+
+def test_the_masterpiece_checkpoint_has_a_finite_sft_backward() -> None:
+    """The reported blocker: one SFT step from the pretrain checkpoint, every grad finite.
+
+    The checkpoint's decay saturates the alpha floor for a large share of channels, so
+    this is a real-data version of the floor-pinned chunk above. Skipped when the
+    200 MB checkpoint is not on this machine.
+    """
+    from dormouse_train.config_load import load_config
+    from dormouse_train.train.checkpoint import load
+
+    root = Path(__file__).parents[1]
+    checkpoint = root / "runs" / "masterpiece" / "ckpt.pt"
+    if not checkpoint.exists():
+        pytest.skip("runs/masterpiece/ckpt.pt is not present")
+    config = load_config(root / "configs" / "sft_masterpiece.toml")
+    torch.manual_seed(1)
+    model = DormouseModel(config.model, grad_checkpoint=False)
+    model.load_state_dict(load(checkpoint).model)
+    x = torch.randint(0, 1000, (1, config.model.seq_len))
+    model.loss(x, x.clone()).backward()
+    for name, parameter in model.named_parameters():
+        if parameter.grad is not None:
+            assert torch.isfinite(parameter.grad).all(), name
+    #: The KDA decay is the reported fault: it must have received a finite gradient.
+    assert model.blocks[0].attn.a_bias.grad is not None  # type: ignore[attr-defined]
+    assert torch.isfinite(model.blocks[0].attn.a_bias.grad).all()  # type: ignore[attr-defined]
+
+
 def test_a_fast_chunk_decay_is_clamped_before_it_underflows() -> None:
     """alpha ~ 0.05 over a 64-token chunk would be 1e-83, so the floor lifts it first."""
     layer = KDA(

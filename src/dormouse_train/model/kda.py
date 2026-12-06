@@ -30,13 +30,17 @@ and substituting it into eq. 1 gives a lower-triangular system for the "pseudo" 
     o_t    = (a_t ⊙ q_t) S_0 + Σ_{i≤t} ⟨a_t ⊙ q_t, k_i / a_i⟩ y_i
     S_C    = Diag(a_C) S_0 + Σ_i Diag(a_C / a_i) k_i y_iᵀ
 
-The Γ division stays INSIDE one chunk, where `a` spans at most `chunk` decays
-(`0.982⁶⁴ ≈ 0.31` at the init), so `1/a ≤ 3.2` and no exponent range is reached.
-The one bound that matters is the chunk's cumulative decay: below fp32's normal
-minimum `1/a_i` is no longer representable. `alpha` is therefore clamped at
-`representable_alpha_floor`, the smallest per-token decay whose `chunk`-long product
-still fits; a channel faster than that forgets within a token and cannot be
-represented by the chunk form at all. The clamp is counted, not hidden.
+The Γ division stays INSIDE one tile of at most `GAMMA_WINDOW` (32) decays
+(`0.982³² ≈ 0.56` at the init), so `1/a ≤ 1.8` in the trained regime and no exponent
+range is reached. The bounds that matter are the tile's cumulative decay: the forward
+needs `1/a_i` representable, and the backward needs its derivative `1/a_i²`
+representable, which is the stronger condition (`a_i > 1/√max_float ≈ 1.8e-19`).
+`alpha` is therefore clamped at the larger of the forward bound at the nominal chunk
+and the backward bound at the Γ window; a channel faster than that forgets within a
+token and cannot be represented by the chunk form at all. The clamp is counted, not
+hidden. The 32-token window is arithmetic, not architecture: the chunked recurrence
+is exact for any tile, so a `kda_chunk = 64` model runs the same function as two
+carries.
 
 `recurrent` is eq. 1 verbatim, one token at a time. It is the anchor the chunk path
 is tested against, and it is what a sampler runs.
@@ -73,20 +77,39 @@ A_BIAS_INIT = -4.0
 #: value the chunk product can actually hold.
 ALPHA_FLOOR = 1e-6
 
+#: Longest Γ window the eager backward can represent. The ratio spans this many decays,
+#: and both `1/a` and its gradient `1/a²` must fit in fp32; at the floor a 32-token
+#: product is `1.1e-19`, so `1/a = 9e18` and `1/a² = 8e37 < max`. The chunked recurrence
+#: is exact for any tile, so this caps the *arithmetic*, not the model: a 64-token
+#: `kda_chunk` still runs as two carries and gives the same function.
+GAMMA_WINDOW = 32
+
 
 def representable_alpha_floor(chunk: int) -> float:
     """Return the smallest per-token decay a `chunk`-long product can still hold.
 
-    The chunk form divides by the cumulative decay at every position, so the
-    product over one chunk must stay above the dtype minimum. A channel that
-    decays faster than this forgets within two or three tokens, which no chunked
-    kernel can represent, so the floor bounds the model rather than distorting it.
+    The chunk form divides by the cumulative decay at every position. The forward
+    bound is `1/a > tiny`; the stronger one is the backward: autograd's reciprocal
+    derivative is `1/a²`, so a chunk product below `1/sqrt(max_float) ≈ 5.4e-20`
+    makes the gradient of a finite forward overflow. `KDA` takes the larger of this
+    forward bound at the nominal chunk and the backward bound at the Γ window. A
+    channel that decays faster than that forgets inside a token and cannot be
+    represented by the chunk form at all; the clamp is counted, not hidden.
     """
     if chunk < 1:
         raise ValueError(f"chunk must be >= 1, got {chunk}")
     margin = 2.0
     floor = (margin * float(torch.finfo(torch.float32).tiny)) ** (1.0 / chunk)
     return float(max(ALPHA_FLOOR, floor))
+
+
+def backward_alpha_floor(window: int) -> float:
+    """Smallest per-token decay whose `window`-long product keeps `1/a²` finite."""
+    if window < 1:
+        raise ValueError(f"window must be >= 1, got {window}")
+    margin = 2.0
+    product_floor = margin / float(torch.finfo(torch.float32).max) ** 0.5
+    return float(max(ALPHA_FLOOR, product_floor ** (1.0 / window)))
 
 
 class KDA(LatentProjections):
@@ -145,7 +168,11 @@ class KDA(LatentProjections):
                 "use 4 (Kimi's ShortConv), or drop the conv if that is the arm you mean",
             )
         self.chunk = chunk
-        self.alpha_floor = representable_alpha_floor(chunk)
+        #: The eager Γ window: at most `GAMMA_WINDOW`, whatever the kernel tiling says.
+        self.gamma = min(chunk, GAMMA_WINDOW)
+        #: The nominal chunk sets the trained clamp (unchanged for `kda_chunk=64`); the
+        #: Γ window then raises it only if a short chunk's product would break `1/a²`.
+        self.alpha_floor = max(representable_alpha_floor(chunk), backward_alpha_floor(self.gamma))
         self.scale = head_dim**-0.5
         #: Swish, as a module so that the call is typed rather than `Any`.
         self.activation = nn.SiLU()
@@ -359,7 +386,7 @@ class KDA(LatentProjections):
         if state0 is not None and fla_requested() and q.is_cuda and counters is not None:
             counters.count("kda_eager_for_state", q.shape[0] * q.shape[2])
         batch, heads, _, _ = q.shape
-        chunk = self.chunk
+        chunk = self.gamma
         count = q.shape[2] // chunk
 
         def split(tile: torch.Tensor) -> torch.Tensor:
@@ -414,17 +441,24 @@ class KDA(LatentProjections):
         strict = torch.tril(incl, -1)
         #: `cumprod`'s ATen backward calls `.item()` to test for zeros, which a CUDA
         #: graph refuses; `exp(cumsum(log))` is the same product and captures.
-        a = torch.exp(torch.cumsum(alpha.log(), dim=-2))
-        #: `k_i / a_i`: the Γ division, bounded inside one chunk, and the operand that
-        #: turns the pairwise ratio into a matmul.
-        divided = k * a.clamp_min(torch.finfo(work).tiny).reciprocal()
+        cs = torch.cumsum(alpha.log(), dim=-2)
+        a = torch.exp(cs)
+        #: The Γ ratio spans a whole tile. `1/a` is `exp(-cs)`, not `a.reciprocal()`:
+        #: the reciprocal's ATen backward materialises `-1/a²` and overflows fp32 for
+        #: every `a` below `1/sqrt(max_float)`, whereas `exp(-cs)` has a backward of
+        #: `-exp(-cs)` (one power). The Γ window's floor keeps the tile product above
+        #: `2/sqrt(max_float)`, so the ratio and its gradient both fit.
+        divided = k * torch.exp(-cs)
         keyed = a * k  # `a_t ⊙ k_t`, the left operand of the Γ gram
         as_query = a * q
         divided_t = divided.transpose(-1, -2)
         gram = (keyed @ divided_t).masked_fill(~strict, 0.0)
         qk = (as_query @ divided_t).masked_fill(~incl, 0.0)
         #: `(a_C / a_i) ⊙ k_i`: the carry's operand, per chunk, `[b, h, chunks, chunk, d]`.
-        carried = a[..., -1, :].unsqueeze(-2) * divided
+        #: `exp(cs_C - cs_i)` is non-positive by construction, so it cannot overflow and
+        #: its backward is itself; forming it as `a_C · (1/a_i)` would reintroduce the
+        #: `1/a` factor and its overflow.
+        carried = k * torch.exp(cs[..., -1:, :] - cs)
         last = a[..., -1, :]
         width = q.shape[-1]
         state = q.new_zeros(*q.shape[:2], width, width) if state0 is None else state0.to(work)
