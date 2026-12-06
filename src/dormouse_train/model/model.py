@@ -498,8 +498,10 @@ class DormouseModel(nn.Module):
             )
         if self.config.loop_scan and self.loop_passes > 1 and self.training:
             #: The scan applies every block to every slice, so the pass over the whole window
-            #: below would be computed and discarded. It is skipped.
-            return scan.scan(self, cast(torch.Tensor, self.embed(x)), counters, on_pass)
+            #: below would be computed and discarded. It is skipped; the stack's tail still
+            #: runs on the merged stream, exactly as it does for the loop path.
+            h = scan.scan(self, h, counters, on_pass)
+            return self._tail(h)
         for index, block in enumerate(self.blocks):
             if self.mor and self.loop_start <= index < self.loop_end:
                 self._mor_inputs.append(h)
@@ -566,6 +568,15 @@ class DormouseModel(nn.Module):
                     h = self._run_mor(h, counters, on_pass)
                 else:
                     h = loops.run_loop(self, h, counters, on_pass)
+        return self._tail(h)
+
+    def _tail(self, h: torch.Tensor) -> torch.Tensor:
+        """The stack's tail: the delta experts, then the final norm the head reads.
+
+        Shared by the loop path and the scan path, because the scan used to return its
+        merged stream straight to the head and both the expert correction and the final
+        norm were silently dropped.
+        """
         if self.experts is not None:
             correction, probabilities, _ = self.experts(h)
             h = h + correction

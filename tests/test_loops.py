@@ -208,3 +208,33 @@ def test_scan_carries_state_across_slices() -> None:
     hidden = model._hidden(x, counters)
     assert hidden.shape == (2, 64, 64)
     assert counters.counts.get("loop_scan", 0) == 4
+
+
+def test_the_scan_still_runs_the_tail() -> None:
+    """The scan must end where the loop ends: experts, then the final norm the head reads.
+
+    Skipping the traversal above the window also skipped this tail once, and the head
+    then read a stream at RMS 0.19 instead of 1 inside a normalised model.
+    """
+    config = ModelConfig(
+        vocab=257,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=16,
+        d_ffn=128,
+        layers=2,
+        seq_len=64,
+        kda_chunk=16,
+        loop_passes=4,
+        loop_scan=True,
+        delta_experts=4,
+        delta_rank=8,
+    )
+    model = DormouseModel(config)
+    model.train()
+    x = torch.randint(0, 256, (2, 64))
+    hidden = model._hidden(x)
+    per_row = hidden.pow(2).mean(-1)
+    assert torch.allclose(per_row, torch.ones_like(per_row), atol=1e-4)
+    assert len(model._aux) == 1, "the delta experts' balance term is missing"
