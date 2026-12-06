@@ -31,6 +31,8 @@ import torch
 from torch import nn
 from torch.nn import functional
 
+from . import packed
+
 __all__ = [
     "NativeTernaryLinear",
     "cached_ternarized",
@@ -75,6 +77,11 @@ def set_threshold_mode(mode: str) -> None:
     if mode not in ("absmean", "gaussian"):
         raise ValueError(f"threshold mode {mode!r} is not absmean or gaussian")
     _THRESHOLD_MODE = mode
+
+
+def threshold_mode() -> str:
+    """Return the boundary in force, so a packed-code cache can key on it."""
+    return _THRESHOLD_MODE
 
 
 def scale_for_rms(shadow: torch.Tensor) -> torch.Tensor:
@@ -240,6 +247,10 @@ class NativeTernaryLinear(nn.Linear):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Run `nn.Linear`'s contract on the ternary code, never on the fp32 shadow."""
+        if packed.enabled_for(x):
+            return packed.ternary_matmul(
+                x, packed.ternary_codes(self, "weight", self.weight), self.scale
+            )
         code = cached_ternarized(self, "weight", self.weight, self.scale)
         return functional.linear(x, code, self.bias)
 

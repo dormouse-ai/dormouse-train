@@ -25,6 +25,7 @@ import torch
 from dormouse_core.errors import LoudError
 from torch import nn
 
+from . import packed
 from .hbit import quantize_int4
 from .quant import cached_read, cached_ternarized, scale_for_rms
 
@@ -138,6 +139,17 @@ class NativeFactorLinear(FactorLinear):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Two GEMMs on ternary codes, one STE backward to the fp32 shadows."""
+        if packed.enabled_for(x):
+            if self.bits == 4:
+                u, su = packed.int4_codes(self, "u", self.u)
+                v, sv = packed.int4_codes(self, "v", self.v)
+                return packed.int4_matmul(packed.int4_matmul(x, u, su), v, sv)
+            half = packed.ternary_matmul(
+                x, packed.transposed_codes(self, "u", self.u), self.scale_u
+            )
+            return packed.ternary_matmul(
+                half, packed.transposed_codes(self, "v", self.v), self.scale_v
+            )
         return (x @ self.u_code()) @ self.v_code()
 
 

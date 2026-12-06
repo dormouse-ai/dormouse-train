@@ -14,6 +14,7 @@ import torch
 from torch import nn
 from torch.nn import functional
 
+from . import packed
 from .quant import cached_read, note_ste_backward, scale_for_rms
 
 __all__ = [
@@ -164,6 +165,9 @@ class NativeInt4Linear(nn.Linear):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Run `nn.Linear`'s contract on the FP4 code, never on the fp32 shadow."""
+        if packed.enabled_for(x):
+            code, scales = packed.int4_codes(self, "weight", self.weight)
+            return packed.int4_matmul(x, code, scales)
         if torch.is_grad_enabled():
             #: The straight-through node is what carries the gradient to the shadow;
             #: a cached read is a constant, so training keeps the op that has a backward.
