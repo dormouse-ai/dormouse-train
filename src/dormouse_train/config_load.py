@@ -114,6 +114,25 @@ def _validate(config: Config) -> None:
             "passes, so with one pass the parameters would be built and never used"
         )
     if model.loop_scan:
+        refused = [
+            name
+            for name, on in (
+                ("loop_self_distill", model.loop_self_distill > 0.0),
+                ("loop_log_pass_loss", model.loop_log_pass_loss),
+                ("loop_halt_head", model.loop_halt_head),
+                ("tape_cells", model.tape_cells > 0),
+                ("pass_attention", model.pass_attention),
+                ("loop_depth_sampling", model.loop_depth_sampling),
+                ("mor", model.mor),
+                ("mod", model.mod),
+            )
+            if on
+        ]
+        if refused:
+            raise ValueError(
+                f"loop_scan does not run {', '.join(refused)}: the scan replaces run_loop, and "
+                "those mechanisms live there. Set loop_scan = false, or drop the mechanisms."
+            )
         slice_width = model.seq_len // max(model.loop_passes, 1)
         if slice_width < 1 or slice_width % model.kda_chunk:
             raise ValueError(
@@ -203,8 +222,8 @@ def _validate(config: Config) -> None:
             "model.loop_no_skip needs loop_form = 'pure': the extra passes are the loop, and a "
             "residual pass keeps the identity term that makes the map non-contractive"
         )
-    if model.loop_form not in ("residual", "pure"):
-        raise ValueError(f"model.loop_form must be residual or pure, got {model.loop_form}")
+    if model.loop_form not in ("residual", "pure", "krylov"):
+        raise ValueError(f"model.loop_form must be residual, pure or krylov, got {model.loop_form}")
     if not (0.0 <= model.loop_spectral <= 1.0):
         raise ValueError(f"model.loop_spectral must be in [0, 1], got {model.loop_spectral}")
     if not (0.0 < model.loop_contract <= 1.0):
