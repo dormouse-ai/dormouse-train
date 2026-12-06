@@ -41,11 +41,11 @@ class _KDAState:
 
     __slots__ = ("S", "conv")
 
-    def __init__(self, kda: KDA, device: torch.device | str) -> None:
-        self.S = torch.zeros(1, kda.n_heads, kda.head_dim, kda.head_dim, device=device)
+    def __init__(self, kda: KDA, device: torch.device | str, batch: int = 1) -> None:
+        self.S = torch.zeros(batch, kda.n_heads, kda.head_dim, kda.head_dim, device=device)
         #: The last `conv_width - 1` packed `q|k|v` rows; the conv is causal, so the
         #: single-token form needs exactly that much history and no more.
-        self.conv = torch.zeros(1, kda.conv.kernel_size[0] - 1, kda.packed, device=device)
+        self.conv = torch.zeros(batch, kda.conv.kernel_size[0] - 1, kda.packed, device=device)
 
 
 class _GQAState:
@@ -53,8 +53,8 @@ class _GQAState:
 
     __slots__ = ("k", "v")
 
-    def __init__(self, gqa: GQA, max_seq: int, device: torch.device | str) -> None:
-        shape = (1, gqa.n_kv_heads, max_seq, gqa.head_dim)
+    def __init__(self, gqa: GQA, max_seq: int, device: torch.device | str, batch: int = 1) -> None:
+        shape = (batch, gqa.n_kv_heads, max_seq, gqa.head_dim)
         self.k = torch.zeros(shape, device=device)
         self.v = torch.zeros(shape, device=device)
 
@@ -68,7 +68,7 @@ class DecodeSession:
     kernel launches, the replay is one.
     """
 
-    def __init__(self, model: DormouseModel, *, max_seq: int | None = None) -> None:
+    def __init__(self, model: DormouseModel, *, max_seq: int | None = None, batch: int = 1) -> None:
         """Allocate one state per (pass, block); nothing is computed yet."""
         self.model = model
         config = model.config
@@ -91,17 +91,20 @@ class DecodeSession:
                 "mirror the cascade's per-pass stop into `_step` before decoding it",
             )
         self.max_seq = int(max_seq or config.seq_len)
+        self.batch = int(batch)
+        if self.batch < 1:
+            raise LoudError(f"decode batch={batch} has no sequence", "use batch >= 1")
         device = next(model.parameters()).device
         self.states: list[list[Any]] = []
         for _ in range(int(config.loop_passes)):
             row: list[Any] = []
             for block in cast(Any, model.blocks):
                 if isinstance(block.attn, KDA):
-                    row.append(_KDAState(block.attn, device))
+                    row.append(_KDAState(block.attn, device, self.batch))
                 else:
-                    row.append(_GQAState(block.attn, self.max_seq, device))
+                    row.append(_GQAState(block.attn, self.max_seq, device, self.batch))
             self.states.append(row)
-        self.token = torch.zeros(1, 1, dtype=torch.long, device=device)
+        self.token = torch.zeros(self.batch, 1, dtype=torch.long, device=device)
         self.pos = torch.zeros((), dtype=torch.long, device=device)
         self.keys = torch.arange(self.max_seq, device=device)
         #: Additive mask buffer, rewritten in place each step so the captured step has a
@@ -136,7 +139,7 @@ class DecodeSession:
         work_x = x.float() if x.dtype in (torch.bfloat16, torch.float16) else x
         with torch.autocast("cuda", enabled=False), torch.autocast("cpu", enabled=False):
             decay = kda.a_up(kda.activation(kda.a_down(work_x))).view(
-                1, 1, kda.n_heads, kda.head_dim
+                x.shape[0], 1, kda.n_heads, kda.head_dim
             )
             alpha = torch.exp(-F.softplus(decay + kda.a_bias)).transpose(1, 2)[:, :, 0]
         alpha = alpha.clamp_min(kda.alpha_floor).unsqueeze(-1)
@@ -146,13 +149,14 @@ class DecodeSession:
         state = state + beta * k.unsqueeze(-1) * v.unsqueeze(-2)
         st.S.copy_(state)
         out = torch.einsum("bhdv,bhd->bhv", state, q)
-        return kda._write(x, out.view(1, 1, kda.n_heads, kda.head_dim))
+        return kda._write(x, out.view(x.shape[0], 1, kda.n_heads, kda.head_dim))
 
     def _gqa_step(self, gqa: GQA, x: torch.Tensor, st: _GQAState) -> torch.Tensor:
         """One position of `GQA.forward`: write the pool, attend over all of it."""
-        q = gqa.q_proj(x).view(1, 1, gqa.n_heads, gqa.head_dim).transpose(1, 2)
-        k = gqa.k_proj(x).view(1, 1, gqa.n_kv_heads, gqa.head_dim).transpose(1, 2)
-        v = gqa.v_proj(x).view(1, 1, gqa.n_kv_heads, gqa.head_dim).transpose(1, 2)
+        batch = x.shape[0]
+        q = gqa.q_proj(x).view(batch, 1, gqa.n_heads, gqa.head_dim).transpose(1, 2)
+        k = gqa.k_proj(x).view(batch, 1, gqa.n_kv_heads, gqa.head_dim).transpose(1, 2)
+        v = gqa.v_proj(x).view(batch, 1, gqa.n_kv_heads, gqa.head_dim).transpose(1, 2)
         #: `cos[pos]` with a tensor index goes through `Tensor.__index__`, which syncs;
         #: `index_select` reads the index on the device and captures.
         at = self.pos.view(1)
@@ -166,20 +170,20 @@ class DecodeSession:
         #: the key/value pools are read once instead of broadcast into eight heads.
         #: SDPA at this shape picked the 64x64 CUTLASS tile and cost 243 us a call.
         groups = gqa.n_heads // gqa.n_kv_heads
-        heads = q.view(1, gqa.n_kv_heads, groups, gqa.head_dim)
+        heads = q.view(batch, gqa.n_kv_heads, groups, gqa.head_dim)
         scores = torch.matmul(heads * gqa.scale, st.k.transpose(-2, -1)).reshape(
-            1, gqa.n_heads, 1, self.max_seq
+            batch, gqa.n_heads, 1, self.max_seq
         )
         #: The pool is full length on every step so the step has one shape; positions
         #: the sequence has not reached yet are masked out, not shrunk away.
         self.mask.fill_(MASK)
         self.mask.masked_fill_(self.keys <= self.pos, 0.0)
         probs = torch.softmax(scores + self.mask, dim=-1)
-        out = torch.matmul(probs.view(1, gqa.n_kv_heads, groups, self.max_seq), st.v)
-        out = out.reshape(1, gqa.n_heads, 1, gqa.head_dim)
+        out = torch.matmul(probs.view(batch, gqa.n_kv_heads, groups, self.max_seq), st.v)
+        out = out.reshape(batch, gqa.n_heads, 1, gqa.head_dim)
         return cast(
             torch.Tensor,
-            gqa.o_proj(out.transpose(1, 2).reshape(1, 1, gqa.d_kv)),
+            gqa.o_proj(out.transpose(1, 2).reshape(batch, 1, gqa.d_kv)),
         )
 
     def _block_step(self, block: Any, x: torch.Tensor, st: Any) -> torch.Tensor:
@@ -216,7 +220,7 @@ class DecodeSession:
         h = model._tail(h)
         model._aux = []
         logits = model.head(h)
-        self.token.copy_(logits[:, -1].argmax(-1).view(1, 1))
+        self.token.copy_(logits[:, -1].argmax(-1).view(self.batch, 1))
         return cast(torch.Tensor, logits)
 
     @torch.no_grad()
@@ -272,7 +276,7 @@ class DecodeSession:
         model._aux = []
         logits = model.head(h)
         self.pos.fill_(seq - 1)
-        self.token.copy_(logits[:, -1].argmax(-1).view(1, 1))
+        self.token.copy_(logits[:, -1].argmax(-1).view(self.batch, 1))
         return cast(torch.Tensor, logits)
 
     def _block_prefill(self, block: Any, x: torch.Tensor, st: Any, seq: int) -> torch.Tensor:

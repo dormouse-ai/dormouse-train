@@ -118,7 +118,7 @@ def incremental(
     model: DormouseModel, ids: torch.Tensor, tokens: int, limit: int
 ) -> tuple[float, list[int]]:
     """Prefill once, then one token per step, no host read in the loop."""
-    session = DecodeSession(model)
+    session = DecodeSession(model, batch=ids.shape[0])
     session.prefill(ids)
     torch.cuda.synchronize()
     start = time.perf_counter()
@@ -133,7 +133,7 @@ def graphed(
     model: DormouseModel, ids: torch.Tensor, tokens: int, limit: int
 ) -> tuple[float, list[int]]:
     """Capture the step before the prompt, prefill, then replay."""
-    session = DecodeSession(model)
+    session = DecodeSession(model, batch=ids.shape[0])
     session.capture()
     session.prefill(ids)
     torch.cuda.synchronize()
@@ -229,6 +229,29 @@ def parts(model: DormouseModel, ids: torch.Tensor) -> None:
     )
 
 
+@torch.no_grad()
+def scan(model: DormouseModel, tokens: int, context: int, batches: list[int]) -> None:
+    """One captured step at several batch sizes: per-sequence against aggregate.
+
+    The step reads the same weights whichever batch it serves, so the per-sequence
+    share of that read falls with batch while the launch count does not move. The
+    split between the two is what decides whether a serving lever exists.
+    """
+    sizes = roles(model)
+    per_token = sizes["embed_head"] + sizes["scale"] + 8 * (sizes["dense"] + sizes["factor"])
+    prompt = context - tokens
+    gen = torch.Generator(device="cuda").manual_seed(0)
+    for batch in batches:
+        ids = torch.randint(0, model.config.vocab, (batch, prompt), device="cuda", generator=gen)
+        wall, _ = graphed(model, ids, tokens, context)
+        steps = tokens / wall
+        print(
+            f"batch {batch:3d}: {steps:8.1f} steps/s  per-seq {steps:8.1f} tok/s  "
+            f"aggregate {batch * steps:9.1f} tok/s  "
+            f"read/seq {per_token / batch / 1e6:7.2f} MB  {1000 * wall / tokens:7.3f} ms/step"
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, default=Path("configs/chat_v3.toml"))
@@ -237,6 +260,8 @@ def main() -> None:
     parser.add_argument("--context", type=int, default=2048)
     parser.add_argument("--tokens", type=int, default=128)
     parser.add_argument("--mode", default="incr")
+    parser.add_argument("--batch", type=int, default=1)
+    parser.add_argument("--batches", default="1,4,16")
     args = parser.parse_args()
 
     model = build(args.config, args.ckpt, args.device)
@@ -264,8 +289,13 @@ def main() -> None:
     #: generated tokens have to share it: a prefill of 2048 cannot be followed by one
     #: more position. The prompt is the rest of the window.
     prompt = args.context - args.tokens
-    ids = torch.randint(0, model.config.vocab, (1, prompt), device=args.device, generator=gen)
+    ids = torch.randint(
+        0, model.config.vocab, (args.batch, prompt), device=args.device, generator=gen
+    )
 
+    if args.mode == "batch":
+        scan(model, args.tokens, args.context, [int(b) for b in args.batches.split(",")])
+        return
     if args.mode == "prefill":
         session = DecodeSession(model)
         best = timed(lambda: session.prefill(ids), 3)
@@ -286,9 +316,10 @@ def main() -> None:
 
     runner = {"naive": naive, "incr": incremental, "graph": graphed}[args.mode]
     wall, produced = runner(model, ids, args.tokens, args.context)
-    rate = args.tokens / wall
+    rate = args.batch * args.tokens / wall
     print(
-        f"{args.mode} {rate:.1f} tok/s  {1000 * wall / args.tokens:.3f} ms/token  wall {wall:.2f}s"
+        f"{args.mode} {rate:.1f} tok/s  {1000 * wall / args.tokens:.3f} ms/token  "
+        f"wall {wall:.2f}s  batch {args.batch}"
     )
     if produced:
         print(f"tail tokens {produced[-4:]}")
