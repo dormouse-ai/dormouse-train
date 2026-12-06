@@ -167,9 +167,11 @@ def _journal(run: Path) -> dict[str, float | int]:
         tail = steps[-100:]
         out["train_loss_last100"] = sum(float(s["loss"]) for s in tail) / len(tail)
         out["train_loss_first100"] = sum(float(s["loss"]) for s in steps[:100]) / 100
-        out["slot_read"] = sum(int(s.get("slot_read") or 0) for s in steps)
-        out["slot_hit"] = sum(int(s.get("slot_hit") or 0) for s in steps)
-        out["slot_hit_rate"] = out["slot_hit"] / out["slot_read"] if out["slot_read"] else 0.0
+        out["train_slot_read"] = sum(int(s.get("slot_read") or 0) for s in steps)
+        out["train_slot_hit"] = sum(int(s.get("slot_hit") or 0) for s in steps)
+        out["train_slot_hit_rate"] = (
+            out["train_slot_hit"] / out["train_slot_read"] if out["train_slot_read"] else 0.0
+        )
     if evals:
         best = min(float(e["bpb"]) for e in evals)
         out["bpb_best"] = best
