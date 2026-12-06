@@ -118,6 +118,8 @@ class ModelConfig:
     #: Cosine similarity of two consecutive pass states above which the loop may stop at
     #: inference; 1.0 leaves the rule off so a plain loop runs every pass.
     loop_agree_stop: float = 1.0
+    #: Normalise the state before the per-pass head, as the main loss does.
+    loop_loss_norm: bool = True
     #: Cells on the loop's external tape; 0 turns the tape off.
     tape_cells: int = 0
     patch_size: int = 1

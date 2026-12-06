@@ -495,6 +495,9 @@ def load_config(path: str | Path) -> Config:
             loop_depth_min=(
                 _int(model, "model", "loop_depth_min") if "loop_depth_min" in model else 2
             ),
+            loop_loss_norm=_bool(model, "model", "loop_loss_norm")
+            if "loop_loss_norm" in model
+            else True,
             loop_stagger=_bool(model, "model", "loop_stagger")
             if "loop_stagger" in model
             else False,
