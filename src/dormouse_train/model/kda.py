@@ -117,6 +117,10 @@ class KDA(LatentProjections):
 
     #: Declared for the type checker: `register_buffer` returns nothing.
     _alpha_floor_hit: torch.Tensor
+    #: Sticky: set when the decay hits its floor and cleared only by whoever reports it. The
+    #: per-forward flag above is read and cleared inside an eager forward, so a probe that runs
+    #: after an eval forward sees zero: the clamp that happened during the training step is gone.
+    _alpha_floor_seen: torch.Tensor
 
     def __init__(
         self,
@@ -206,7 +210,12 @@ class KDA(LatentProjections):
         #: Sticky device-side record of a collapsed decay, set without a host read so a
         #: captured step stays capturable. The eager half reads it and refuses.
         self.register_buffer(
-            "_alpha_floor_hit",
+            "_alpha_floor_hit", torch.zeros((), dtype=torch.bool, device=device), persistent=False
+        )
+        #: Sticky: the per-forward flag above is cleared inside an eager forward, so a probe that
+        #: runs after an eval forward would see zero even if the training step clamped.
+        self.register_buffer(
+            "_alpha_floor_seen",
             torch.zeros((), dtype=torch.bool, device=device),
             persistent=False,
         )
@@ -351,7 +360,9 @@ class KDA(LatentProjections):
         #: product; clamping it keeps the chunk form equal to the recurrence.
         #: Out of place: the in-place form blocks functorch transforms, and the Jacobian
         #: measurement needs jvp through this projection.
-        self._alpha_floor_hit = self._alpha_floor_hit | (alpha < self.alpha_floor).any()
+        hit = (alpha < self.alpha_floor).any()
+        self._alpha_floor_hit = self._alpha_floor_hit | hit
+        self._alpha_floor_seen = self._alpha_floor_seen | hit
         alpha = alpha.clamp_min(self.alpha_floor)
         return q, k, v, alpha, torch.sigmoid(self.beta(x))
 

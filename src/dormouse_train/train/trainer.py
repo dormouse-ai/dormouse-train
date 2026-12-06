@@ -32,7 +32,7 @@ from ..data.bin import TokenBin
 from ..data.sft import SFTBin
 from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from ..model import fused
-from ..model.clamp import alpha_clamped
+from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
 from .checkpoint import (
@@ -512,6 +512,7 @@ class Trainer:
                 )
                 if bool(alpha_clamped(model)):
                     journal.write("alpha_clamped", step=done)
+                    reset_alpha_clamped(model)
 
                 journal.write(
                     "eval",

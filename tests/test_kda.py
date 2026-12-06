@@ -610,3 +610,28 @@ def test_the_alpha_clamp_counter_is_per_forward() -> None:
         layer.a_bias.fill_(-4.0)
     layer.run(torch.randn(1, 8, 32), counters)
     assert counters.snapshot().get("alpha_clamped") == 1
+
+
+def test_a_clamp_survives_the_next_eager_forward() -> None:
+    """The evaluation forward clears the per-forward flag, so a probe after it reports nothing.
+
+    This is how a run decays at the floor for a billion tokens with nothing in the log: the
+    training step clamps, then the held-out forward resets the flag, then the probe reads zero.
+    """
+    from dormouse_train.model.clamp import alpha_clamped, reset_alpha_clamped
+
+    layer = KDA(
+        d_model=32,
+        n_heads=2,
+        n_kv_heads=1,
+        head_dim=8,
+        chunk=8,
+        device="cpu",
+    )
+    layer._alpha_floor_hit = torch.ones((), dtype=torch.bool)
+    layer._alpha_floor_seen = torch.ones((), dtype=torch.bool)
+    # An eager forward reads and clears the per-forward flag.
+    layer._alpha_floor_hit.zero_()
+    assert bool(alpha_clamped(type("M", (), {"modules": lambda self: iter([layer])})()))
+    reset_alpha_clamped(type("M", (), {"modules": lambda self: iter([layer])})())
+    assert not bool(alpha_clamped(type("M", (), {"modules": lambda self: iter([layer])})()))

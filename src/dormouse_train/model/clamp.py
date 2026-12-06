@@ -12,11 +12,15 @@ import torch
 
 
 def alpha_clamped(model: object) -> torch.Tensor:
-    """OR of every KDA layer's clamp flag, as a scalar tensor."""
+    """OR of every KDA layer's clamp flag, as a scalar tensor.
+
+    Reads the sticky flag, not the per-forward one: an eager eval forward clears the latter, so a
+    probe placed after it reports nothing even when the training step clamped.
+    """
     flags: list[torch.Tensor] = [
         hit
         for module in model.modules()  # type: ignore[attr-defined]
-        if isinstance(hit := getattr(module, "_alpha_floor_hit", None), torch.Tensor)
+        if isinstance(hit := getattr(module, "_alpha_floor_seen", None), torch.Tensor)
     ]
     if not flags:
         return torch.zeros((), dtype=torch.bool)
@@ -24,3 +28,11 @@ def alpha_clamped(model: object) -> torch.Tensor:
     for flag in flags[1:]:
         total = total | flag.reshape(())
     return total
+
+
+def reset_alpha_clamped(model: object) -> None:
+    """Clear the sticky flags once the caller has written the report."""
+    for module in model.modules():  # type: ignore[attr-defined]
+        seen = getattr(module, "_alpha_floor_seen", None)
+        if isinstance(seen, torch.Tensor):
+            seen.zero_()

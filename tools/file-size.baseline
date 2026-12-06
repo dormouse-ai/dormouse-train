@@ -18,14 +18,14 @@ src/dormouse_train/eval/verifier.py	185
 src/dormouse_train/model/__init__.py	18
 src/dormouse_train/model/bits.py	155
 src/dormouse_train/model/block.py	237
-src/dormouse_train/model/clamp.py	26
+src/dormouse_train/model/clamp.py	38
 src/dormouse_train/model/delta.py	76
 src/dormouse_train/model/embed.py	73
 src/dormouse_train/model/fused.py	214
 src/dormouse_train/model/generate.py	99
 src/dormouse_train/model/gqa.py	247
 src/dormouse_train/model/hbit.py	131
-src/dormouse_train/model/kda.py	492
+src/dormouse_train/model/kda.py	503
 src/dormouse_train/model/kda_fla.py	48
 src/dormouse_train/model/local.py	101
 src/dormouse_train/model/loops.py	414
@@ -60,4 +60,4 @@ src/dormouse_train/train/schedule.py	72
 src/dormouse_train/train/spectral.py	87
 src/dormouse_train/train/steering.py	171
 src/dormouse_train/train/step.py	133
-src/dormouse_train/train/trainer.py	540
+src/dormouse_train/train/trainer.py	541
