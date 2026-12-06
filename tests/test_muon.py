@@ -18,6 +18,7 @@ from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
 from dormouse_train.config_load import load_config
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.optim import build_optimizer
+from dormouse_train.optim.adana import decay_groups
 from dormouse_train.optim.muon import Muon, polar, route, spectral_bound
 
 #: The two matrix shapes a GQA stack has: tall (q/k/v/up) and wide (down).
@@ -47,7 +48,7 @@ def reference_step(
     direction = u @ vh
     direction = direction / (direction.norm(dim=0, keepdim=True) + 1e-7)
     direction = direction / (direction.norm(dim=1, keepdim=True) + 1e-7)
-    scale = max(1.0, weight.shape[0] / weight.shape[1]) ** 0.5
+    scale = weight.shape[1] ** 0.5
     weight = weight * (1.0 - lr * decay) - lr * scale * direction
     return weight, momentum
 
@@ -119,6 +120,31 @@ def test_muon_step_matches_the_exact_update() -> None:
             expected, momentum = reference_step(expected, momentum, grad, lr=0.02, decay=0.0)
         error = (param.detach() - expected).norm() / expected.norm()
         assert float(error) <= 1e-6, f"{shape}: update error {float(error):.2e}"
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ((576, 576), (2304, 576), (576, 2304)),
+    ids=["square", "tall", "wide"],
+)
+def test_update_rms_matches_adamw_at_equal_lr(shape: tuple[int, int]) -> None:
+    """`sqrt(n)` cancels ColRow's `1/sqrt(n)`, so one lr is one step magnitude."""
+    generator = torch.Generator().manual_seed(37)
+    grad = torch.randn(shape, generator=generator)
+    lr = 2.5e-4
+    rms: dict[bool, float] = {}
+    for use_muon in (True, False):
+        param = nn.Parameter(torch.zeros(shape))
+        param.grad = grad.clone()
+        optimizer = Muon(
+            [{"params": [param], "use_muon": use_muon, "lr": lr, "peak_lr": lr}],
+            weight_decay=0.0,
+        )
+        before = param.detach().clone()
+        optimizer.step()
+        rms[use_muon] = float((param.detach() - before).square().mean().sqrt())
+    ratio = rms[True] / rms[False]
+    assert 0.9 <= ratio <= 1.1, f"{shape}: muon/adamw RMS ratio {ratio:.3f}"
 
 
 def test_adamw_arm_matches_torch_adamw() -> None:
@@ -212,6 +238,31 @@ def test_build_optimizer_routes_and_keeps_both_rates(tmp_path: Path) -> None:
     assert "blocks.0.attn.q_proj.weight" in muon_names
     assert "embed.weight" not in muon_names
     assert "blocks.0.norm1.weight" not in muon_names
+
+
+def test_decay_groups_partition_both_arms(tmp_path: Path) -> None:
+    """The AdamW and Muon builders use the same `decay_groups` split."""
+    model = tiny_model()
+    decay, no_decay = decay_groups(model)
+    decay_ids = {id(param) for param in decay}
+    no_decay_ids = {id(param) for param in no_decay}
+    assert decay_ids and no_decay_ids
+    for optimizer_name in ("adamw", "muon"):
+        optimizer = build_optimizer(model, tiny_config(tmp_path, optimizer=optimizer_name))
+        decayed = {
+            id(param)
+            for group in optimizer.param_groups
+            if group["weight_decay"] > 0
+            for param in group["params"]
+        }
+        plain = {
+            id(param)
+            for group in optimizer.param_groups
+            if group["weight_decay"] == 0
+            for param in group["params"]
+        }
+        assert decayed == decay_ids, optimizer_name
+        assert plain == no_decay_ids, optimizer_name
 
 
 def test_adamw_stays_the_default(tmp_path: Path) -> None:

@@ -5,7 +5,7 @@ The update, as implemented (Jordan 2024, arXiv:2409.16986 §3):
     m_t = mu*m_{t-1} + (1-mu)*g_t
     Q_t = polar(m_t)                    # 5th-order Newton-Schulz, 5 iterations
     R_t = ColRow(Q_t)                   # columns to unit norm, then rows
-    W_t = W_{t-1}*(1 - lr*decay) - lr*max(1, m/n)^(1/2)*R_t
+    W_t = W_{t-1}*(1 - lr*decay) - lr*sqrt(n)*R_t
 
 POLAR is the orthogonal factor `U V^T` of the SVD, computed by Higham's quintic
 `p(x) = x(15 - 10x^2 + 3x^4)/8` (Bernstein & Newhouse; Higham 1986). Its fixed point at
@@ -16,7 +16,12 @@ where the quintic diverges.
 
 COLROW makes every row unit-norm, so `norm(R_t)_F = sqrt(m)` for every shape and one learning
 rate serves both a `[576, 576]` and a `[2304, 576]`. Without it the step magnitude is a
-function of the spectrum, not the shape.
+function of the spectrum, not the shape. It also lands on the reference's normalised RMS:
+`RMS(R_t) = 1/sqrt(n)`. The reference's `max(1, m/n)^(1/2)` turns the raw polar factor's
+`1/sqrt(max(m, n))` into that same `1/sqrt(n)`, so applying it on top of ColRow corrects
+columns twice and makes a tall matrix `sqrt(m/n)` too hot. With the double count removed,
+`sqrt(n)` is the remaining shape-general calibration: AdamW's first update is `sign(g)`
+with RMS 1, so one `lr` then means one per-element step in both arms.
 
 ROUTING: a 2-D matrix goes to Muon, except the token table (tied to the head here); a
 1-D parameter goes to AdamW. Anything else is refused, not guessed: a table trained by
@@ -33,6 +38,7 @@ from torch import nn
 from torch.optim import Optimizer
 
 from ..config import Config
+from .adana import decay_groups
 
 __all__ = [
     "ADAMW_BETAS",
@@ -169,8 +175,6 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
             horizon = train.tokens // (train.batch * config.model.seq_len)
         return build_adana(model, config, horizon)
     if train.optimizer == "adamw":
-        from .adana import decay_groups
-
         # The comparison is only about the update rule if both arms skip decay on the
         # same tensors: the token table, norm gains and biases.
         decay, no_decay = decay_groups(model)
@@ -200,27 +204,32 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
             "no parameter routed to Muon",
             "a stack of matrices must have at least one 2-D non-table weight",
         )
-    groups: list[dict[str, Any]] = [
-        {
-            "params": muon_params,
-            "use_muon": True,
-            "lr": train.lr_muon,
-            "peak_lr": train.lr_muon,
-            "weight_decay": 0.0,
-        },
-        {
-            "params": adamw_params,
-            "use_muon": False,
-            "lr": train.lr_adamw,
-            "peak_lr": train.lr_adamw,
-            "weight_decay": WEIGHT_DECAY,
-        },
-    ]
+    # Both arms take the same decay partition: the token table, norm gains and biases
+    # are excluded there. The Muon arm used to decay nothing while its AdamW arm
+    # decayed the table, so the A/B differed in two things, not one.
+    decay, _ = decay_groups(model)
+    decay_ids = {id(param) for param in decay}
+    groups: list[dict[str, Any]] = []
+    for use_muon, params in ((True, muon_params), (False, adamw_params)):
+        for decayed in (True, False):
+            selected = [p for p in params if (id(p) in decay_ids) == decayed]
+            if not selected:
+                continue
+            rate = train.lr_muon if use_muon else train.lr_adamw
+            groups.append(
+                {
+                    "params": selected,
+                    "use_muon": use_muon,
+                    "lr": rate,
+                    "peak_lr": rate,
+                    "weight_decay": WEIGHT_DECAY if decayed else 0.0,
+                }
+            )
     return Muon(groups, betas=BETAS)
 
 
 class Muon(Optimizer):
-    """Momentum, the polar factor, ColRow, and one step of `lr*sqrt(m/n)` on matrices.
+    """Momentum, the polar factor, ColRow, and one step of `lr*sqrt(n)` on matrices.
 
     Two arms share one `Optimizer` so the trainer keeps one `param_groups` list, one
     `state_dict` and one `step()`. A group with `use_muon=True` runs the Muon update;
@@ -281,7 +290,7 @@ class Muon(Optimizer):
         return loss
 
     def _muon_step(self, group: dict[str, Any]) -> None:
-        """The polar direction for one group of matrices."""
+        """The polar direction for one group of matrices, scaled by `sqrt(fan-in)`."""
         lr = group["lr"]
         mu = group["momentum"]
         decay = group["weight_decay"]
@@ -300,7 +309,10 @@ class Muon(Optimizer):
             buffer = state["momentum"]
             buffer.mul_(mu).add_(param.grad, alpha=1.0 - mu)
             direction = colrow(polar(buffer, steps=steps))
-            scale = max(1.0, param.shape[0] / param.shape[1]) ** 0.5
+            # ColRow already gives the reference's normalised RMS 1/sqrt(n), so
+            # max(1, m/n)**0.5 would correct a tall matrix a second time. sqrt(n)
+            # is what is left to match AdamW's first step, whose RMS is 1.
+            scale = param.shape[1] ** 0.5
             if decay:
                 param.mul_(1.0 - lr * decay)
             param.add_(direction, alpha=-lr * scale)
