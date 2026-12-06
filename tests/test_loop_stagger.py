@@ -41,3 +41,20 @@ def test_stagger_runs_and_differs_from_the_plain_objective() -> None:
 def test_stagger_is_off_by_default() -> None:
     """An arm must be able to compare the two objectives by flipping one flag."""
     assert _model().config.loop_stagger is False
+
+
+def test_stagger_takes_a_mask() -> None:
+    """A masked objective with stagger used to fail on the first pass."""
+    torch.manual_seed(0)
+    model = _model(loop_stagger=True)
+    x = torch.randint(0, 256, (2, 32))
+    mask = torch.ones((2, 32), dtype=torch.bool)
+    assert float(model.loss(x, x.clone(), mask=mask)) > 0
+
+
+def test_self_distillation_survives_batch_two() -> None:
+    """The student is 3-D while the teacher kernel slices rows; batch 1 hid the mismatch."""
+    torch.manual_seed(0)
+    model = _model(loop_self_distill=0.3)
+    x = torch.randint(0, 256, (2, 32))
+    assert float(model.loss(x, x.clone())) > 0

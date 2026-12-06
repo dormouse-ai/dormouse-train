@@ -283,6 +283,12 @@ def distill(
     head: torch.nn.Module, teacher: torch.Tensor, student: torch.Tensor, chunk: int
 ) -> torch.Tensor:
     """Mean KL from the settled pass to an earlier one, over token chunks."""
+    #: The caller keeps `pass_states` at [batch, seq, d] while the final state is [batch*seq, d];
+    #: both are flattened here so the chunk slices rows of the same axis for every batch item.
+    if teacher.dim() == 3:
+        teacher = teacher.reshape(-1, teacher.shape[-1])
+    if student.dim() == 3:
+        student = student.reshape(-1, student.shape[-1])
     total = teacher.new_zeros(())
     tokens = 0
     for start in range(0, teacher.shape[0], chunk):

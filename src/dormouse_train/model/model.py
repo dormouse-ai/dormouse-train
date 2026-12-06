@@ -316,21 +316,23 @@ class DormouseModel(nn.Module):
                         width = state.shape[1]
                         start = index * width
                         target = y[:, start : start + width].reshape(-1)
+                    pass_weights = weights
                     if self.config.loop_stagger and index:
-                        #: Pass `p` is asked for the token `p` steps further ahead, so each
-                        #: pass solves a different task instead of re-deriving the same
-                        #: answer. One head, no extra parameters, and the later passes stop
-                        #: being a copy of the first one.
+                        #: Pass `p` is asked for the token `p` steps ahead, so each pass has
+                        #: its own task instead of re-deriving the first one's answer.
                         ahead = loops.ramp(self)
                         if index <= ahead and index < state.shape[1]:
                             flat, target = loops.staggered(state, y, index, self.config.d_model)
-                    piece = chunked_loss(self.head, flat, target, weights=weights, chunk=chunk)
-                    #: A later pass is asked for a token further ahead, so it is solving a
-                    #: harder problem; weighting every pass the same lets the hardest one
-                    #: dominate the gradient with noise.
-                    #: Averaged over the passes, not summed: twelve pass losses at 0.5 each
-                    #: weigh six times the main objective and the next-token loss stops
-                    #: driving training.
+                            if weights is not None:
+                                #: The stagger cuts the time axis, so the mask is cut too;
+                                #: keeping the full mask made every masked run fail on pass 1.
+                                pass_weights = weights.reshape(y.shape)[:, index:].reshape(-1)
+                    #: Normalise the rows actually scored: `state` is the whole window while
+                    #: `flat` may already be a staggered slice of it.
+                    scored = self.norm(flat) if self.config.loop_loss_norm else flat
+                    piece = chunked_loss(
+                        self.head, scored, target, weights=pass_weights, chunk=chunk
+                    )
                     boost = 1.0 + self.config.loop_loss_late_boost * index / span
                     value = value + weight * boost * piece / len(kept)
                 self.pass_states = []
