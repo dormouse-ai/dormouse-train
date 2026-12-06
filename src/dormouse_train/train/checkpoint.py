@@ -183,31 +183,70 @@ def _optimizer_names(model: nn.Module, optimizer: torch.optim.Optimizer) -> list
     return names
 
 
-def realign_optimizer(ckpt: Checkpoint, model: nn.Module) -> int:
-    """Reindex saved optimizer slots by parameter name.
+def realign_optimizer(ckpt: Checkpoint, model: nn.Module, optimizer: torch.optim.Optimizer) -> int:
+    """Reindex saved optimizer slots into the live optimizer's slot order.
 
-    Adam pairs a moment with a gradient by position, so a checkpoint written before a
-    change in construction order would hand an embedding's moment to a norm gain. The
-    names are recorded at save time; a checkpoint from before that is left alone and the
-    caller can pass `--reset-optimizer`. Returns how many slots moved.
+    `_optimizer_names` records the saved names in `optimizer.param_groups` order, which
+    the decay split does not keep in model order. Adam pairs a moment with a gradient by
+    position, so the saved slots must be permuted into the live optimizer's order, not
+    the model's, before `load_state_dict` can assign them. A checkpoint from before the
+    names were recorded is left alone and the caller can pass `--reset-optimizer`.
+    Returns how many slots moved.
     """
     saved = ckpt.param_names
     if not saved:
         return 0
-    current = [name for name, _ in model.named_parameters()]
-    position = {name: index for index, name in enumerate(current)}
-    mapping = {old: position[name] for old, name in enumerate(saved) if name in position}
-    if len(mapping) != len(saved):
+    current = _optimizer_names(model, optimizer)
+    if "" in current or len(saved) != len(current) or set(saved) != set(current):
+        missing = sorted(set(current) - set(saved))
+        unexpected = sorted(set(saved) - set(current))
         raise LoudError(
-            "checkpoint names do not match the model",
+            "checkpoint optimizer names do not match this optimizer: "
+            f"{len(missing)} missing, {len(unexpected)} unexpected",
             "a parameter was renamed or removed; resume with --reset-optimizer",
         )
-    moved = sum(1 for old, new in mapping.items() if old != new)
-    if not moved:
+    if saved == current:
         return 0
+
+    def name_at(slot: Any) -> str:
+        index = int(slot)
+        if not 0 <= index < len(saved):
+            raise LoudError(
+                f"checkpoint optimizer slot {index} is outside the {len(saved)} names",
+                "the checkpoint is corrupt; resume with --reset-optimizer",
+            )
+        return saved[index]
+
+    target = {name: index for index, name in enumerate(current)}
     state = ckpt.optimizer.get("state", {})
-    if state:
-        ckpt.optimizer["state"] = {mapping.get(int(k), int(k)): v for k, v in state.items()}
-    for group in ckpt.optimizer.get("param_groups", []):
-        group["params"] = [mapping.get(int(i), int(i)) for i in group.get("params", [])]
-    return moved
+    ckpt.optimizer["state"] = {target[name_at(slot)]: value for slot, value in state.items()}
+
+    saved_groups = ckpt.optimizer.get("param_groups", [])
+    group_of: dict[str, int] = {}
+    for index, group in enumerate(saved_groups):
+        for slot in group.get("params", []):
+            group_of[name_at(slot)] = index
+
+    #: `load_state_dict` zips the saved groups against the live ones by position, so the
+    #: rebuilt groups must have the live lengths and each take its hyperparameters from
+    #: the saved group that held the same parameters. A group split that cannot be
+    #: matched is refused rather than applied to the wrong parameters.
+    rebuilt: list[dict[str, Any]] = []
+    offset = 0
+    cursor = 0
+    for group in optimizer.param_groups:
+        size = len(group["params"])
+        names = current[cursor : cursor + size]
+        cursor += size
+        origins = {group_of[name] for name in names}
+        if len(origins) != 1:
+            raise LoudError(
+                "checkpoint parameter groups do not line up with this optimizer",
+                "the decay split changed; resume with --reset-optimizer",
+            )
+        rebuilt_group = dict(saved_groups[origins.pop()])
+        rebuilt_group["params"] = list(range(offset, offset + size))
+        offset += size
+        rebuilt.append(rebuilt_group)
+    ckpt.optimizer["param_groups"] = rebuilt
+    return sum(1 for index, name in enumerate(saved) if target[name] != index)

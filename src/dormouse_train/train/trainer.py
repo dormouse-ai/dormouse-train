@@ -222,7 +222,7 @@ class Trainer:
                 skip_load = True
             else:
                 skip_load = False
-                moved = realign_optimizer(checkpoint, model)
+                moved = realign_optimizer(checkpoint, model, optimizer)
             if moved:
                 print(f"checkpoint: realigned {moved} optimizer slots by parameter name")
             if not skip_load:

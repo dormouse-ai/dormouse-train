@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from dormouse_core.errors import LoudError
 
 from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
 from dormouse_train.model.model import DormouseModel
-from dormouse_train.train.checkpoint import VERSION, load, save
+from dormouse_train.train.checkpoint import VERSION, Checkpoint, load, realign_optimizer, save
 
 SMALL = ModelConfig(
     layers=1,
@@ -155,8 +156,6 @@ def test_realigning_restores_name_order(tmp_path) -> None:
     import torch
     from torch import nn
 
-    from dormouse_train.train.checkpoint import Checkpoint, realign_optimizer
-
     class Reordered(nn.Module):
         def __init__(self) -> None:
             super().__init__()
@@ -178,8 +177,77 @@ def test_realigning_restores_name_order(tmp_path) -> None:
         },
     )
     model.norm.weight.data.zero_()
-    moved = realign_optimizer(ckpt, model)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    moved = realign_optimizer(ckpt, model, optimizer)
     assert moved == 2
     order = [name for name, _ in model.named_parameters()]
     assert order == ["norm.weight", "embed.weight"]
     assert tuple(ckpt.optimizer["state"][order.index("embed.weight")]["exp_avg"].shape) == (8, 4)
+
+
+def test_realigning_follows_the_optimizer_group_order(tmp_path: Path) -> None:
+    """Swapped parameter groups must get their own moments, not their neighbours'."""
+    torch.manual_seed(2)
+    layered = replace(SMALL, layers=2)
+    model = DormouseModel(layered)
+    params = list(model.parameters())
+    half = len(params) // 2
+    optimizer = torch.optim.AdamW([{"params": params[:half]}, {"params": params[half:]}], lr=1e-3)
+    for index, param in enumerate(params):
+        param.grad = torch.full_like(param, float(index + 1))
+    optimizer.step()
+    before = {
+        name: optimizer.state[param]["exp_avg"].clone() for name, param in model.named_parameters()
+    }
+    path = save(
+        tmp_path / "ckpt.pt",
+        model=model,
+        optimizer=optimizer,
+        step=1,
+        config=replace(tiny_config(tmp_path), model=layered),
+    )
+
+    resumed = DormouseModel(layered)
+    checkpoint = load(path)
+    resumed.load_state_dict(checkpoint.model)
+    resumed_params = list(resumed.parameters())
+    resumed_optimizer = torch.optim.AdamW(
+        [{"params": resumed_params[half:]}, {"params": resumed_params[:half]}], lr=1e-3
+    )
+    moved = realign_optimizer(checkpoint, resumed, resumed_optimizer)
+    resumed_optimizer.load_state_dict(checkpoint.optimizer)
+
+    wrong = [
+        name
+        for name, param in resumed.named_parameters()
+        if not torch.equal(resumed_optimizer.state[param]["exp_avg"], before[name])
+    ]
+    assert wrong == [], f"{len(wrong)} of {len(before)} parameters got another's moment: {wrong}"
+    assert moved == len(before)
+
+
+def test_realigning_refuses_a_changed_name_set() -> None:
+    """A checkpoint whose names no longer match must not resume with shifted moments."""
+    from torch import nn
+
+    class Pair(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.a = nn.Linear(2, 2, bias=False)
+            self.b = nn.Linear(2, 2, bias=False)
+
+    model = Pair()
+    ckpt = Checkpoint(
+        version=VERSION,
+        step=1,
+        config={},
+        model={},
+        param_names=["a.weight"],
+        optimizer={
+            "state": {0: {"exp_avg": torch.zeros(2, 2)}},
+            "param_groups": [{"params": [0]}],
+        },
+    )
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    with pytest.raises(LoudError, match="do not match"):
+        realign_optimizer(ckpt, model, optimizer)
