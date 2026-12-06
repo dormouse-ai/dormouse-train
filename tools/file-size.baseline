@@ -18,7 +18,7 @@ src/dormouse_train/eval/verifier.py	185
 src/dormouse_train/model/__init__.py	18
 src/dormouse_train/model/bits.py	155
 src/dormouse_train/model/block.py	236
-src/dormouse_train/model/delta.py	76
+src/dormouse_train/model/delta.py	81
 src/dormouse_train/model/embed.py	73
 src/dormouse_train/model/fused.py	214
 src/dormouse_train/model/generate.py	58
@@ -28,11 +28,11 @@ src/dormouse_train/model/kda.py	445
 src/dormouse_train/model/kda_fla.py	48
 src/dormouse_train/model/local.py	101
 src/dormouse_train/model/loops.py	414
-src/dormouse_train/model/loss.py	53
+src/dormouse_train/model/loss.py	112
 src/dormouse_train/model/lowbit.py	180
 src/dormouse_train/model/memory.py	89
 src/dormouse_train/model/mod.py	142
-src/dormouse_train/model/model.py	609
+src/dormouse_train/model/model.py	649
 src/dormouse_train/model/mor.py	202
 src/dormouse_train/model/parallax.py	118
 src/dormouse_train/model/patch.py	254

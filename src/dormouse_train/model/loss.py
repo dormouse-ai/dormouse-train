@@ -15,10 +15,69 @@ from dormouse_core.errors import LoudError
 from torch import nn
 from torch.nn import functional as F
 
-__all__ = ["LOSS_CHUNK", "chunked_loss"]
+__all__ = ["LOSS_CHUNK", "chunked_loss", "chunked_slice_loss"]
 
 #: Tokens per cross-entropy chunk: 256 MiB of fp32 logits at vocab 32 768.
 LOSS_CHUNK = 2048
+
+
+def chunked_slice_loss(
+    head: nn.Module,
+    hidden: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    width: int,
+    weights: torch.Tensor | None = None,
+    chunk: int = LOSS_CHUNK,
+) -> tuple[torch.Tensor, list[torch.Tensor]]:
+    """Whole-window mean CE and one mean per `width`-row slice, from one head pass.
+
+    The scan's per-pass supervision scores contiguous slices of the same stream the main
+    loss scores, so the head runs once for both instead of twice over the window. The
+    slice means are the main term's own terms: with equal slices the whole mean is their
+    mean, and with `weights` each slice is divided by its own supervised mass, which is
+    what a per-slice `chunked_loss` call did.
+    """
+    rows = hidden.shape[0]
+    if width < 1 or rows % width:
+        raise LoudError(
+            f"a slice of {width} rows does not tile the {rows} scored rows",
+            "score whole slices, or use chunked_loss when the window has a remainder",
+        )
+    slices = rows // width
+    sums = [hidden.new_zeros((), dtype=torch.float32) for _ in range(slices)]
+    masses = [0.0] * slices
+    total = hidden.new_zeros((), dtype=torch.float32)
+    total_mass = 0.0
+    for start in range(0, rows, chunk):
+        stop = min(start + chunk, rows)
+        logits = cast(torch.Tensor, head(hidden[start:stop]))
+        per_token = F.cross_entropy(logits, targets[start:stop], reduction="none")
+        if weights is not None:
+            per_token = per_token * weights[start:stop]
+            total_mass += float(weights[start:stop].sum())
+        total = total + per_token.sum()
+        for index in range(start // width, (stop - 1) // width + 1):
+            low = max(index * width, start) - start
+            high = min((index + 1) * width, stop) - start
+            sums[index] = sums[index] + per_token[low:high].sum()
+            if weights is not None:
+                masses[index] += float(weights[start + low : start + high].sum())
+    if weights is None:
+        return total / rows, [part / width for part in sums]
+    if total_mass <= 0.0:
+        raise LoudError(
+            "the assistant mask selects no targets",
+            "the batch carries no assistant turn; check the SFT stream and the role ids",
+        )
+    for index, mass in enumerate(masses):
+        if mass <= 0.0:
+            raise LoudError(
+                f"scored slice {index} has no supervised target",
+                "a pass with no assistant token cannot carry a loss; widen the turns "
+                "or score whole slices only",
+            )
+    return total / total_mass, [part / mass for part, mass in zip(sums, masses, strict=True)]
 
 
 def chunked_loss(

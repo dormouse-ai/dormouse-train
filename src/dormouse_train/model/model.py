@@ -53,7 +53,7 @@ from . import embed, hbit, local, loops, patch, scan, tape
 from .block import INIT_STD, Block, RMSNorm
 from .delta import DeltaExperts, load_balance_loss
 from .loops import LoopGates
-from .loss import LOSS_CHUNK, chunked_loss
+from .loss import LOSS_CHUNK, chunked_loss, chunked_slice_loss
 from .mod import MoDBlock
 from .mor import MoRRouter, run_mor
 
@@ -282,7 +282,14 @@ class DormouseModel(nn.Module):
 
                 pass_sink = _record
             hidden = self._hidden(x, counters, pass_sink, vision).reshape(-1, self.config.d_model)
-            value = chunked_loss(self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk)
+            pass_width = self._pass_slice_width(hidden, x)
+            pass_pieces: list[torch.Tensor] | None = None
+            if pass_width is None:
+                value = chunked_loss(self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk)
+            else:
+                value, pass_pieces = chunked_slice_loss(
+                    self.head, hidden, y.reshape(-1), width=pass_width, weights=weights, chunk=chunk
+                )
             auxes = self._aux
         if self.training:
             for aux, coefficient in auxes:
@@ -305,16 +312,27 @@ class DormouseModel(nn.Module):
                 #: Only the last few passes need a direct loss. Every state kept alive for a
                 #: loss costs memory, and memory is what forbids batch > 1.
                 keep = self.config.loop_loss_passes or len(self.pass_states)
-                kept = self.pass_states[-keep:]
+                offset = max(len(self.pass_states) - keep, 0)
+                kept = self.pass_states[offset:]
+                #: The kept states are the last `keep` passes, so slice `index` of the target
+                #: is pass `offset + index`, not `index`: a two-pass loss on the eighth pass
+                #: used to score the first two slices of the window.
+                offset = len(self.pass_states) - len(kept)
                 span = max(len(kept) - 1, 1)
                 for index, state in enumerate(kept):
+                    boost = 1.0 + self.config.loop_loss_late_boost * index / span
+                    if pass_pieces is not None:
+                        #: This pass's rows are the main head pass's rows, normalised the
+                        #: same way; one GEMM scored both, so a second is not run.
+                        value = value + weight * boost * pass_pieces[offset + index] / len(kept)
+                        continue
                     flat = state.reshape(-1, self.config.d_model)
                     target = y.reshape(-1)
                     if self.config.loop_scan:
                         #: A scan pass sees one slice, so its supervision is that slice's
                         #: tokens; scoring the whole window against a slice is a shape error.
                         width = state.shape[1]
-                        start = index * width
+                        start = (offset + index) * width
                         target = y[:, start : start + width].reshape(-1)
                     pass_weights = weights
                     if self.config.loop_stagger and index:
@@ -333,10 +351,32 @@ class DormouseModel(nn.Module):
                     piece = chunked_loss(
                         self.head, scored, target, weights=pass_weights, chunk=chunk
                     )
-                    boost = 1.0 + self.config.loop_loss_late_boost * index / span
                     value = value + weight * boost * piece / len(kept)
                 self.pass_states = []
         return value
+
+    def _pass_slice_width(self, hidden: torch.Tensor, x: torch.Tensor) -> int | None:
+        """Width of one scan slice when the per-pass losses score the main stream's rows.
+
+        Under `loop_scan` with `loop_loss_norm`, pass `i` is scored on `norm` of slice `i`,
+        which is exactly the main head input's rows for that slice: one head pass can
+        score both. Any other loop form scores states the main pass never produced, and
+        keeps its own head call.
+        """
+        if not (
+            self.training
+            and self.config.loop_scan
+            and self.config.loop_loss_norm
+            and not self.config.loop_stagger
+            and self.config.loop_loss_weight
+            and self.pass_states
+            and x.shape[0] == 1
+        ):
+            return None
+        width = int(self.pass_states[0].shape[1])
+        if len(self.pass_states) != self.loop_passes or width < 1:
+            return None
+        return width if hidden.shape[0] == width * self.loop_passes else None
 
     def _sleep_loss(
         self,
