@@ -203,6 +203,23 @@ class ModelConfig:
     vision: bool = False
     #: Placeholder slots per row, taken from the left. Only meaningful with `vision`.
     vision_tokens: int = 0
+    #: log2 of the addressable slot table; 0 turns the slot memory off. The table is
+    #: ternary, written by key at zero training cost, and read by a product key.
+    slot_bits: int = 0
+    #: Width of a stored slot value; 0 means `d_model`.
+    slot_dim: int = 0
+    #: Width of each half of the product key.
+    slot_key_dim: int = 64
+    #: Rewrite a slice of the slots from every training batch. Off is arm B: the
+    #: table is present but empty until facts are written after pretraining.
+    slot_corpus_write: bool = False
+    #: Weight of the supervised copy objective on written slots. Zero is arm C: the
+    #: read map is shaped only by the language loss, which learns a correction, not a
+    #: copy. A positive value trains `out` to turn the stored token vector into that
+    #: token, which is the operation a written fact needs.
+    slot_copy_weight: float = 0.0
+    #: Positions sampled per step for the copy objective.
+    slot_copy_sample: int = 64
 
 
 @dataclass(frozen=True)

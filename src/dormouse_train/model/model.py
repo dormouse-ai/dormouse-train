@@ -56,6 +56,7 @@ from .loops import LoopGates
 from .loss import LOSS_CHUNK, chunked_loss, chunked_slice_loss
 from .mod import MoDBlock
 from .mor import MoRRouter, run_mor
+from .slots import SlotMemory
 
 __all__ = ["DormouseModel", "Projector"]
 
@@ -212,6 +213,20 @@ class DormouseModel(nn.Module):
             nn.init.normal_(self.embed.weight, std=1.0 / math.sqrt(config.d_model))
             self.head = nn.Linear(config.d_model, config.vocab, bias=False)
             self.head.weight = self.embed.weight
+        self.slots: SlotMemory | None = None
+        if config.slot_bits:
+            if config.patch_size > 1:
+                raise LoudError(
+                    "slot memory and patch_size > 1 do not combine",
+                    "the patcher hands vectors, not token ids, to the stack; run one of them",
+                )
+            self.slots = SlotMemory(
+                config.vocab,
+                config.d_model,
+                slot_bits=config.slot_bits,
+                d_slot=config.slot_dim,
+                key_dim=config.slot_key_dim,
+            )
 
     def set_loop_progress(self, fraction: float) -> None:
         """Move the gate's exposure bias from `loop_bias_start` to `loop_bias_end`."""
@@ -292,6 +307,21 @@ class DormouseModel(nn.Module):
                     self.head, hidden, y.reshape(-1), width=pass_width, weights=weights, chunk=chunk
                 )
             auxes = self._aux
+        if (
+            self.training
+            and self.slots is not None
+            and self.config.slot_copy_weight > 0.0
+            and self.config.patch_size == 1
+            and chunks <= 1
+        ):
+            #: The copy objective is the one that makes a written fact readable; it is
+            #: skipped on evaluation so held-out BPB stays the language loss.
+            value = value + self.config.slot_copy_weight * self.slots.copy_loss(
+                x,
+                self.embed,
+                sample=self.config.slot_copy_sample,
+                counters=counters,
+            )
         if self.training:
             for aux, coefficient in auxes:
                 value = value + coefficient * aux
@@ -549,7 +579,7 @@ class DormouseModel(nn.Module):
             #: below would be computed and discarded. It is skipped; the stack's tail still
             #: runs on the merged stream, exactly as it does for the loop path.
             h = scan.scan(self, h, counters, on_pass)
-            return self._tail(h)
+            return self._finish(h, x, counters, embedded)
         for index, block in enumerate(self.blocks):
             if self.mor and self.loop_start <= index < self.loop_end:
                 self._mor_inputs.append(h)
@@ -616,7 +646,25 @@ class DormouseModel(nn.Module):
                     h = self._run_mor(h, counters, on_pass)
                 else:
                     h = loops.run_loop(self, h, counters, on_pass)
-        return self._tail(h)
+        return self._finish(h, x, counters, embedded)
+
+    def _finish(
+        self,
+        h: torch.Tensor,
+        x: torch.Tensor,
+        counters: Counters | None,
+        embedded: bool,
+    ) -> torch.Tensor:
+        """The tail plus the slot read; both paths end here."""
+        h = self._tail(h)
+        if self.slots is not None:
+            if embedded:
+                raise LoudError(
+                    "slot memory needs token ids, the stack was handed vectors",
+                    "turn slots off for the patcher or feed ids",
+                )
+            h = self.slots(h, x, self.embed, counters)
+        return h
 
     def _tail(self, h: torch.Tensor) -> torch.Tensor:
         """The stack's tail: the delta experts, then the final norm the head reads.

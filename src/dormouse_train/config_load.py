@@ -337,6 +337,33 @@ def _validate(config: Config) -> None:
         raise ValueError(
             f"model.vision_tokens={model.vision_tokens} with vision=false; set vision=true or 0"
         )
+    if model.slot_bits:
+        if model.slot_bits < 2 or model.slot_bits % 2:
+            raise ValueError(
+                f"model.slot_bits={model.slot_bits} cannot be split into two half keys; "
+                "use an even value >= 2, or 0 to turn slots off"
+            )
+        if model.slot_bits > 24:
+            raise ValueError(
+                f"model.slot_bits={model.slot_bits} allocates 2**24 rows; the table is "
+                "the index cost this design exists to avoid, cap it at 24"
+            )
+        if model.slot_key_dim < 1:
+            raise ValueError(f"model.slot_key_dim must be > 0, got {model.slot_key_dim}")
+        if model.slot_dim < 0 or model.slot_dim > 4 * model.d_model:
+            raise ValueError(
+                f"model.slot_dim={model.slot_dim} is outside [0, 4*d_model]"
+            )
+        if model.slot_copy_weight < 0.0:
+            raise ValueError(
+                f"model.slot_copy_weight={model.slot_copy_weight} would push the read "
+                "map away from the stored token"
+            )
+    elif model.slot_dim or model.slot_corpus_write or model.slot_copy_weight:
+        raise ValueError(
+            "slot_dim/slot_corpus_write/slot_copy_weight are set while slot_bits=0; "
+            "turn the slot memory on or clear them"
+        )
     kinds = expand_pattern(model.attn_pattern, model.layers)
     if model.c_lat < 0 or model.c_lat > model.d_model:
         raise ValueError(f"model.c_lat must be in [0, d_model], got {model.c_lat}")
@@ -509,6 +536,26 @@ def load_config(path: str | Path) -> Config:
             vision=_bool(model, "model", "vision") if "vision" in model else False,
             vision_tokens=(
                 _int(model, "model", "vision_tokens") if "vision_tokens" in model else 0
+            ),
+            slot_bits=_int(model, "model", "slot_bits") if "slot_bits" in model else 0,
+            slot_dim=_int(model, "model", "slot_dim") if "slot_dim" in model else 0,
+            slot_key_dim=(
+                _int(model, "model", "slot_key_dim") if "slot_key_dim" in model else 64
+            ),
+            slot_corpus_write=(
+                _bool(model, "model", "slot_corpus_write")
+                if "slot_corpus_write" in model
+                else False
+            ),
+            slot_copy_weight=(
+                _float(model, "model", "slot_copy_weight")
+                if "slot_copy_weight" in model
+                else 0.0
+            ),
+            slot_copy_sample=(
+                _int(model, "model", "slot_copy_sample")
+                if "slot_copy_sample" in model
+                else 64
             ),
             loop_halt_head=(
                 _bool(model, "model", "loop_halt_head") if "loop_halt_head" in model else False

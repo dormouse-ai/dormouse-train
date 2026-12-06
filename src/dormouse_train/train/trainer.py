@@ -82,6 +82,14 @@ _RESUME_KEYS = (
     ("model", "loop_passes"),
     ("model", "loop_form"),
     ("model", "weight_qat"),
+    #: A slot checkpoint is a different address space; resuming across a change would
+    #: read slots the run never wrote.
+    ("model", "slot_bits"),
+    ("model", "slot_dim"),
+    ("model", "slot_key_dim"),
+    ("model", "slot_corpus_write"),
+    ("model", "slot_copy_weight"),
+    ("model", "slot_copy_sample"),
 )
 
 
@@ -284,6 +292,18 @@ class Trainer:
             model.loss = torch.compile(model.loss, dynamic=False)  # type: ignore[method-assign]
 
         counters = Counters()
+        if config.model.slot_bits:
+            counters.enable(
+                "slot_read",
+                counter="slot_read",
+                why="a forward with slots must read one per position",
+            )
+            if config.model.slot_corpus_write:
+                counters.enable(
+                    "slot_write",
+                    counter="slot_written",
+                    why="arm C refreshes a slice of the table from every batch",
+                )
         #: Enabled on every path: the guard is the only thing that keeps one bad batch
         #: from poisoning the moments, and a silent guard is no better than none.
         counters.enable(
@@ -472,6 +492,7 @@ class Trainer:
             mask = (
                 None if not masks else (masks[0] if config.train.accum == 1 else torch.stack(masks))
             )
+            slot_before = counters.snapshot() if config.model.slot_bits else {}
             if graph is not None:
                 result = graph.step(x, y, lr=lr)
             else:
@@ -486,7 +507,16 @@ class Trainer:
                 )
             if bound is not None:
                 bound.step()
+            if config.model.slot_corpus_write:
+                #: The write is outside the optimizer: a buffer is filled, no parameter
+                #: or moment is read or written. Arm C needs it before the gate check.
+                assert model.slots is not None
+                model.slots.write(x.to(self.device), model.embed, counters=counters)
             counters.check()
+            slot_after = counters.snapshot() if config.model.slot_bits else {}
+            slot_hit = slot_after.get("slot_hit", 0) - slot_before.get("slot_hit", 0)
+            slot_read = slot_after.get("slot_read", 0) - slot_before.get("slot_read", 0)
+            slot_copy = slot_after.get("slot_copy", 0) - slot_before.get("slot_copy", 0)
             step_s = time.perf_counter() - began
             journal.write(
                 "step",
@@ -498,6 +528,9 @@ class Trainer:
                 tok_s=round(result.tokens / step_s, 1),
                 tokens=result.tokens,
                 loop_pass_loss=model.last_pass_losses or None,
+                slot_read=slot_read or None,
+                slot_hit=slot_hit or None,
+                slot_copy=slot_copy or None,
             )
             done = step + 1
             if done % config.train.eval_every == 0 or done == total:

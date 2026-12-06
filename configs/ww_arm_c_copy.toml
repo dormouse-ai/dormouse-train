@@ -1,0 +1,42 @@
+# Written weights, arm C+: arm C plus the supervised copy objective.
+# The 600-step C probe read 46.7% of contexts but the read map was not a copy
+# (0.64% token-copy accuracy), so this arm trains the operation a written fact needs.
+[model]
+layers = 3
+d_model = 256
+n_heads = 4
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 1024
+vocab = 32768
+seq_len = 512
+weight_qat = "ternary_native"
+loop_passes = 2
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_spectral = 0.0
+slot_bits = 22
+slot_corpus_write = true
+slot_copy_weight = 1.0
+slot_copy_sample = 128
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_048_000
+batch = 1
+lr = 6.0e-4
+warmup = 0.02
+schedule = "wsd"
+seed = 7
+out = "runs/written_weights/arm_c_copy"
+eval_batches = 8
+eval_every = 250
+ckpt_every = 1000
+grad_clip = 1.0
+bytes_per_token = 3.7401919115
+grad_checkpoint = false
