@@ -5,6 +5,10 @@
 embed_rank = 128
 loop_no_skip = true
 loop_form = "pure"
+loop_loss_late_boost = 1.0
+loop_stagger = true
+loop_stagger_ramp = 0.3
+loop_agree_stop = 0.995
 loop_loss_weight = 0.5
 loop_spectral = 0.9
 delta_experts = 32

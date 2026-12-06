@@ -404,14 +404,10 @@ def load_config(path: str | Path) -> Config:
             rope=_bool(model, "model", "rope") if "rope" in model else True,
             ffn_act=_str(model, "model", "ffn_act") if "ffn_act" in model else "swiglu",
             loop_passes=(_int(model, "model", "loop_passes") if "loop_passes" in model else 1),
-            #: The skip-free window and the pure pass form were also declared and never read,
-            #: so a config could ask for the contractive loop and train the residual one.
             loop_no_skip=(
                 _bool(model, "model", "loop_no_skip") if "loop_no_skip" in model else False
             ),
             loop_form=(_str(model, "model", "loop_form") if "loop_form" in model else "residual"),
-            #: These four were declared on the dataclass but never read from the file, so a
-            #: config could ask for per-pass supervision and silently train without it.
             loop_loss_weight=(
                 _float(model, "model", "loop_loss_weight") if "loop_loss_weight" in model else 0.0
             ),
@@ -492,6 +488,33 @@ def load_config(path: str | Path) -> Config:
             loop_stagger=_bool(model, "model", "loop_stagger")
             if "loop_stagger" in model
             else False,
+            loop_loss_late_boost=(
+                _float(model, "model", "loop_loss_late_boost")
+                if "loop_loss_late_boost" in model
+                else 0.0
+            ),
+            loop_stagger_ramp=(
+                _float(model, "model", "loop_stagger_ramp") if "loop_stagger_ramp" in model else 0.0
+            ),
+            loop_agree_stop=(
+                _float(model, "model", "loop_agree_stop") if "loop_agree_stop" in model else 1.0
+            ),
+            loop_contract=(
+                _float(model, "model", "loop_contract") if "loop_contract" in model else 1.0
+            ),
+            loop_residual_stop=(
+                _float(model, "model", "loop_residual_stop")
+                if "loop_residual_stop" in model
+                else 0.0
+            ),
+            loop_lipschitz=(
+                _bool(model, "model", "loop_lipschitz") if "loop_lipschitz" in model else False
+            ),
+            loop_lipschitz_every=(
+                _int(model, "model", "loop_lipschitz_every")
+                if "loop_lipschitz_every" in model
+                else 100
+            ),
             tape_cells=_int(model, "model", "tape_cells") if "tape_cells" in model else 0,
             patch_width=(_int(model, "model", "patch_width") if "patch_width" in model else 128),
             patch_size=(_int(model, "model", "patch_size") if "patch_size" in model else 1),
