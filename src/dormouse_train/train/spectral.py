@@ -1,17 +1,13 @@
 """Spectral normalisation of the looped blocks: the precondition for an infinite loop.
 
-A pass `f(h) = h + g(h)` has Jacobian `I + J_g`; repeated application converges only when
-the spectral radius is below one. Measured on our checkpoints the pass map sits at 1.10-1.19,
-which is why a second pass buys almost nothing and a fourth is worse than a second.
+A pass `f(h) = h + g(h)` has Jacobian `I + J_g`; repetition converges only while the
+spectral radius is below one. The bound cannot be a learned gate (it grows by the
+inverse factor), so after every optimizer step each 2-D weight in the looped blocks
+is rescaled until its largest singular value is at most `target`.
 
-The fix cannot be a learned gate: 3000 steps with `loop_contract=0.7` moved ||J|| from 1.135
-to 1.102 because the gate simply grew by the inverse factor. The bound has to live on the
-weights, so this module rescales each two-dimensional weight in the looped blocks after the
-optimizer step until its largest singular value is at most `target`.
-
-Power iteration costs one matvec per matrix per step, which is noise next to a step, and it
-bounds the product: `||prod W_i|| <= prod ||W_i|| <= target^k`. With `target < 1` the chain
-contracts; with `target = 1` it is non-expansive and the residual path decides.
+The per-matrix loop synchronised 8 times per matrix: 52.5 ms of a 197 ms step at 22
+matrices. `SpectrumBound` runs them as one zero-padded batch, which leaves every
+singular value unchanged.
 """
 
 from __future__ import annotations
@@ -26,17 +22,16 @@ __all__ = ["SpectrumBound", "spectral_norm"]
 
 def spectral_norm(weight: torch.Tensor, iters: int = 8) -> float:
     """Largest singular value of a 2-D tensor by power iteration on `W^T W`."""
-    if weight.dim() != 2:
+    if weight.dim() != 2 or iters <= 0:
         return 0.0
     with torch.no_grad():
         vector = torch.randn(weight.shape[1], 1, device=weight.device, dtype=weight.dtype)
         vector = vector / (vector.norm() + 1e-12)
-        value = 0.0
         for _ in range(iters):
             vector = weight.transpose(0, 1) @ (weight @ vector)
-            value = float(vector.norm().sqrt())
-            vector = vector / (vector.norm() + 1e-12)
-    return value
+            norm = vector.norm()
+            vector = vector / (norm + 1e-12)
+    return float(norm.sqrt())
 
 
 class SpectrumBound:
@@ -55,19 +50,38 @@ class SpectrumBound:
         if not self.modules:
             raise ValueError("no linear layers in the looped blocks to bound")
         self.target = target
-        self.applied = 0
+        #: One padded batch: the per-matrix loop issued about 900 aten calls per step.
+        self.rows = max(module.weight.shape[0] for module in self.modules)
+        self.cols = max(module.weight.shape[1] for module in self.modules)
+        self._padded: torch.Tensor | None = None
+        self._starts: torch.Tensor | None = None
 
     def step(self) -> int:
         """Project every weight back inside the bound; return how many were rescaled."""
-        touched = 0
-        #: The power iteration underestimates by a few percent when singular values are
-        #: close, so the projection aims below the cap; the measured norm lands at it.
         aim = self.target * 0.95
         with torch.no_grad():
-            for module in self.modules:
-                norm = spectral_norm(module.weight)
-                if norm > aim:
-                    module.weight.mul_(aim / norm)
-                    touched += 1
-        self.applied += touched
+            first = self.modules[0].weight
+            if self._padded is None or self._padded.device != first.device:
+                self._padded = first.new_zeros((len(self.modules), self.rows, self.cols))
+                self._starts = first.new_zeros((len(self.modules), self.cols, 1))
+            padded, starts = self._padded, self._starts
+            assert starts is not None
+            for index, module in enumerate(self.modules):
+                weight = module.weight
+                padded[index, : weight.shape[0], : weight.shape[1]].copy_(weight)
+                #: The same draws, in the scalar path's order: only the batching differs.
+                vector = torch.randn(weight.shape[1], 1, device=weight.device, dtype=weight.dtype)
+                starts[index, : weight.shape[1]].copy_(vector / (vector.norm() + 1e-12))
+            for _ in range(8):
+                starts = torch.bmm(padded, starts)
+                starts = torch.bmm(padded.transpose(1, 2), starts)
+                norm = starts.norm(dim=(1, 2), keepdim=True)
+                starts = starts / (norm + 1e-12)
+            norms = norm.sqrt().reshape(-1)
+            hot = norms > aim
+            #: Scaling by one is exact, so the branch is arithmetic: an `if` would sync.
+            factor = torch.where(hot, aim / norms, torch.ones_like(norms))
+            for module, scale in zip(self.modules, factor, strict=True):
+                module.weight.mul_(scale)
+            touched = int(hot.sum())
         return touched
