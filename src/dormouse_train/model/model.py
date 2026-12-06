@@ -496,6 +496,10 @@ class DormouseModel(nn.Module):
                 "vision features were passed to a text-only model",
                 "set model.vision = true and model.vision_tokens > 0, or drop the features",
             )
+        if self.config.loop_scan and self.loop_passes > 1 and self.training:
+            #: The scan applies every block to every slice, so the pass over the whole window
+            #: below would be computed and discarded. It is skipped.
+            return scan.scan(self, cast(torch.Tensor, self.embed(x)), counters, on_pass)
         for index, block in enumerate(self.blocks):
             if self.mor and self.loop_start <= index < self.loop_end:
                 self._mor_inputs.append(h)
