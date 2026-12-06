@@ -123,12 +123,16 @@ class NativeFactorLinear(FactorLinear):
     def u_code(self) -> torch.Tensor:
         """Return the only `u` value a forward may read at this bit width."""
         if self.bits == 4:
+            if torch.is_grad_enabled():
+                return quantize_int4(self.u)
             return cached_read(self, "u", (self.u,), lambda: quantize_int4(self.u))
         return cached_ternarized(self, "u", self.u, self.scale_u)
 
     def v_code(self) -> torch.Tensor:
         """Return the only `v` value a forward may read at this bit width."""
         if self.bits == 4:
+            if torch.is_grad_enabled():
+                return quantize_int4(self.v)
             return cached_read(self, "v", (self.v,), lambda: quantize_int4(self.v))
         return cached_ternarized(self, "v", self.v, self.scale_v)
 
