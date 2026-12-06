@@ -26,7 +26,7 @@ from dormouse_core.errors import LoudError
 from torch import nn
 
 from .hbit import quantize_int4
-from .quant import cached_ternarized, scale_for_rms
+from .quant import cached_read, cached_ternarized, scale_for_rms
 
 __all__ = ["FactorLinear", "NativeFactorLinear", "factor_std", "project"]
 
@@ -123,13 +123,13 @@ class NativeFactorLinear(FactorLinear):
     def u_code(self) -> torch.Tensor:
         """Return the only `u` value a forward may read at this bit width."""
         if self.bits == 4:
-            return quantize_int4(self.u)
+            return cached_read(self, "u", (self.u,), lambda: quantize_int4(self.u))
         return cached_ternarized(self, "u", self.u, self.scale_u)
 
     def v_code(self) -> torch.Tensor:
         """Return the only `v` value a forward may read at this bit width."""
         if self.bits == 4:
-            return quantize_int4(self.v)
+            return cached_read(self, "v", (self.v,), lambda: quantize_int4(self.v))
         return cached_ternarized(self, "v", self.v, self.scale_v)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

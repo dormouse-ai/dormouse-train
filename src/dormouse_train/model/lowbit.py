@@ -14,7 +14,7 @@ import torch
 from torch import nn
 from torch.nn import functional
 
-from .quant import note_ste_backward, scale_for_rms
+from .quant import cached_read, note_ste_backward, scale_for_rms
 
 __all__ = [
     "E2M1_LEVELS",
@@ -164,7 +164,10 @@ class NativeInt4Linear(nn.Linear):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Run `nn.Linear`'s contract on the FP4 code, never on the fp32 shadow."""
-        return functional.linear(x, int4_quantized(self.weight, self.levels), self.bias)
+        code = cached_read(
+            self, "weight", (self.weight,), lambda: int4_quantized(self.weight, self.levels)
+        )
+        return functional.linear(x, code, self.bias)
 
 
 def native_int4ize(model: nn.Module) -> int:

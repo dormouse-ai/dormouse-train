@@ -144,6 +144,30 @@ def set_code_cache(enabled: bool) -> None:
     _code_cache = bool(enabled)
 
 
+def cached_read(
+    module: nn.Module, slot: str, deps: tuple[torch.Tensor, ...], build: Any
+) -> torch.Tensor:
+    """Return `build()` once per weight version and hand the same tensor back after.
+
+    A decode step reads the same weights as the step before it, so the dequantised
+    read is a constant of the weights, not a per-token cost: block 0 alone pays ~10
+    kernels and an 8-level nearest-rounding search over every weight, and the INT4
+    path paid it 72 times per token before this cache existed. The optimizer bumps
+    `_version` on every update, and a new tensor object forces a rebuild even if the
+    version matches, so nothing stale survives a step.
+    """
+    if not _code_cache:
+        return cast(torch.Tensor, build())
+    cache = cast(dict[str, tuple[Any, ...]], module.__dict__.setdefault("_reads", {}))
+    entry = cache.get(slot)
+    stamps = tuple(tensor._version for tensor in deps)
+    if entry is not None and entry[0] is deps[0] and entry[1] == stamps:
+        return cast(torch.Tensor, entry[2])
+    value = build()
+    cache[slot] = (deps[0], stamps, value)
+    return cast(torch.Tensor, value)
+
+
 def cached_ternarized(
     module: nn.Module, slot: str, shadow: torch.Tensor, scale: torch.Tensor
 ) -> torch.Tensor:
@@ -171,7 +195,10 @@ def cached_ternarized(
     else:
         code = ternary_codes(shadow)
         cache[slot] = (shadow, shadow._version, _THRESHOLD_MODE, code)
-    return cast("torch.Tensor", _TernarySTE.apply(shadow, scale, code))
+    if torch.is_grad_enabled():
+        return cast("torch.Tensor", _TernarySTE.apply(shadow, scale, code))
+    #: Inferring: the read itself is reusable, so the multiply runs once per version.
+    return cached_read(module, slot + "/read", (shadow, scale), lambda: scale * code)
 
 
 def note_ste_backward() -> None:
