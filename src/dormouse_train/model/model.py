@@ -306,6 +306,7 @@ class DormouseModel(nn.Module):
                 #: loss costs memory, and memory is what forbids batch > 1.
                 keep = self.config.loop_loss_passes or len(self.pass_states)
                 kept = self.pass_states[-keep:]
+                span = max(len(kept) - 1, 1)
                 for index, state in enumerate(kept):
                     flat = state.reshape(-1, self.config.d_model)
                     target = y.reshape(-1)
@@ -322,7 +323,11 @@ class DormouseModel(nn.Module):
                             )
                             target = y[:, ahead:].reshape(-1)
                     piece = chunked_loss(self.head, flat, target, weights=weights, chunk=chunk)
-                    value = value + weight * piece
+                    #: A later pass is asked for a token further ahead, so it is solving a
+                    #: harder problem; weighting every pass the same lets the hardest one
+                    #: dominate the gradient with noise.
+                    boost = 1.0 + self.config.loop_loss_late_boost * index / span
+                    value = value + weight * boost * piece
                 self.pass_states = []
         return value
 
@@ -513,15 +518,20 @@ class DormouseModel(nn.Module):
                             lambda _: counters.count("sleep_bwd")
                         )
                 continue
+            in_window = self.loop_start <= index < self.loop_end
+            pure_block = isinstance(block, Block)
+            skip_free = self.config.loop_no_skip and in_window and pure_block
             if self.grad_checkpoint and torch.is_grad_enabled():
                 if counters is not None:
                     counters.count("ckpt_blocks")
-                outcome = checkpoint(block, h, counters, use_reentrant=False)
-            elif (
-                self.config.loop_no_skip
-                and self.loop_start <= index < self.loop_end
-                and isinstance(block, Block)
-            ):
+                #: Checkpointing must wrap the skip-free call, not replace it. Taking the
+                #: checkpoint branch first silently trained the residual block while the
+                #: config asked for the skip-free one.
+                if skip_free and isinstance(block, Block):
+                    outcome = checkpoint(block.run_pure, h, counters, use_reentrant=False)[0]
+                else:
+                    outcome = checkpoint(block, h, counters, use_reentrant=False)
+            elif skip_free and isinstance(block, Block):
                 outcome = block.run_pure(h, counters)[0]
             else:
                 outcome = block(h, counters)

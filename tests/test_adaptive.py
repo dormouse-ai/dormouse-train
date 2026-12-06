@@ -603,6 +603,7 @@ def test_lipschitz_calibration_lowers_the_measured_constant() -> None:
             seq_len=16,
             loop_passes=2,
             loop_no_skip=True,
+            loop_form="pure",
         )
     ).eval()
     device = torch.device("cpu")
@@ -635,6 +636,7 @@ def test_pass_attention_reads_the_trajectory_and_starts_as_identity() -> None:
         seq_len=16,
         loop_passes=3,
         loop_no_skip=True,
+        loop_form="pure",
     )
     torch.manual_seed(0)
     plain = DormouseModel(ModelConfig(**base)).eval()

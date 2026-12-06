@@ -6,6 +6,7 @@ delta_experts = 32
 delta_rank = 32
 delta_topk = 1
 loop_no_skip = true
+loop_form = "pure"
 loop_loss_weight = 0.5
 loop_spectral = 0.9
 #: TSCT product phase: ternary weights from a dense start, FFN factorised to rank 256.

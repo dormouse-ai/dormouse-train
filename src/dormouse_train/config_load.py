@@ -179,6 +179,11 @@ def _validate(config: Config) -> None:
         raise ValueError(f"model.loop_loss_weight must be in [0, 1], got {model.loop_loss_weight}")
     if model.loop_residual_stop < 0:
         raise ValueError(f"model.loop_residual_stop must be >= 0, got {model.loop_residual_stop}")
+    if model.loop_no_skip and model.loop_form != "pure":
+        raise ValueError(
+            "model.loop_no_skip needs loop_form = 'pure': the extra passes are the loop, and a "
+            "residual pass keeps the identity term that makes the map non-contractive"
+        )
     if model.loop_form not in ("residual", "pure"):
         raise ValueError(f"model.loop_form must be residual or pure, got {model.loop_form}")
     if not (0.0 <= model.loop_spectral <= 1.0):
@@ -399,6 +404,12 @@ def load_config(path: str | Path) -> Config:
             rope=_bool(model, "model", "rope") if "rope" in model else True,
             ffn_act=_str(model, "model", "ffn_act") if "ffn_act" in model else "swiglu",
             loop_passes=(_int(model, "model", "loop_passes") if "loop_passes" in model else 1),
+            #: The skip-free window and the pure pass form were also declared and never read,
+            #: so a config could ask for the contractive loop and train the residual one.
+            loop_no_skip=(
+                _bool(model, "model", "loop_no_skip") if "loop_no_skip" in model else False
+            ),
+            loop_form=(_str(model, "model", "loop_form") if "loop_form" in model else "residual"),
             #: These four were declared on the dataclass but never read from the file, so a
             #: config could ask for per-pass supervision and silently train without it.
             loop_loss_weight=(

@@ -111,6 +111,13 @@ class ModelConfig:
     #: size where the literature reports parity at a quarter of the positions.
     #: Pass `p` predicts the token `p` further ahead instead of the same next token.
     loop_stagger: bool = False
+    #: How much more the last pass is weighted than the first: 0 keeps every pass equal.
+    loop_loss_late_boost: float = 0.0
+    #: Fraction of training over which the stagger ramps from 1 to `loop_stagger_max`.
+    loop_stagger_ramp: float = 0.0
+    #: Cosine similarity of two consecutive pass states above which the loop may stop at
+    #: inference; 1.0 leaves the rule off so a plain loop runs every pass.
+    loop_agree_stop: float = 1.0
     #: Cells on the loop's external tape; 0 turns the tape off.
     tape_cells: int = 0
     patch_size: int = 1

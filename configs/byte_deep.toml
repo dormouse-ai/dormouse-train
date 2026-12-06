@@ -3,6 +3,7 @@
 # The second pass shares parameters, so capacity per parameter is what grows.
 [model]
 loop_no_skip = true
+loop_form = "pure"
 loop_loss_weight = 0.5
 loop_spectral = 0.9
 delta_experts = 32

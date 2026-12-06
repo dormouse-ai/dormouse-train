@@ -161,6 +161,15 @@ def run_loop(
             moved = float((h - before).norm() / (before.norm() + 1e-6))
             if moved < stop:
                 break
+        if model.config.loop_agree_stop < 1.0 and not torch.is_grad_enabled():
+            #: Two consecutive passes that point the same way have converged for this token;
+            #: the cosine is a cheaper and steadier signal than the residual norm alone.
+            with torch.no_grad():
+                cosine = torch.nn.functional.cosine_similarity(
+                    h.reshape(-1, h.shape[-1]), start.reshape(-1, start.shape[-1]), dim=-1
+                ).mean()
+            if float(cosine) > model.config.loop_agree_stop:
+                break
         if model.pass_attention is not None or model.config.loop_pass_mix:
             history.append(h)
         passes = pass_index + 1
@@ -341,6 +350,22 @@ def apply_tape(model: Any, h: torch.Tensor, counters: Counters | None) -> torch.
     if counters is not None:
         counters.count("tape_write")
     out: torch.Tensor = flat.reshape(shape)
+    return out
+
+
+def ramp(model: Any) -> int:
+    """How many tokens ahead the last kept pass looks, given training progress.
+
+    Starting every pass on the hardest target makes the early passes useless; ramping the
+    stagger in gives the loop an easy version of the problem first and moves the horizon out
+    as the model settles.
+    """
+    horizon: int = model.stagger_max
+    total = max(model.config.loop_stagger_ramp, 0.0)
+    if total <= 0.0 or horizon < 2:
+        return horizon
+    step = min(model.training_step / max(total * model.training_total, 1.0), 1.0)
+    out: int = max(1, round(1 + (horizon - 1) * step))
     return out
 
 
