@@ -1,0 +1,93 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\title{Reading a Document Once: Loop Scan for Constant-Memory Long Context}
+\author{Arseniy Dernovski}
+\date{December 2026}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A transformer reads a window and forgets what falls out of it. We describe \emph{loop scan}: the
+same small stack is applied once per slice of a document, with the linear-attention state carried
+forward. Each token is seen once, so the cost is that of a single pass, while the memory of the
+document is constant in its length. On a 17.8M-parameter model at 7.44 MB, scan matches a
+single-pass model on heldout bits-per-byte (1.663 against 1.647 at step 3000) and runs at
+32\,150 tokens per second against 24\,253, because shorter slices suit the chunked linear kernel.
+Replacing the first slice with noise moves the later-slice loss by $+0.576$ under scan and
+$+5.296$ under the single-pass control, so the carry is real and partial. We report what is
+measured, what is not, and where the mechanism fails.
+\end{abstract}
+
+\section{The problem}
+A model with a 2\,048-token window cannot read a 16\,384-token document. Truncating keeps the end
+and loses the beginning; a KV cache keeps everything and grows with the document. For a model
+whose whole point is a 7.44\,MB file, a memory that grows with the input is not an option.
+
+\section{The mechanism}
+The window is cut into $P$ slices. Pass $p$ reads slice $p$ and the state of every linear layer is
+carried into pass $p+1$. Formally, for block $b$ with state $S_b$,
+\begin{equation}
+  (h_p, S_b) \leftarrow \mathrm{Block}_b(h_p, S_b), \qquad h_{p+1} \leftarrow \text{next slice},
+\end{equation}
+so each token passes through the stack exactly once. A full-attention layer has no constant-size
+state: carrying its KV would restore the growth we are avoiding. In our configuration two of the
+three blocks are linear (KDA) and one is full attention, and only the linear state travels.
+
+Two details matter. The full-attention layer cannot see across the seam between slices, so a
+\emph{halo} of context is included on each side, rounded to the chunk size the kernel requires. And
+running that layer on every pass recomputes what pass one already produced, so it runs on
+alternate passes.
+
+\section{Measurements}
+All numbers are from one 16\,GB GPU, one seed, and the same corpus and step budget unless stated.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrrr}
+\toprule
+configuration & tok/s & BPB @2000 & BPB @3000 \\
+\midrule
+one pass (control)            & 24\,253 & 1.794 & 1.647 \\
+twelve passes, same slice     & 12\,176 & 1.794 & 1.662 \\
+\textbf{scan, twelve slices}  & \textbf{32\,150} & 1.825 & 1.663 \\
+scan + halo + full attention every second pass & 13\,145 & 1.811 & 1.663 \\
+\bottomrule
+\end{tabular}
+\caption{Scan matches the single pass on quality and is faster, because the slices are short. The
+last row is a different configuration (halo on, full attention on alternate passes) measured
+separately; its throughput is lower because the halo lengthens each slice.}
+\end{table}
+
+\paragraph{The carry is real.} Replacing the first slice with noise and measuring the loss on the
+remaining slices gives $+0.576$ under scan and $+5.296$ under the single-pass control. The control
+loses everything because its whole context is that slice; scan loses less because part of the
+document is already in the state. This is a probe of the carry, not proof of long-document
+quality.
+
+\section{What this does not show}
+No recall measurement on a document longer than the window has been run. Parity on a 2\,048-token
+window is the weakest possible test: twelve slices of 170 tokens carry no more information than
+one window of 2\,048, so the mechanism has nothing to gain there and the table says so. The claim
+that scan helps appears only where the document does not fit, and that experiment is the next one.
+
+The mechanism is also not new. Carrying state across segments is Transformer-XL (2019),
+Compressive Transformer (2019), Block-Recurrent Transformers (2022) and every linear-attention
+model since S4. What we add is the combination with depth sharing at a 7.44\,MB budget, and the
+measurement of when it pays.
+
+\section{Acknowledged defects}
+The earlier loop numbers in this project predate a configuration bug: thirteen fields were declared
+and never parsed, and the extra passes ran the residual block. Every number here was taken after
+that fix, with the parser covered by a test.
+
+\begin{thebibliography}{9}
+\bibitem{xl} Z.~Dai et al. Transformer-XL: Attentive Language Models Beyond a Fixed-Length Context. 2019. arXiv:1901.02860.
+\bibitem{comp} J.~Rae et al. Compressive Transformers for Long-Range Sequence Modelling. 2019. arXiv:1911.05507.
+\bibitem{brt} D.~Hutchins et al. Block-Recurrent Transformers. 2022. arXiv:2203.07852.
+\bibitem{s4} A.~Gu, T.~Dao. Mamba: Linear-Time Sequence Modeling with Selective State Spaces. 2023. arXiv:2312.00752.
+\bibitem{kda} S.~Yang et al. Gated Delta Networks: Improving Mamba2 with Delta Rule. 2024. arXiv:2412.06464.
+\end{thebibliography}
+\end{document}
