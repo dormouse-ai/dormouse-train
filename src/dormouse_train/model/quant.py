@@ -33,15 +33,22 @@ from torch.nn import functional
 
 __all__ = [
     "NativeTernaryLinear",
+    "cached_ternarized",
     "native_ternarize",
     "note_ste_backward",
     "scale_for_rms",
+    "set_code_cache",
     "take_ste_backward",
     "ternarized",
+    "ternary_codes",
 ]
 
 #: Straight-through backwards issued since the last read; zeroed by `take_ste_backward`.
 _ste_backward = 0
+
+#: Reuse one ternary code per weight across the scan's slices. Off while a CUDA graph
+#: records, because the captured step has to contain the code kernels it replays.
+_code_cache = True
 
 #: Decision boundary for the ternary code. `absmean` is BitNet's, `gaussian` is the
 #: MSE-optimal boundary for a Gaussian weight, measured at +1.5 dB SQNR on our matrices.
@@ -88,17 +95,16 @@ def scale_for_rms(shadow: torch.Tensor) -> torch.Tensor:
 
 
 class _TernarySTE(torch.autograd.Function):
-    """Forward `scale·{-1,0,+1}`; straight-through to the shadow, real gradient to scale."""
+    """Forward `scale·code`; straight-through to the shadow, real gradient to scale.
+
+    The code is an input, not something the forward recomputes: it is a constant for a
+    given shadow, so `ternarized` can hand the same one to every slice of a scan.
+    """
 
     @staticmethod
-    def forward(shadow: torch.Tensor, scale: torch.Tensor, threshold: torch.Tensor) -> torch.Tensor:
+    def forward(shadow: torch.Tensor, scale: torch.Tensor, code: torch.Tensor) -> torch.Tensor:
         """Return the ternary read; no fp32 shadow value reaches the matmul."""
-        if _THRESHOLD_MODE == "gaussian":
-            sigma = shadow.detach().std().clamp_min(1e-8)
-            t = torch.sign(shadow) * (shadow.abs() > 0.6120 * sigma).to(shadow.dtype)
-        else:
-            t = (shadow / threshold).round().clamp(-1, 1)
-        return scale * t
+        return scale * code
 
     @staticmethod
     def setup_context(ctx: Any, inputs: tuple[Any, ...], output: Any) -> None:
@@ -107,26 +113,65 @@ class _TernarySTE(torch.autograd.Function):
         Without it `torch.func.jvp` refuses the ternarised projection, which blocks every
         Jacobian measurement on a quantised model.
         """
-        shadow = inputs[0]
-        if _THRESHOLD_MODE == "gaussian":
-            sigma = shadow.detach().std().clamp_min(1e-8)
-            t = torch.sign(shadow) * (shadow.abs() > 0.6120 * sigma).to(shadow.dtype)
-        else:
-            t = (shadow / inputs[2]).round().clamp(-1, 1)
-        ctx.save_for_backward(t)
+        ctx.save_for_backward(inputs[2])
 
     @staticmethod
     def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, None]:
-        """Pass `grad` to the shadow unchanged and `Σ grad·t` to the learnable scale."""
+        """Pass `grad` to the shadow unchanged and `Σ grad·code` to the learnable scale."""
         global _ste_backward
         _ste_backward += 1
-        (t,) = ctx.saved_tensors
-        return grad, (grad * t).sum(), None
+        (code,) = ctx.saved_tensors
+        return grad, (grad * code).sum(), None
+
+
+def ternary_codes(shadow: torch.Tensor) -> torch.Tensor:
+    """Return the detached code `{-1, 0, +1}` the forward reads for this shadow."""
+    if _THRESHOLD_MODE == "gaussian":
+        detached = shadow.detach()
+        sigma = detached.std().clamp_min(1e-8)
+        return torch.sign(detached) * (detached.abs() > 0.6120 * sigma).to(detached.dtype)
+    return (shadow.detach() / _threshold(shadow)).round().clamp(-1, 1)
 
 
 def ternarized(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     """Return the only forward read of a ternarised matrix: `scale·{-1,0,+1}`."""
-    return cast("torch.Tensor", _TernarySTE.apply(shadow, scale, _threshold(shadow)))
+    return cast("torch.Tensor", _TernarySTE.apply(shadow, scale, ternary_codes(shadow)))
+
+
+def set_code_cache(enabled: bool) -> None:
+    """Turn the per-step code cache off around a CUDA graph capture."""
+    global _code_cache
+    _code_cache = bool(enabled)
+
+
+def cached_ternarized(
+    module: nn.Module, slot: str, shadow: torch.Tensor, scale: torch.Tensor
+) -> torch.Tensor:
+    """`ternarized`, with one code per weight version reused across the scan's slices.
+
+    The weights cannot change inside one forward/backward, so the scan's passes read the
+    code one pass builds. The tensor's version counter is its in-place update marker: the
+    optimizer step bumps it and the next call re-codes. The straight-through node is
+    still built per call, so the shadow's gradient accumulates over every use.
+    """
+    if not _code_cache:
+        return ternarized(shadow, scale)
+    cache = cast(
+        dict[str, tuple[torch.Tensor, int, str, torch.Tensor]],
+        module.__dict__.setdefault("_codes", {}),
+    )
+    entry = cache.get(slot)
+    if (
+        entry is not None
+        and entry[0] is shadow
+        and entry[1] == shadow._version
+        and entry[2] == _THRESHOLD_MODE
+    ):
+        code = entry[3]
+    else:
+        code = ternary_codes(shadow)
+        cache[slot] = (shadow, shadow._version, _THRESHOLD_MODE, code)
+    return cast("torch.Tensor", _TernarySTE.apply(shadow, scale, code))
 
 
 def note_ste_backward() -> None:
@@ -168,7 +213,8 @@ class NativeTernaryLinear(nn.Linear):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Run `nn.Linear`'s contract on the ternary code, never on the fp32 shadow."""
-        return functional.linear(x, ternarized(self.weight, self.scale), self.bias)
+        code = cached_ternarized(self, "weight", self.weight, self.scale)
+        return functional.linear(x, code, self.bias)
 
 
 def native_ternarize(model: nn.Module) -> int:

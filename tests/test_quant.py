@@ -29,9 +29,12 @@ from dormouse_train.model import DormouseModel
 from dormouse_train.model.hbit import quantize_int4
 from dormouse_train.model.quant import (
     NativeTernaryLinear,
+    cached_ternarized,
     native_ternarize,
+    set_code_cache,
     take_ste_backward,
     ternarized,
+    ternary_codes,
 )
 from dormouse_train.model.tsct import (
     FactorLinear,
@@ -124,6 +127,73 @@ def test_ternarized_is_the_forward_read_with_ste() -> None:
     shadow = torch.randn(4, 4)
     scale = torch.tensor(0.5)
     assert torch.allclose(ternarized(shadow, scale), 0.5 * codes(shadow))
+
+
+def test_the_cached_code_is_one_per_weight_and_recodes_after_a_step() -> None:
+    """The scan reads one code per weight; an in-place update must invalidate it."""
+    torch.manual_seed(5)
+    layer = NativeTernaryLinear(8, 4)
+    out = cached_ternarized(layer, "weight", layer.weight, layer.scale)
+    code = layer.__dict__["_codes"]["weight"][3]
+    cached_ternarized(layer, "weight", layer.weight, layer.scale)
+    assert layer.__dict__["_codes"]["weight"][3] is code
+    assert torch.equal(out, layer.scale.detach() * ternary_codes(layer.weight))
+    with torch.no_grad():
+        layer.weight.mul_(1.7)
+    cached_ternarized(layer, "weight", layer.weight, layer.scale)
+    rebuilt = layer.__dict__["_codes"]["weight"][3]
+    assert rebuilt is not code, "an in-place weight update must rebuild the code"
+    assert torch.equal(rebuilt, ternary_codes(layer.weight))
+    assert torch.equal(rebuilt, code)
+
+
+def test_two_uses_of_one_cached_code_sum_their_gradients() -> None:
+    """Caching the code must not cache the straight-through node: both uses count."""
+    torch.manual_seed(6)
+    layer = NativeTernaryLinear(8, 4)
+    x = torch.randn(3, 8)
+    take_ste_backward()
+    out = layer(x)
+    (out * out).sum().backward()
+    alone = layer.weight.grad.detach().clone()
+    layer.zero_grad(set_to_none=True)
+    take_ste_backward()
+    first = layer(x)
+    second = layer(x)
+    ((first * first).sum() + (second * second).sum()).backward()
+    assert take_ste_backward() == 2
+    assert torch.equal(layer.weight.grad, 2 * alone)
+
+
+@pytest.mark.parametrize("scan", [True, False])
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_the_code_cache_does_not_move_the_loss_or_the_gradients(
+    scan: bool, checkpoint: bool
+) -> None:
+    """Same seed, cached against uncached: the loss and every gradient are bit-identical."""
+    from dormouse_train.model.model import DormouseModel
+
+    config = dataclasses.replace(TERNARY, loop_scan=scan, loop_passes=4 if scan else 2, kda_chunk=4)
+    runs = []
+    for enabled in (False, True):
+        torch.manual_seed(7)
+        model = DormouseModel(config, grad_checkpoint=checkpoint)
+        set_code_cache(enabled)
+        x = torch.randint(0, config.vocab, (1, 16))
+        y = torch.randint(0, config.vocab, (1, 16))
+        loss = model.loss(x, y)
+        loss.backward()
+        grads = {
+            name: p.grad.detach().clone()
+            for name, p in model.named_parameters()
+            if p.grad is not None
+        }
+        runs.append((float(loss.detach()), grads))
+    set_code_cache(True)
+    assert runs[0][0] == runs[1][0]
+    assert runs[0][1].keys() == runs[1][1].keys()
+    for name, want in runs[0][1].items():
+        assert torch.equal(want, runs[1][1][name]), name
 
 
 def test_weight_qat_swaps_block_projections_and_leaves_the_head() -> None:

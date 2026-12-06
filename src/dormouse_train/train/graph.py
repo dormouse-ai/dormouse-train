@@ -250,6 +250,13 @@ class GraphStep:
             if param in self.optimizer.state
         }
         self.model.train()
+        from ..model.quant import set_code_cache, take_ste_backward
+
+        #: A graph replays kernels, not Python: a cached code would be frozen into the
+        #: capture and never follow the optimizer step the same graph replays. Warmup and
+        #: capture therefore run with the cache off, which records the code kernels and
+        #: keeps every replay's codes derived from that replay's weights.
+        set_code_cache(False)
         stream = torch.cuda.Stream(device=self.device)  # type: ignore[no-untyped-call]
         stream.wait_stream(torch.cuda.current_stream(self.device))
         with torch.cuda.stream(stream):
@@ -257,12 +264,11 @@ class GraphStep:
                 self._body()
         torch.cuda.current_stream(self.device).wait_stream(stream)
         torch.cuda.synchronize(self.device)
-        from ..model.quant import take_ste_backward
-
         take_ste_backward()  # reset: the warmups above ran the same body
         with torch.cuda.graph(self.graph):
             self._body()
         self.ste_per_replay = take_ste_backward()
+        set_code_cache(True)
         with torch.no_grad():
             _restore_in_place(self.model.state_dict(), weights)
         if moments:

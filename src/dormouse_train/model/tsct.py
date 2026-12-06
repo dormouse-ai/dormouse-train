@@ -26,7 +26,7 @@ from dormouse_core.errors import LoudError
 from torch import nn
 
 from .hbit import quantize_int4
-from .quant import scale_for_rms, ternarized
+from .quant import cached_ternarized, scale_for_rms
 
 __all__ = ["FactorLinear", "NativeFactorLinear", "factor_std", "project"]
 
@@ -124,13 +124,13 @@ class NativeFactorLinear(FactorLinear):
         """Return the only `u` value a forward may read at this bit width."""
         if self.bits == 4:
             return quantize_int4(self.u)
-        return ternarized(self.u, self.scale_u)
+        return cached_ternarized(self, "u", self.u, self.scale_u)
 
     def v_code(self) -> torch.Tensor:
         """Return the only `v` value a forward may read at this bit width."""
         if self.bits == 4:
             return quantize_int4(self.v)
-        return ternarized(self.v, self.scale_v)
+        return cached_ternarized(self, "v", self.v, self.scale_v)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Two GEMMs on ternary codes, one STE backward to the fp32 shadows."""
