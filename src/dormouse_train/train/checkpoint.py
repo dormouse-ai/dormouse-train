@@ -166,6 +166,7 @@ def load(path: str | Path) -> Checkpoint:
     return Checkpoint(
         version=cast(int, version),
         step=cast(int, raw["step"]),
+        param_names=raw.get("param_names"),
         config=cast(dict[str, Any], raw["config"]),
         model=cast(dict[str, Any], raw["model"]),
         optimizer=cast(dict[str, Any], raw["optimizer"]),

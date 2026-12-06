@@ -98,6 +98,13 @@ def train_step(
         counters.count("hbit_act", hbit.take_rotations())
         counters.count("nan_check")
     finite = bool(torch.isfinite(loss_sum))
+    if finite:
+        #: A finite loss with an infinite gradient is still a bad batch: bf16 overflow in the
+        #: backward leaves the loss intact and every weight poisoned.
+        for parameter in model.parameters():
+            if parameter.grad is not None and not torch.isfinite(parameter.grad).all():
+                finite = False
+                break
     if not finite:
         optimizer.zero_grad(set_to_none=False)
         if counters is not None:
