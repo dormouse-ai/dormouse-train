@@ -679,6 +679,43 @@ def test_delta_experts_route_and_balance() -> None:
     assert float(load_balance_loss(uniform)) < float(load_balance_loss(collapsed))
 
 
+def test_delta_experts_project_the_selected_expert() -> None:
+    """The correction is `g · u_i v_i x` for the chosen i, not a sum over every expert."""
+    import torch
+
+    from dormouse_train.model.delta import DeltaExperts
+
+    torch.manual_seed(1)
+    experts = DeltaExperts(d_model=8, experts=4, rank=2, top_k=1)
+    hidden = torch.randn(1, 3, 8)
+    correction, probabilities, chosen = experts(hidden)
+    for b in range(hidden.shape[0]):
+        for s in range(hidden.shape[1]):
+            expert = int(chosen[b, s, 0])
+            want = probabilities[b, s, expert] * (
+                hidden[b, s] @ experts.down[expert] @ experts.up[expert]
+            )
+            assert torch.allclose(correction[b, s], want, atol=1e-5)
+
+
+def test_delta_experts_do_not_train_the_experts_they_did_not_pick() -> None:
+    """An `up` row the router never chose must receive no gradient at all."""
+    import torch
+
+    from dormouse_train.model.delta import DeltaExperts
+
+    torch.manual_seed(2)
+    experts = DeltaExperts(d_model=8, experts=8, rank=2, top_k=1)
+    hidden = torch.randn(1, 2, 8)
+    correction, _, chosen = experts(hidden)
+    correction.sum().backward()
+    assert experts.up.grad is not None
+    per_expert = experts.up.grad.abs().sum(dim=(1, 2))
+    picked = set(chosen.reshape(-1).tolist())
+    for expert in range(experts.experts):
+        assert (float(per_expert[expert]) > 0.0) == (expert in picked), expert
+
+
 def test_delta_experts_are_wired_and_carry_aux_loss() -> None:
     """A model with experts must still produce a loss and a finite gradient."""
     import torch

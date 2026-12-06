@@ -52,20 +52,25 @@ class DeltaExperts(nn.Module):
             self.up.normal_(std=0.02 / (rank**0.5))
 
     def forward(self, hidden: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """`[b, s, d]` → the correction, the router probabilities and the chosen indices."""
+        """`[b, s, d]` → the correction, the router probabilities and the chosen indices.
+
+        The selected expert is projected, not every expert: the router picks one row of
+        `down` and the matching `up` per token, so the correction is `g · u_i v_i x`.
+        The old read built `low` for all `experts` and then contracted `up` over every
+        expert as well, which was 32x the arithmetic and a different function (every
+        `up` received the same gradient, chosen or not).
+        """
         logits = self.router(hidden)
         probabilities = torch.softmax(logits, dim=-1)
         weights, chosen = probabilities.topk(self.top_k, dim=-1)
+        flat = hidden.reshape(-1, hidden.shape[-1])
         correction = hidden.new_zeros(hidden.shape)
         for slot in range(self.top_k):
-            index = chosen[..., slot]
-            combine = weights[..., slot].unsqueeze(-1)
-            low = torch.einsum("bsd,edr->bse r", hidden, self.down).reshape(
-                hidden.shape[0], hidden.shape[1], self.experts, self.rank
-            )
-            picked = low.gather(2, index.reshape(*index.shape, 1, 1).expand(-1, -1, 1, self.rank))
-            out = torch.einsum("bsr,erd->bsd", picked.squeeze(2), self.up)
-            correction = correction + combine * out
+            index = chosen[..., slot].reshape(-1)
+            combine = weights[..., slot].reshape(-1, 1)
+            low = torch.bmm(flat.unsqueeze(1), self.down[index]).squeeze(1)
+            out = torch.bmm(low.unsqueeze(1), self.up[index]).squeeze(1)
+            correction = correction + (combine * out).reshape(hidden.shape)
         return correction, probabilities, chosen
 
 
