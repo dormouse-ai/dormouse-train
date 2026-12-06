@@ -31,6 +31,10 @@ from dormouse_train.model.loops import GATE_FLOOR
 if TYPE_CHECKING:
     from dormouse_train.model.model import DormouseModel
 
+#: Additive attention mask for a position the sequence has not reached. Finite, so a
+#: fully masked row could only ever come out as a uniform distribution, never a NaN.
+MASK = -1e30
+
 
 class _KDAState:
     """The carried `S` of one KDA slot in one pass, plus the short-conv history."""
@@ -81,7 +85,7 @@ class DecodeSession:
                 "a per-token router changes which blocks run, which a captured step "
                 "cannot replay; run the config without it",
             )
-        if config.loop_depth_cascade:
+        if getattr(config, "loop_depth_cascade", False):
             raise LoudError(
                 "decode runs `run_loop`; loop_depth_cascade swaps in `run_cascade`",
                 "mirror the cascade's per-pass stop into `_step` before decoding it",
@@ -100,6 +104,9 @@ class DecodeSession:
         self.token = torch.zeros(1, 1, dtype=torch.long, device=device)
         self.pos = torch.zeros((), dtype=torch.long, device=device)
         self.keys = torch.arange(self.max_seq, device=device)
+        #: Additive mask buffer, rewritten in place each step so the captured step has a
+        #: fixed shape and no allocation.
+        self.mask = torch.zeros(1, 1, 1, self.max_seq, device=device)
         self.graph: torch.cuda.CUDAGraph | None = None
         self.every = max(int(config.loop_gqa_every), 1)
         self.passes = int(config.loop_passes)
@@ -155,12 +162,21 @@ class DecodeSession:
         k = gqa._rotate(k, cos, sin)
         st.k.index_copy_(2, at, k)
         st.v.index_copy_(2, at, v)
+        #: One query per key/value head, `groups` queries reading it: written this way
+        #: the key/value pools are read once instead of broadcast into eight heads.
+        #: SDPA at this shape picked the 64x64 CUTLASS tile and cost 243 us a call.
+        groups = gqa.n_heads // gqa.n_kv_heads
+        heads = q.view(1, gqa.n_kv_heads, groups, gqa.head_dim)
+        scores = torch.matmul(heads * gqa.scale, st.k.transpose(-2, -1)).reshape(
+            1, gqa.n_heads, 1, self.max_seq
+        )
         #: The pool is full length on every step so the step has one shape; positions
         #: the sequence has not reached yet are masked out, not shrunk away.
-        mask = (self.keys <= self.pos).view(1, 1, 1, -1)
-        out = F.scaled_dot_product_attention(
-            q, st.k, st.v, attn_mask=mask, scale=gqa.scale, enable_gqa=True
-        )
+        self.mask.fill_(MASK)
+        self.mask.masked_fill_(self.keys <= self.pos, 0.0)
+        probs = torch.softmax(scores + self.mask, dim=-1)
+        out = torch.matmul(probs.view(1, gqa.n_kv_heads, groups, self.max_seq), st.v)
+        out = out.reshape(1, gqa.n_heads, 1, gqa.head_dim)
         return cast(
             torch.Tensor,
             gqa.o_proj(out.transpose(1, 2).reshape(1, 1, gqa.d_kv)),
