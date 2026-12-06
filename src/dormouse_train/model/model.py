@@ -322,8 +322,11 @@ class DormouseModel(nn.Module):
                     #: A later pass is asked for a token further ahead, so it is solving a
                     #: harder problem; weighting every pass the same lets the hardest one
                     #: dominate the gradient with noise.
+                    #: Averaged over the passes, not summed: twelve pass losses at 0.5 each
+                    #: weigh six times the main objective and the next-token loss stops
+                    #: driving training.
                     boost = 1.0 + self.config.loop_loss_late_boost * index / span
-                    value = value + weight * boost * piece
+                    value = value + weight * boost * piece / len(kept)
                 self.pass_states = []
         return value
 
