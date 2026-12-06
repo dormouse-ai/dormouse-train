@@ -133,8 +133,12 @@ def test_the_cached_code_is_one_per_weight_and_recodes_after_a_step() -> None:
     """The scan reads one code per weight; an in-place update must invalidate it."""
     torch.manual_seed(5)
     layer = NativeTernaryLinear(8, 4)
+    #: A previous test may have switched the global cache off, and then no cache entry is made.
+    #: The cache is a global, so this test must set the state it depends on rather than inherit it.
+    set_code_cache(True)
     out = cached_ternarized(layer, "weight", layer.weight, layer.scale)
-    code = layer.__dict__["_codes"]["weight"][3]
+    cache = layer.__dict__.setdefault("_codes", {})
+    code = cache["weight"][3]
     cached_ternarized(layer, "weight", layer.weight, layer.scale)
     assert layer.__dict__["_codes"]["weight"][3] is code
     assert torch.equal(out, layer.scale.detach() * ternary_codes(layer.weight))
