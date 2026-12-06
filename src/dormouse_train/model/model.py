@@ -260,6 +260,8 @@ class DormouseModel(nn.Module):
         weights = self._target_weights(mask, x)
         chunks = int(self.config.sleep_chunks)
         auxes: list[tuple[torch.Tensor, float]]
+        #: Set by the single-chunk path; the sleep path scores each pass on its own.
+        pass_pieces: list[torch.Tensor] | None = None
         if chunks > 1:
             if vision is not None:
                 raise LoudError(
@@ -283,7 +285,6 @@ class DormouseModel(nn.Module):
                 pass_sink = _record
             hidden = self._hidden(x, counters, pass_sink, vision).reshape(-1, self.config.d_model)
             pass_width = self._pass_slice_width(hidden, x)
-            pass_pieces: list[torch.Tensor] | None = None
             if pass_width is None:
                 value = chunked_loss(self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk)
             else:
