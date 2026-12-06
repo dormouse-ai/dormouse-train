@@ -2,8 +2,8 @@
 # middle half of the stack (layers 4..12 by default fractions), 8k context.
 # The second pass shares parameters, so capacity per parameter is what grows.
 [model]
-loop_no_skip = true
-loop_form = "pure"
+loop_no_skip = false
+loop_form = "residual"
 loop_loss_weight = 0.5
 loop_spectral = 0.9
 delta_experts = 32
