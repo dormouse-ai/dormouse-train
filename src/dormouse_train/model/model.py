@@ -454,6 +454,12 @@ class DormouseModel(nn.Module):
                     counter="mor_fwd",
                     why="each adaptive recursion must report the tokens it kept",
                 )
+            if self.config.loop_gqa_every > 1:
+                counters.enable(
+                    "gqa_every",
+                    counter="gqa_skipped",
+                    why="a full-attention layer skipped on a pass must report it",
+                )
             if self.tape is not None:
                 counters.enable(
                     "tape",

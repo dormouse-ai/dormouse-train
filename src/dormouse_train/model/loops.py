@@ -137,7 +137,14 @@ def run_loop(
             scale = 1.0 + 0.1 * torch.tanh(model.pass_scale[pass_index])
             start = start * scale + 0.1 * torch.tanh(model.pass_shift[pass_index])
         inner = start
+        every = max(int(getattr(model.config, "loop_gqa_every", 1)), 1)
         for block in model.blocks[model.loop_start : model.loop_end]:
+            if every > 1 and getattr(block, "is_gqa", False) and pass_index % every:
+                #: A full-attention layer skipped this pass: the linear layers still carry the
+                #: state, and the KV work is halved.
+                if counters is not None:
+                    counters.count("gqa_skipped")
+                continue
             if model.config.loop_form == "pure" and isinstance(block, Block):
                 #: The extra passes must run the same skip-free map as the first one.
                 #: `block(...)` is the residual stream, so one `x + ...` per pass would keep

@@ -120,6 +120,10 @@ class ModelConfig:
     loop_agree_stop: float = 1.0
     #: Normalise the state before the per-pass head, as the main loss does.
     loop_loss_norm: bool = True
+    #: Tokens of context on each side of a scan slice, so full attention can cross the seam.
+    loop_scan_halo: int = 0
+    #: Run the full-attention layers only every Nth pass; 1 runs them every pass.
+    loop_gqa_every: int = 1
     #: Each pass reads its own slice of the window with the carry moved forward, instead of
     #: re-reading the same slice.
     loop_scan: bool = False

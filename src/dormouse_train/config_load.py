@@ -498,6 +498,12 @@ def load_config(path: str | Path) -> Config:
             loop_loss_norm=_bool(model, "model", "loop_loss_norm")
             if "loop_loss_norm" in model
             else True,
+            loop_scan_halo=(
+                _int(model, "model", "loop_scan_halo") if "loop_scan_halo" in model else 0
+            ),
+            loop_gqa_every=(
+                _int(model, "model", "loop_gqa_every") if "loop_gqa_every" in model else 1
+            ),
             loop_scan=_bool(model, "model", "loop_scan") if "loop_scan" in model else False,
             loop_krylov_step=(
                 _float(model, "model", "loop_krylov_step") if "loop_krylov_step" in model else 0.5

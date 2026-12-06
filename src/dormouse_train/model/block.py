@@ -126,6 +126,9 @@ class Block(nn.Module):
         self.pure_scale = 1.0
         self.norm1 = RMSNorm(config.d_model)
         self.attn: GQA | KDA
+        #: Recorded so a loop pass can run the full-attention layers less often than the
+        #: linear ones: their KV is what costs memory and time on every pass.
+        self.is_gqa = kind != "kda"
         if kind == "kda":
             self.attn = KDA(
                 config.d_model,

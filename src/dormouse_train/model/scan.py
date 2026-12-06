@@ -31,13 +31,27 @@ def scan(model: Any, h: torch.Tensor, counters: Counters | None) -> torch.Tensor
     if passes < 2 or length % passes:
         return h
     width = length // passes
+    #: The halo must keep every slice a multiple of the KDA chunk, or the kernel refuses it.
+    chunk = max(int(model.config.kda_chunk), 1)
+    halo = min(int(getattr(model.config, "loop_scan_halo", 0)), width // 2)
+    halo -= halo % chunk
     pieces = h.reshape(h.shape[0], passes, width, h.shape[-1])
     carries: list[torch.Tensor | None] = [None] * len(model.blocks)
     out: list[torch.Tensor] = []
     for index in range(passes):
-        stream = pieces[:, index]
+        if halo:
+            #: A slice with a halo on each side: the full-attention layer inside it can see
+            #: across the boundary, and the middle is what goes forward.
+            low = max(index * width - halo, 0)
+            high = min((index + 1) * width + halo, length)
+            stream = h[:, low:high]
+        else:
+            stream = pieces[:, index]
         for slot, block in enumerate(model.blocks):
             stream, carries[slot] = block.run(stream, counters, carries[slot])
+        if halo:
+            offset = index * width - low
+            stream = stream[:, offset : offset + width]
         if model.experts is not None:
             correction, probabilities, _ = model.experts(stream)
             stream = stream + correction
