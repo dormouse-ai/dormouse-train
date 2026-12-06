@@ -4,6 +4,8 @@
 [model]
 embed_rank = 128
 loop_no_skip = true
+loop_loss_late_boost = 1.0
+loop_stagger = false
 loop_form = "pure"
 loop_loss_weight = 0.5
 loop_spectral = 0.9
