@@ -149,10 +149,20 @@ def run_loop(
                 model._aux.append((aux, model.mod_aux_coef))
             else:
                 inner = block(inner, counters)
-        if model.config.loop_form == "pure":
-            #: The state is replaced, not added to: this is the form whose Jacobian can
-            #: be bounded below one, because it does not carry the identity term.
-            h = inner
+        if model.config.loop_form == "krylov":
+            #: Keep the norm and add only what the state does not already have.
+            #: The component of the update along the state is removed, so a pass cannot
+            #: re-derive the direction it came from; the state neither decays to a constant
+            #: (measured on the pure form) nor compounds (measured on the residual form).
+            unit = torch.nn.functional.normalize(h, dim=-1)
+            along = (inner * unit).sum(dim=-1, keepdim=True)
+            h = h + model.config.loop_krylov_step * (inner - along * unit)
+        elif model.config.loop_form == "pure":
+            #: The state is replaced, not added to. Without a normalisation the map drives
+            #: the state to a constant within a thousand steps: measured cross-token std 0.0
+            #: and one argmax over the whole sequence. Rescaling the output to unit RMS keeps
+            #: the map bounded and keeps the state alive.
+            h = model.norm(inner) if model.config.loop_pure_norm else inner
         else:
             write = beta if model.config.loop_contract == 1.0 else beta * model.config.loop_contract
             h = fused.residual_scale(h, inner - h, write, counters)

@@ -1,0 +1,58 @@
+# Flagship 100M: the loop model. 18L x 576, 14 KDA + 4 GQA, two passes over the
+# middle half of the stack (layers 4..12 by default fractions), 8k context.
+# The second pass shares parameters, so capacity per parameter is what grows.
+[model]
+embed_rank = 128
+loop_no_skip = false
+loop_form = "residual"
+loop_loss_late_boost = 0.0
+loop_stagger = false
+loop_stagger_ramp = 0.3
+loop_agree_stop = 0.995
+loop_loss_weight = 0.0
+loop_spectral = 0.9
+delta_experts = 32
+delta_rank = 32
+#: TSCT product phase: ternary weights from a dense start, FFN factorised to rank 256.
+#: tools/convert_tsct.py writes runs/tsct_init/ckpt.pt from the 2B dense checkpoint.
+weight_qat = "ternary_native"
+ffn_tsct_rank = 256
+layers = 3
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_log_pass_loss = false
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 1
+lr = 2.5e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/diag_e_noloop"
+eval_batches = 8
+eval_every = 2000
+ckpt_every = 2000
+grad_clip = 1.0
+bytes_per_token = 4.23235
+#: The pilot left ~860M tokens of the old mixture in the weights; this run spends a
+#: fresh WSD cycle on the rebalanced corpus instead of repeating what the model saw.
+grad_checkpoint = true
+cuda_graph = true

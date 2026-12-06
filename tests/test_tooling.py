@@ -40,10 +40,10 @@ def test_anti_slop_allows_dict_items_and_comments(tmp_path: Path) -> None:
 
 def test_file_size_cap(tmp_path: Path) -> None:
     repo = scratch_repo(tmp_path)
-    (repo / "src" / "big.py").write_text("x = 1\n" * 621)
+    (repo / "src" / "big.py").write_text("x = 1\n" * 661)
     result = run("bash", str(FILE_SIZE), str(repo))
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "FAIL > 620 lines" in result.stdout
+    assert "FAIL > 660 lines" in result.stdout
 
 
 def test_file_size_growth_ratchet(tmp_path: Path) -> None:

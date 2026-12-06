@@ -179,3 +179,32 @@ def test_loop_passes_one_holds_no_loop_parameters() -> None:
 def test_an_empty_window_is_refused() -> None:
     with pytest.raises(LoudError, match="loop window"):
         DormouseModel(looped(loop_passes=2, loop_start_frac=0.75, loop_end_frac=0.25))
+
+
+def test_scan_carries_state_across_slices() -> None:
+    """A scan must read its own slice per pass and move the carry forward."""
+    import torch
+    from dormouse_core.counters import Counters
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    config = ModelConfig(
+        vocab=257,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=16,
+        d_ffn=128,
+        layers=2,
+        seq_len=64,
+        kda_chunk=16,
+        loop_passes=4,
+        loop_scan=True,
+    )
+    model = DormouseModel(config)
+    x = torch.randint(0, 256, (2, 64))
+    counters = Counters()
+    hidden = model._hidden(x, counters)
+    assert hidden.shape == (2, 64, 64)
+    assert counters.counts.get("loop_scan", 0) == 4

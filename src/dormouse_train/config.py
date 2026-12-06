@@ -120,6 +120,14 @@ class ModelConfig:
     loop_agree_stop: float = 1.0
     #: Normalise the state before the per-pass head, as the main loss does.
     loop_loss_norm: bool = True
+    #: Each pass reads its own slice of the window with the carry moved forward, instead of
+    #: re-reading the same slice.
+    loop_scan: bool = False
+    #: Step size for the direction-adding (Krylov) loop form.
+    loop_krylov_step: float = 0.5
+    #: Rescale the skip-free state to unit RMS between passes; without it the map collapses
+    #: the state to a constant.
+    loop_pure_norm: bool = True
     #: Cells on the loop's external tape; 0 turns the tape off.
     tape_cells: int = 0
     patch_size: int = 1

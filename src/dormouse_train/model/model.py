@@ -49,7 +49,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from ..config import ModelConfig, expand_pattern, switch_deepest
-from . import embed, hbit, local, loops, patch, tape
+from . import embed, hbit, local, loops, patch, scan, tape
 from .block import INIT_STD, Block, RMSNorm
 from .delta import DeltaExperts, load_balance_loss
 from .loops import LoopGates
@@ -541,6 +541,9 @@ class DormouseModel(nn.Module):
             else:
                 h = cast(torch.Tensor, outcome)
             if index + 1 == self.loop_end and self.loop_passes > 1:
+                if self.config.loop_scan:
+                    h = scan.scan(self, h, counters)
+                    continue
                 if self.mor:
                     h = self._run_mor(h, counters, on_pass)
                 else:
