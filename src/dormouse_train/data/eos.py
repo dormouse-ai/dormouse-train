@@ -17,6 +17,13 @@ import numpy as np
 __all__ = ["EosReport", "check_eos"]
 
 #: `<|end|>` is the fifth reserved token in the 32k table, so its id is 4.
+#: KNOWN DEFECT, loud on purpose. The corpus tokenizer (`app/tokenizer32k.json`) has three added
+#: tokens only, and id 4 is a double quote: there is no end-of-document token. A gate that counts
+#: id 4 counts quotation marks, and it passed at 0.135% on a corpus with no separator at all. The
+#: documents are separated at the byte stage, so no token-level EOS gate can be honest until the
+#: tokenizer carries the marker. `check_eos` therefore reports the count and refuses to call it a
+#: pass; making the corpus honest needs a tokenizer change and a corpus rebuild, which invalidates
+#: every checkpoint.
 EOS_ID = 4
 
 #: Fallback stop share when the manifest does not record a document count: 0.1% is one

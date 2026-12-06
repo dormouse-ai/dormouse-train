@@ -55,7 +55,7 @@ eval_batches = 8
 eval_every = 2000
 ckpt_every = 2000
 grad_clip = 1.0
-bytes_per_token = 4.23235
+bytes_per_token = 3.63578
 #: The pilot left ~860M tokens of the old mixture in the weights; this run spends a
 #: fresh WSD cycle on the rebalanced corpus instead of repeating what the model saw.
 grad_checkpoint = true
