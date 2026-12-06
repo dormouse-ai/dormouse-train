@@ -98,10 +98,20 @@ def file_size_mb(
     factor_bits: int = 4,
     embed_bits: int = 4,
     scale_overhead: float = 0.03,
+    wide_bits: int = 0,
+    wide_share: float = 0.0,
 ) -> float:
-    """Megabytes the file occupies, including scales and container headers."""
-    bits = _bits(design, weight_bits=weight_bits, factor_bits=factor_bits, embed_bits=embed_bits)
-    return bits / 8 / 1e6 * (1.0 + scale_overhead)
+    """Megabytes the file occupies, including scales and container headers.
+
+    `wide_bits`/`wide_share` describe a mixed-precision design: the fraction of the matrix
+    weights built at a higher width. Without them a mixed model reports the size of a uniform
+    one, and the budget gate passes a file that does not fit.
+    """
+    base = _bits(design, weight_bits=weight_bits, factor_bits=factor_bits, embed_bits=embed_bits)
+    if wide_bits > weight_bits and wide_share > 0.0:
+        extra = design.ternary * wide_share * (wide_bits - weight_bits)
+        base += extra
+    return base / 8 / 1e6 * (1.0 + scale_overhead)
 
 
 def main() -> None:
