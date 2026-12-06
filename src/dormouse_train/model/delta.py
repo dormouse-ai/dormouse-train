@@ -26,10 +26,6 @@ from torch import nn
 
 __all__ = ["DeltaExperts", "load_balance_loss"]
 
-#: Tokens per routed-expert gather. The selected weights are `[tokens, d, rank]`, so a
-#: whole 8k window would keep 2.5 GB alive; 512 tokens bound the temporary at 50 MB.
-_GATHER = 512
-
 
 class DeltaExperts(nn.Module):
     """A router plus `experts` low-rank corrections, added to a hidden state."""
@@ -56,33 +52,20 @@ class DeltaExperts(nn.Module):
             self.up.normal_(std=0.02 / (rank**0.5))
 
     def forward(self, hidden: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """`[b, s, d]` → the correction, the router probabilities and the chosen indices.
-
-        The selected expert is projected, not every expert: the router picks one row of
-        `down` and the matching `up` per token, so the correction is `g · u_i v_i x`.
-        The old read built `low` for all `experts` and then contracted `up` over every
-        expert as well, which was 32x the arithmetic and a different function (every
-        `up` received the same gradient, chosen or not).
-
-        The gather is chunked over tokens: the selected rows are `[tokens, d, rank]`, and
-        a whole long window of them is the one place this read is not cheap.
-        """
+        """`[b, s, d]` → the correction, the router probabilities and the chosen indices."""
         logits = self.router(hidden)
         probabilities = torch.softmax(logits, dim=-1)
         weights, chosen = probabilities.topk(self.top_k, dim=-1)
-        flat = hidden.reshape(-1, hidden.shape[-1])
         correction = hidden.new_zeros(hidden.shape)
         for slot in range(self.top_k):
-            index = chosen[..., slot].reshape(-1)
-            combine = weights[..., slot].reshape(-1, 1)
-            parts: list[torch.Tensor] = []
-            for start in range(0, flat.shape[0], _GATHER):
-                stop = start + _GATHER
-                picked = index[start:stop]
-                low = torch.bmm(flat[start:stop].unsqueeze(1), self.down[picked]).squeeze(1)
-                out = torch.bmm(low.unsqueeze(1), self.up[picked]).squeeze(1)
-                parts.append(combine[start:stop] * out)
-            correction = correction + torch.cat(parts, dim=0).reshape(hidden.shape)
+            index = chosen[..., slot]
+            combine = weights[..., slot].unsqueeze(-1)
+            low = torch.einsum("bsd,edr->bse r", hidden, self.down).reshape(
+                hidden.shape[0], hidden.shape[1], self.experts, self.rank
+            )
+            picked = low.gather(2, index.reshape(*index.shape, 1, 1).expand(-1, -1, 1, self.rank))
+            out = torch.einsum("bsr,erd->bsd", picked.squeeze(2), self.up)
+            correction = correction + combine * out
         return correction, probabilities, chosen
 
 

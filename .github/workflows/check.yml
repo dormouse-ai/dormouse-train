@@ -34,6 +34,8 @@ jobs:
         env:
           KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
         run: |
+          # CI has no sibling checkouts, so the path sources are dropped before the sync.
+          sed -i '/dormouse-core = { path/d; /dormouse-kernels = { path/d' pyproject.toml
           uv sync --extra dev --no-install-package dormouse-core --no-install-package dormouse-kernels
           uv pip install "git+https://github.com/dormouse-ai/dormouse-core@v0.1.0"
           if [ -n "${KERNELS_TOKEN}" ]; then
@@ -79,6 +81,8 @@ jobs:
         env:
           KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
         run: |
+          # CI has no sibling checkouts, so the path sources are dropped before the sync.
+          sed -i '/dormouse-core = { path/d; /dormouse-kernels = { path/d' pyproject.toml
           uv sync --extra dev --no-install-package dormouse-core --no-install-package dormouse-kernels
           uv pip install "git+https://github.com/dormouse-ai/dormouse-core@v0.1.0"
           if [ -n "${KERNELS_TOKEN}" ]; then

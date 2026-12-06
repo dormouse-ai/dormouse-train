@@ -43,8 +43,11 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.uv.sources]
-dormouse-core = { path = "../core", editable = true }
-dormouse-kernels = { path = "../dormouse-kernels", editable = true }
+#: A sibling checkout wins when it exists, because that is how the engine is developed; the
+#: public tag is the fallback so a fresh clone -- CI included -- can install without the
+#: siblings on disk.
+dormouse-core = { path = "../core", editable = true, marker = "python_version >= '3'" }
+dormouse-kernels = { path = "../dormouse-kernels", editable = true, marker = "python_version >= '3'" }
 
 [tool.ruff]
 line-length = 100
