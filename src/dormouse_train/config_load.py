@@ -177,6 +177,16 @@ def _validate(config: Config) -> None:
         )
     if not (0.0 <= model.loop_loss_weight <= 1.0):
         raise ValueError(f"model.loop_loss_weight must be in [0, 1], got {model.loop_loss_weight}")
+    if model.loop_lipschitz_every < 1:
+        raise ValueError(
+            f"model.loop_lipschitz_every must be >= 1, got {model.loop_lipschitz_every}: it is a "
+            "modulus divisor and zero would crash the first calibration"
+        )
+    if not (0.0 < model.loop_agree_stop <= 1.0):
+        raise ValueError(
+            f"model.loop_agree_stop must be in (0, 1], got {model.loop_agree_stop}: a smaller "
+            "value exits on the first pass and a larger one disables the rule silently"
+        )
     if model.loop_residual_stop < 0:
         raise ValueError(f"model.loop_residual_stop must be >= 0, got {model.loop_residual_stop}")
     if model.loop_no_skip and model.loop_form != "pure":
@@ -507,13 +517,14 @@ def load_config(path: str | Path) -> Config:
                 if "loop_residual_stop" in model
                 else 0.0
             ),
+            #: A target for the calibration, not a switch: `_bool` rejected 0.9 outright.
             loop_lipschitz=(
-                _bool(model, "model", "loop_lipschitz") if "loop_lipschitz" in model else False
+                _float(model, "model", "loop_lipschitz") if "loop_lipschitz" in model else 0.0
             ),
             loop_lipschitz_every=(
                 _int(model, "model", "loop_lipschitz_every")
                 if "loop_lipschitz_every" in model
-                else 100
+                else 200
             ),
             tape_cells=_int(model, "model", "tape_cells") if "tape_cells" in model else 0,
             patch_width=(_int(model, "model", "patch_width") if "patch_width" in model else 128),

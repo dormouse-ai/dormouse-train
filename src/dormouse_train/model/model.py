@@ -310,18 +310,14 @@ class DormouseModel(nn.Module):
                 for index, state in enumerate(kept):
                     flat = state.reshape(-1, self.config.d_model)
                     target = y.reshape(-1)
-                    if self.config.loop_stagger:
+                    if self.config.loop_stagger and index:
                         #: Pass `p` is asked for the token `p` steps further ahead, so each
                         #: pass solves a different task instead of re-deriving the same
                         #: answer. One head, no extra parameters, and the later passes stop
                         #: being a copy of the first one.
-                        ahead = len(kept) - len(kept) + index
-                        if ahead:
-                            flat = flat.reshape(state.shape[0], state.shape[1], -1)
-                            flat = flat[:, : state.shape[1] - ahead].reshape(
-                                -1, self.config.d_model
-                            )
-                            target = y[:, ahead:].reshape(-1)
+                        ahead = loops.ramp(self)
+                        if index <= ahead and index < state.shape[1]:
+                            flat, target = loops.staggered(state, y, index, self.config.d_model)
                     piece = chunked_loss(self.head, flat, target, weights=weights, chunk=chunk)
                     #: A later pass is asked for a token further ahead, so it is solving a
                     #: harder problem; weighting every pass the same lets the hardest one

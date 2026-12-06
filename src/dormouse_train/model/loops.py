@@ -30,6 +30,7 @@ from torch import nn
 from dormouse_train.model.loss import chunked_loss
 
 from . import fused
+from .block import Block
 from .mod import MoDBlock
 
 __all__ = ["GATE_CEIL", "GATE_FLOOR", "LoopGates"]
@@ -137,6 +138,12 @@ def run_loop(
             start = start * scale + 0.1 * torch.tanh(model.pass_shift[pass_index])
         inner = start
         for block in model.blocks[model.loop_start : model.loop_end]:
+            if model.config.loop_form == "pure" and isinstance(block, Block):
+                #: The extra passes must run the same skip-free map as the first one.
+                #: `block(...)` is the residual stream, so one `x + ...` per pass would keep
+                #: the identity term no matter what `loop_form` said.
+                inner = block.run_pure(inner, counters)[0]
+                continue
             if isinstance(block, MoDBlock):
                 inner, aux = cast(tuple[torch.Tensor, torch.Tensor], block(inner, counters))
                 model._aux.append((aux, model.mod_aux_coef))
@@ -360,11 +367,13 @@ def ramp(model: Any) -> int:
     stagger in gives the loop an easy version of the problem first and moves the horizon out
     as the model settles.
     """
-    horizon: int = model.stagger_max
+    horizon: int = int(model.config.loop_passes) - 1
     total = max(model.config.loop_stagger_ramp, 0.0)
     if total <= 0.0 or horizon < 2:
         return horizon
-    step = min(model.training_step / max(total * model.training_total, 1.0), 1.0)
+    age = float(getattr(model, "training_step", 0))
+    span = max(total * float(getattr(model, "training_total", 1) or 1), 1.0)
+    step = min(age / span, 1.0)
     out: int = max(1, round(1 + (horizon - 1) * step))
     return out
 
