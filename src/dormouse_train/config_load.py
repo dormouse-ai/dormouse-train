@@ -114,7 +114,11 @@ def _validate(config: Config) -> None:
             "passes, so with one pass the parameters would be built and never used"
         )
     if model.loop_scan:
-        refused = [
+        #: The per-pass objective under a scan scores either the wrong rows or a mismatched
+        #: shape depending on the other switches, so it is refused until that path is rewritten.
+        #: A silent wrong objective is worse than a missing one.
+        refused = ["loop_loss_weight"] if model.loop_loss_weight > 0.0 else []
+        refused += [
             name
             for name, on in (
                 ("loop_self_distill", model.loop_self_distill > 0.0),

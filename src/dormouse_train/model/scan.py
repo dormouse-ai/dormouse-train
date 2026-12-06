@@ -39,8 +39,12 @@ def scan(
     width = length // passes
     #: The halo must keep every slice a multiple of the KDA chunk, or the kernel refuses it.
     chunk = max(int(model.config.kda_chunk), 1)
-    halo = min(int(getattr(model.config, "loop_scan_halo", 0)), width // 2)
-    halo -= halo % chunk
+    want = min(int(getattr(model.config, "loop_scan_halo", 0)), width // 2)
+    #: The halo must keep each slice a multiple of the chunk, so it is rounded to the nearest
+    #: chunk value rather than down: a requested 32 with chunk 64 became 0 and the mechanism
+    #: silently disappeared.
+    halo = max(round(want / chunk), 1) * chunk if want > 0 else 0
+    halo = min(halo, max(width // chunk, 1) * chunk)
     body = width * passes
     pieces = h[:, :body].reshape(h.shape[0], passes, width, h.shape[-1])
     carries: list[torch.Tensor | None] = [None] * len(model.blocks)
@@ -67,7 +71,7 @@ def scan(
             offset = index * width - low
             stream = stream[:, offset : offset + width]
         out.append(stream)
-        if getattr(model, "pass_states", None) is not None:
+        if torch.is_grad_enabled() and getattr(model, "pass_states", None) is not None:
             #: The scan is the pass, so its state is what per-pass supervision scores. Without
             #: this, turning the scan on silently disabled that objective.
             model.pass_states.append(stream)

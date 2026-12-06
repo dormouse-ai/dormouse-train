@@ -485,6 +485,10 @@ class DormouseModel(nn.Module):
         self._aux = []
         self._mor_inputs = []
         self.last_recursion_count = None
+        #: A bare forward must not accumulate pass states across calls; only `loss` wants them,
+        #: and it keeps its own copy.
+        if not torch.is_grad_enabled():
+            self.pass_states = []
         self.tape_state = None
         if counters is not None:
             if self.loop_passes > 1:
