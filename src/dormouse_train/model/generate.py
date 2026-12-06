@@ -40,8 +40,24 @@ def generate(
     tokens: int = 32,
     device: str = "cuda",
     stop: tuple[int, ...] = (),
+    stop_sequence: tuple[int, ...] = (),
+    repetition_penalty: float = 1.0,
+    no_repeat_ngram: int = 0,
+    top_k: int = 0,
 ) -> str:
-    """Greedy continuation of `prompt`, honouring the window rule above."""
+    """Greedy continuation of `prompt`, honouring the window rule above.
+
+    Three controls exist because plain greedy decoding loops: the highest-probability token after
+    a repetition is the repetition. `repetition_penalty` divides the logit of every token already
+    produced (and multiplies it when negative, which is the CTRL convention); `no_repeat_ngram`
+    forbids the token that would complete an n-gram already in the text; `top_k` keeps greedy but
+    refuses the long tail. `stop_sequence` ends generation when the produced tail matches it, which
+    is how a model trained on literal `<|end|>` markers stops.
+    """
+    if repetition_penalty < 1.0:
+        raise ValueError(f"repetition_penalty must be >= 1.0, got {repetition_penalty}")
+    if no_repeat_ngram < 0:
+        raise ValueError(f"no_repeat_ngram must be >= 0, got {no_repeat_ngram}")
     seq_len = int(model.config.seq_len)
     history = list(tokenizer.encode(prompt).ids)
     produced: list[int] = []
@@ -49,10 +65,35 @@ def generate(
         x, last = window_for(history, seq_len)
         with torch.no_grad():
             logits = model(x.to(device))
-        nxt = int(logits[0, last].argmax())
+        scores = logits[0, last].float().clone()
+        if repetition_penalty > 1.0:
+            seen = torch.tensor(sorted(set(produced)), dtype=torch.long, device=scores.device)
+            if seen.numel():
+                picked = scores[seen]
+                scores[seen] = torch.where(
+                    picked > 0, picked / repetition_penalty, picked * repetition_penalty
+                )
+        if no_repeat_ngram > 0 and len(produced) >= no_repeat_ngram:
+            tail = tuple(produced[len(produced) - no_repeat_ngram + 1 :])
+            banned = {
+                produced[index]
+                for index in range(no_repeat_ngram - 1, len(produced))
+                if tuple(produced[index - no_repeat_ngram + 1 : index]) == tail
+            }
+            if banned:
+                scores[torch.tensor(sorted(banned), dtype=torch.long, device=scores.device)] = -(
+                    torch.inf
+                )
+        if top_k > 0:
+            cut = torch.topk(scores, min(top_k, scores.numel())).values[-1]
+            scores[scores < cut] = -torch.inf
+        nxt = int(scores.argmax())
         if nxt in stop:
             break
         produced.append(nxt)
         history.append(nxt)
+        if stop_sequence and tuple(produced[-len(stop_sequence) :]) == stop_sequence:
+            produced = produced[: -len(stop_sequence)]
+            break
     text: str = tokenizer.decode(produced)
     return text

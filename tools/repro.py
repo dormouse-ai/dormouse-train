@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -141,6 +142,12 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=5)
     args = parser.parse_args()
 
+    #: The gate runs in a scratch directory that outlives the process, so a second run would find
+    #: the previous checkpoint and refuse to start. It owns everything under its own `run` path,
+    #: so it clears that instead of asking the caller for a new directory each time.
+    previous = args.out / "run"
+    if previous.exists():
+        shutil.rmtree(previous)
     token, train, heldout = build(args.out)
     config = write_config(args.out, token, train, heldout)
     command = [
