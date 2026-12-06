@@ -360,8 +360,10 @@ class DormouseModel(nn.Module):
 
         Under `loop_scan` with `loop_loss_norm`, pass `i` is scored on `norm` of slice `i`,
         which is exactly the main head input's rows for that slice: one head pass can
-        score both. Any other loop form scores states the main pass never produced, and
-        keeps its own head call.
+        score both. The delta experts sit between the two: the head reads
+        `norm(merged + correction)` while a pass state is the pre-expert slice, so with
+        experts on the rows differ and each pass keeps its own head call. Any other loop
+        form scores states the main pass never produced, and does the same.
         """
         if not (
             self.training
@@ -369,6 +371,7 @@ class DormouseModel(nn.Module):
             and self.config.loop_loss_norm
             and not self.config.loop_stagger
             and self.config.loop_loss_weight
+            and self.experts is None
             and self.pass_states
             and x.shape[0] == 1
         ):

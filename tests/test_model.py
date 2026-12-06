@@ -107,6 +107,55 @@ def test_the_chunked_loss_matches_one_full_cross_entropy() -> None:
     assert torch.allclose(model.loss(x, y, chunk=7), want, atol=1e-5)
 
 
+def test_chunked_slice_loss_matches_one_call_per_slice() -> None:
+    """The shared head pass must return the whole mean and each slice's own mean."""
+    import torch.nn as nn
+
+    from dormouse_train.model.loss import chunked_loss, chunked_slice_loss
+
+    torch.manual_seed(6)
+    head = nn.Linear(8, 16, bias=False)
+    hidden = torch.randn(32, 8)
+    targets = torch.randint(0, 16, (32,))
+    weights = (torch.rand(32) > 0.3).float()
+    for mask in (None, weights):
+        total, pieces = chunked_slice_loss(head, hidden, targets, width=8, weights=mask, chunk=16)
+        assert torch.allclose(
+            total, chunked_loss(head, hidden, targets, weights=mask, chunk=16), atol=1e-6
+        )
+        for index, piece in enumerate(pieces):
+            rows = slice(index * 8, (index + 1) * 8)
+            want = chunked_loss(
+                head, hidden[rows], targets[rows], weights=None if mask is None else mask[rows]
+            )
+            assert torch.allclose(piece, want, atol=1e-6)
+
+
+def test_a_scan_pass_loss_reuses_the_main_head_pass() -> None:
+    """With no experts the pass rows are the main rows, so the head runs once, not once more."""
+    config = dataclasses.replace(
+        SMALL,
+        loop_scan=True,
+        loop_passes=4,
+        kda_chunk=4,
+        loop_loss_weight=0.5,
+    )
+    model = DormouseModel(config).train()
+    x = torch.randint(0, config.vocab, (1, 16))
+    y = torch.randint(0, config.vocab, (1, 16))
+    calls = []
+    inner = model.head.forward
+
+    def counted(hidden: torch.Tensor) -> torch.Tensor:
+        calls.append(hidden.shape)
+        return inner(hidden)
+
+    model.head.forward = counted  # type: ignore[method-assign]
+    value = model.loss(x, y)
+    assert torch.isfinite(value)
+    assert len(calls) == 1, calls
+
+
 def test_the_initial_loss_starts_near_the_uniform_floor() -> None:
     torch.manual_seed(5)
     model = DormouseModel(SMALL)
