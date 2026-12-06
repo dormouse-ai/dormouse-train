@@ -17,6 +17,7 @@ check:
 	$(PYTHON) -m ruff format --check .
 	$(PYTHON) -m mypy src
 	$(PYTHON) -m pytest -q --cov=dormouse_train --cov-report=term-missing
+	$(PYTHON) tools/repro.py --out /tmp/dormouse-repro
 
 test:
 	$(PYTHON) -m pytest -q
