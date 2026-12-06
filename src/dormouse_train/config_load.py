@@ -492,6 +492,7 @@ def load_config(path: str | Path) -> Config:
             ),
             c_lat=_int(model, "model", "c_lat") if "c_lat" in model else 0,
             kda_chunk=_int(model, "model", "kda_chunk") if "kda_chunk" in model else 64,
+            kda_gamma=_int(model, "model", "kda_gamma") if "kda_gamma" in model else 0,
             sleep_chunks=(_int(model, "model", "sleep_chunks") if "sleep_chunks" in model else 0),
             mod=_bool(model, "model", "mod") if "mod" in model else False,
             mod_capacity=(
@@ -565,7 +566,6 @@ def load_config(path: str | Path) -> Config:
                 if "loop_residual_stop" in model
                 else 0.0
             ),
-            #: A target for the calibration, not a switch: `_bool` rejected 0.9 outright.
             loop_lipschitz=(
                 _float(model, "model", "loop_lipschitz") if "loop_lipschitz" in model else 0.0
             ),

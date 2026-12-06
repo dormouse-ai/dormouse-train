@@ -181,6 +181,9 @@ class ModelConfig:
     c_lat: int = 0
     #: KDA's chunk length; `seq_len` must tile it.
     kda_chunk: int = 64
+    #: Eager Γ window. `0` keeps the legacy `min(kda_chunk, GAMMA_WINDOW)` cap; a
+    #: larger window halves the per-chunk carry loop while the recurrence is identical.
+    kda_gamma: int = 0
     #: Offline-recurrence "sleep": split the window into this many chunks, re-run
     #: the stack on each and carry KDA's `S`. 0 is off (the single-window path).
     sleep_chunks: int = 0

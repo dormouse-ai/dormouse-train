@@ -127,6 +127,7 @@ class KDA(LatentProjections):
         n_kv_heads: int | None = None,
         c_lat: int | None = None,
         chunk: int = 64,
+        gamma: int = 0,
         conv_width: int = 4,
         delta: bool = True,
         decay: bool = True,
@@ -168,8 +169,20 @@ class KDA(LatentProjections):
                 "use 4 (Kimi's ShortConv), or drop the conv if that is the arm you mean",
             )
         self.chunk = chunk
-        #: The eager Γ window: at most `GAMMA_WINDOW`, whatever the kernel tiling says.
-        self.gamma = min(chunk, GAMMA_WINDOW)
+        #: The eager Γ window: `0` keeps the legacy cap at `GAMMA_WINDOW`, whatever the
+        #: kernel tiling says. A caller may raise it up to `chunk`, which halves the
+        #: carry loop per doubling and leaves the recurrence exact.
+        if gamma < 0 or gamma > chunk:
+            raise LoudError(
+                f"kda_gamma={gamma} is outside 0..chunk={chunk}",
+                "use 0 for the legacy window, or a divisor of kda_chunk",
+            )
+        if gamma and chunk % gamma:
+            raise LoudError(
+                f"kda_gamma={gamma} does not tile kda_chunk={chunk}",
+                "the Γ window must divide the nominal chunk",
+            )
+        self.gamma = gamma if gamma else min(chunk, GAMMA_WINDOW)
         #: The nominal chunk sets the trained clamp (unchanged for `kda_chunk=64`); the
         #: Γ window then raises it only if a short chunk's product would break `1/a²`.
         self.alpha_floor = max(representable_alpha_floor(chunk), backward_alpha_floor(self.gamma))

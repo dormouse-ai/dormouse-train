@@ -137,6 +137,7 @@ class Block(nn.Module):
                 n_kv_heads=config.n_kv_heads,
                 c_lat=config.c_lat or config.d_model,
                 chunk=config.kda_chunk,
+                gamma=config.kda_gamma,
                 write_std=write_std,
             )
         else:
