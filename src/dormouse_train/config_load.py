@@ -113,6 +113,15 @@ def _validate(config: Config) -> None:
             f"model.tape_cells={model.tape_cells} needs loop_passes >= 2: the tape runs between "
             "passes, so with one pass the parameters would be built and never used"
         )
+    if model.loop_scan:
+        slice_width = model.seq_len // max(model.loop_passes, 1)
+        if slice_width < 1 or slice_width % model.kda_chunk:
+            raise ValueError(
+                f"loop_scan needs seq_len / loop_passes to be a multiple of kda_chunk: "
+                f"{model.seq_len} / {model.loop_passes} = {slice_width}, chunk {model.kda_chunk}. "
+                "Pick passes that divide seq_len into chunk-sized slices (2048 with chunk 64 "
+                "allows 2, 4, 8, 16 or 32 passes)."
+            )
     if model.patch_size < 1:
         raise ValueError(f"model.patch_size must be >= 1, got {model.patch_size}")
     if model.patch_size > 1:

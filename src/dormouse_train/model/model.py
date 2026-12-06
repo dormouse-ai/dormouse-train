@@ -310,6 +310,12 @@ class DormouseModel(nn.Module):
                 for index, state in enumerate(kept):
                     flat = state.reshape(-1, self.config.d_model)
                     target = y.reshape(-1)
+                    if self.config.loop_scan:
+                        #: A scan pass sees one slice, so its supervision is that slice's
+                        #: tokens; scoring the whole window against a slice is a shape error.
+                        width = state.shape[1]
+                        start = index * width
+                        target = y[:, start : start + width].reshape(-1)
                     if self.config.loop_stagger and index:
                         #: Pass `p` is asked for the token `p` steps further ahead, so each
                         #: pass solves a different task instead of re-deriving the same
@@ -548,7 +554,7 @@ class DormouseModel(nn.Module):
                 h = cast(torch.Tensor, outcome)
             if index + 1 == self.loop_end and self.loop_passes > 1:
                 if self.config.loop_scan:
-                    h = scan.scan(self, h, counters)
+                    h = scan.scan(self, h, counters, on_pass)
                     continue
                 if self.mor:
                     h = self._run_mor(h, counters, on_pass)
