@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -282,3 +283,31 @@ def test_a_fresh_run_refuses_to_overwrite_a_checkpoint(tmp_path: Path) -> None:
     (out / "ckpt.pt").write_bytes(b"not a checkpoint")
     with pytest.raises(LoudError, match="already exists and this is a fresh run"):
         Trainer(config, resume=False).run()
+
+
+def test_a_resume_may_not_change_the_seed(tmp_path: Path) -> None:
+    """The windows come from `default_rng([seed, step])`, so a new seed is a new run.
+
+    Before this guard the resume was accepted and the run continued from checkpoint C on
+    data it had never seen, which is how a long run silently becomes a different one.
+    """
+    config = tiny_config(tmp_path)
+    Trainer(config, steps=2, device="cpu").run()
+    from dormouse_core.errors import LoudError
+
+    other = dataclasses.replace(config.train, seed=99)
+    changed = dataclasses.replace(config, train=other)
+    with pytest.raises(LoudError, match="resume would mix two configs"):
+        Trainer(changed, steps=3, device="cpu", resume=True).run()
+
+
+def test_a_resume_may_not_switch_the_objective(tmp_path: Path) -> None:
+    """Turning the pass loss or the scan on at a resume changes what is optimised."""
+    config = tiny_config(tmp_path)
+    Trainer(config, steps=2, device="cpu").run()
+    from dormouse_core.errors import LoudError
+
+    other = dataclasses.replace(config.model, loop_loss_weight=0.5)
+    changed = dataclasses.replace(config, model=other)
+    with pytest.raises(LoudError, match="resume would mix two configs"):
+        Trainer(changed, steps=3, device="cpu", resume=True).run()

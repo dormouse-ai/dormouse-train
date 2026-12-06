@@ -49,10 +49,31 @@ _RESUME_KEYS = (
     ("train", "tokens"),
     ("train", "batch"),
     ("train", "accum"),
+    #: The windows come from `default_rng([seed, step])`, so a different seed is a different
+    #: run: a resume that accepted one would continue from checkpoint C on data the run never
+    #: saw, with no error. Reproduced: seed 7 -> 99 was accepted and carried on.
+    ("train", "seed"),
+    ("train", "schedule"),
+    ("train", "warmup"),
+    ("train", "min_lr_ratio"),
+    ("train", "grad_clip"),
     ("model", "seq_len"),
+    #: Pretraining and SFT read different files with different masks; resuming one as the other
+    #: is a silent change of objective.
+    ("data", "kind"),
+    ("data", "dtype"),
     ("data", "train"),
     ("data", "heldout"),
     ("data", "tokenizer"),
+    #: The objective switches: a resume may not turn the pass loss, the scan or the stagger on.
+    ("model", "loop_loss_weight"),
+    ("model", "loop_loss_passes"),
+    ("model", "loop_scan"),
+    ("model", "loop_stagger"),
+    ("model", "loop_self_distill"),
+    ("model", "loop_passes"),
+    ("model", "loop_form"),
+    ("model", "weight_qat"),
 )
 
 
