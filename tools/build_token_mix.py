@@ -101,7 +101,12 @@ class Source:
 
 
 def pick(sources: dict[str, Source], active: set[str], served: dict[str, int], written: int) -> str:
-    """The active source with the largest deficit against its share of `written` tokens."""
+    """The active source with the largest deficit against its share of `written` tokens.
+
+    `written` counts only tokens from the sources still active. Counting a dead source's
+    tokens here would leave every survivor equally behind its renormalized target, which
+    is not the same as splitting the dead share in proportion to the survivors.
+    """
     total = sum(sources[name].share for name in active)
     return max(active, key=lambda name: sources[name].share / total * written - served[name])
 
@@ -131,8 +136,8 @@ def main() -> None:
     heldout_served = dict.fromkeys(sources, 0)
     written = 0
     held = 0
+    dry_served = 0
     train_bytes = 0
-    heldout_bytes = 0
 
     train = (args.out / "train.bin").open("wb")
     heldout = (args.out / "heldout.bin").open("wb")
@@ -140,10 +145,11 @@ def main() -> None:
         while written < args.tokens:
             if not active:
                 raise SystemExit(f"sources ran out at {written:,} of {args.tokens:,} train tokens")
-            name = pick(sources, active, served, written)
+            name = pick(sources, active, served, written - dry_served)
             item = sources[name].next()
             if item is None:
                 active.remove(name)
+                dry_served += served[name]
                 continue
             ids, raw_bytes = item
             need = args.tokens - written
@@ -167,17 +173,17 @@ def main() -> None:
                 raise SystemExit(
                     f"sources ran out at {held:,} of {args.heldout_tokens:,} heldout tokens"
                 )
-            name = pick(sources, active, served, written + held)
+            name = pick(sources, active, served, written + held - dry_served)
             item = sources[name].next()
             if item is None:
                 active.remove(name)
+                dry_served += served[name]
                 continue
-            ids, raw_bytes = item
+            ids, _ = item
             heldout.write(ids.tobytes())
             held += int(ids.size)
             served[name] += int(ids.size)
             heldout_served[name] += int(ids.size)
-            heldout_bytes += raw_bytes
     finally:
         for source in sources.values():
             source.close()

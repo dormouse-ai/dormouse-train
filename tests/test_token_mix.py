@@ -90,3 +90,50 @@ def test_each_source_share_is_within_one_point(tmp_path: Path) -> None:
     assert heldout["tokens"] % DOC_TOKENS == 0
     assert heldout["bytes_per_token"] > 0
     assert heldout["tokenizer_sha"] == hashlib.sha256(tokenizer.read_bytes()).hexdigest()[:16]
+
+
+def test_a_dry_source_is_split_in_proportion_by_the_rest(tmp_path: Path) -> None:
+    """A source that runs out hands its share to the survivors by weight, not equally."""
+    tokenizer = tmp_path / "tokenizer.json"
+    word_tokenizer(tokenizer)
+    shares = {"a": 0.5, "b": 0.3, "c": 0.2}
+    sizes = {"a": 400, "b": 10, "c": 180}
+    for name, documents in sizes.items():
+        write_source(tmp_path / f"{name}.bytes", documents, seed=ord(name))
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(
+            {
+                "kind": "bytes",
+                "sources": [{"name": name, "share": share} for name, share in shares.items()],
+            }
+        )
+    )
+
+    out = tmp_path / "out"
+    subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--manifest",
+            str(tmp_path / "manifest.json"),
+            "--tokenizer",
+            str(tokenizer),
+            "--out",
+            str(out),
+            "--tokens",
+            "1007",
+            "--heldout-tokens",
+            "120",
+            "--chunk-bytes",
+            "128",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    manifest = json.loads((out / "train.bin.json").read_text())
+    counts = {name: manifest["sources"][name]["tokens"] for name in shares}
+    assert counts["b"] == sizes["b"] * DOC_TOKENS
+    remaining = manifest["tokens"] - counts["b"]
+    assert abs(counts["a"] / remaining - 0.5 / 0.7) <= 0.01
+    assert abs(counts["c"] / remaining - 0.2 / 0.7) <= 0.01
