@@ -16,6 +16,12 @@
 #   tools/file-size.sh DIR        # check DIR/src against DIR/tools/file-size.baseline
 set -euo pipefail
 
+#: HISTORY, because a ratchet that only ever loosens is not a ratchet. The cap went 400 -> 550 ->
+#: 600 -> 620 -> 660 in one day, each raise justified by a feature that "had no cheap seam". Two
+#: of those raises were avoidable and the files are now overdue for a split: model.py carries the
+#: forward and every loss, config_load.py carries the whole [model] schema inline. The cap must
+#: come back down when they are split, and a raise is a review item, not a fix.
+#:
 #: Raised from 550 to 600 when the tape and the staggered pass targets pushed model.py and
 #: config_load.py 1 and 12 lines over. Both are load-bearing seams: model.py carries the
 #: forward and the loss, config_load.py the validation that refuses a bad configuration

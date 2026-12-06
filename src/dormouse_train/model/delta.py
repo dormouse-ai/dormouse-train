@@ -26,6 +26,10 @@ from torch import nn
 
 __all__ = ["DeltaExperts", "load_balance_loss"]
 
+#: Tokens per routed-expert gather. The selected weights are `[tokens, d, rank]`, so a
+#: whole 8k window would keep 2.5 GB alive; 512 tokens bound the temporary at 50 MB.
+_GATHER = 512
+
 
 class DeltaExperts(nn.Module):
     """A router plus `experts` low-rank corrections, added to a hidden state."""
@@ -59,6 +63,9 @@ class DeltaExperts(nn.Module):
         The old read built `low` for all `experts` and then contracted `up` over every
         expert as well, which was 32x the arithmetic and a different function (every
         `up` received the same gradient, chosen or not).
+
+        The gather is chunked over tokens: the selected rows are `[tokens, d, rank]`, and
+        a whole long window of them is the one place this read is not cheap.
         """
         logits = self.router(hidden)
         probabilities = torch.softmax(logits, dim=-1)
@@ -68,9 +75,14 @@ class DeltaExperts(nn.Module):
         for slot in range(self.top_k):
             index = chosen[..., slot].reshape(-1)
             combine = weights[..., slot].reshape(-1, 1)
-            low = torch.bmm(flat.unsqueeze(1), self.down[index]).squeeze(1)
-            out = torch.bmm(low.unsqueeze(1), self.up[index]).squeeze(1)
-            correction = correction + (combine * out).reshape(hidden.shape)
+            parts: list[torch.Tensor] = []
+            for start in range(0, flat.shape[0], _GATHER):
+                stop = start + _GATHER
+                picked = index[start:stop]
+                low = torch.bmm(flat[start:stop].unsqueeze(1), self.down[picked]).squeeze(1)
+                out = torch.bmm(low.unsqueeze(1), self.up[picked]).squeeze(1)
+                parts.append(combine[start:stop] * out)
+            correction = correction + torch.cat(parts, dim=0).reshape(hidden.shape)
         return correction, probabilities, chosen
 
 
