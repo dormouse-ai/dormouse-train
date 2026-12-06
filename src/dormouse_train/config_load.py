@@ -14,15 +14,13 @@ from typing import Any
 from dormouse_core.errors import LoudError
 
 from .config import (
-    DEFAULT_VOCAB,
-    FFN_ACTS,
     AntiHallucConfig,
     Config,
     DataConfig,
     ModelConfig,
     TrainConfig,
-    expand_pattern,
 )
+from .config_validate import validate
 
 __all__ = ["load_config"]
 
@@ -95,348 +93,6 @@ def _optional_path(table: dict[str, object], section: str, key: str) -> Path | N
     if not isinstance(value, str):
         raise ValueError(f"config: {section}.{key} must be a string, got {value!r}")
     return Path(value)
-
-
-def _validate(config: Config) -> None:
-    """Refuse values that were wrong before the first step ran."""
-    model = config.model
-    data = config.data
-    train = config.train
-    if model.seq_len <= 0:
-        raise ValueError(f"model.seq_len must be > 0, got {model.seq_len}")
-    if train.batch <= 0:
-        raise ValueError(f"train.batch must be > 0, got {train.batch}")
-    if train.accum <= 0:
-        raise ValueError(f"train.accum must be > 0, got {train.accum}")
-    if model.tape_cells and model.loop_passes < 2:
-        raise ValueError(
-            f"model.tape_cells={model.tape_cells} needs loop_passes >= 2: the tape runs between "
-            "passes, so with one pass the parameters would be built and never used"
-        )
-    if model.loop_scan:
-        #: The per-pass objective under a scan scores either the wrong rows or a mismatched
-        #: shape depending on the other switches, so it is refused until that path is rewritten.
-        #: A silent wrong objective is worse than a missing one.
-        refused = ["loop_loss_weight"] if model.loop_loss_weight > 0.0 else []
-        refused += [
-            name
-            for name, on in (
-                ("loop_self_distill", model.loop_self_distill > 0.0),
-                ("loop_log_pass_loss", model.loop_log_pass_loss),
-                ("loop_halt_head", model.loop_halt_head),
-                ("tape_cells", model.tape_cells > 0),
-                ("pass_attention", model.pass_attention),
-                ("loop_depth_sampling", model.loop_depth_sampling),
-                ("mor", model.mor),
-                ("mod", model.mod),
-            )
-            if on
-        ]
-        if refused:
-            raise ValueError(
-                f"loop_scan does not run {', '.join(refused)}: the scan replaces run_loop, and "
-                "those mechanisms live there. Set loop_scan = false, or drop the mechanisms."
-            )
-        slice_width = model.seq_len // max(model.loop_passes, 1)
-        if slice_width < 1 or slice_width % model.kda_chunk:
-            raise ValueError(
-                f"loop_scan needs seq_len / loop_passes to be a multiple of kda_chunk: "
-                f"{model.seq_len} / {model.loop_passes} = {slice_width}, chunk {model.kda_chunk}. "
-                "Pick passes that divide seq_len into chunk-sized slices (2048 with chunk 64 "
-                "allows 2, 4, 8, 16 or 32 passes)."
-            )
-    if model.patch_size < 1:
-        raise ValueError(f"model.patch_size must be >= 1, got {model.patch_size}")
-    if model.patch_size > 1:
-        if model.seq_len % model.patch_size:
-            raise ValueError(
-                f"model.seq_len {model.seq_len} is not a multiple of patch_size "
-                f"{model.patch_size}: the trailing bytes would be silently dropped"
-            )
-        if model.patch_width % 4:
-            raise ValueError(
-                f"model.patch_width {model.patch_width} must be a multiple of 4: the local "
-                "encoder and decoder run four heads"
-            )
-        if model.loop_loss_weight or model.loop_self_distill or model.loop_halt_head:
-            raise ValueError(
-                "patch_size > 1 with loop_loss_weight, loop_self_distill or loop_halt_head "
-                "would discard that loss: patch mode supervises the decoder only"
-            )
-    #: A byte model runs on 256 values plus an end marker; a token model on the shared
-    #: vocabulary. Anything else means two vocabularies compete for the same answer.
-    if model.vocab not in (DEFAULT_VOCAB, 257):
-        raise ValueError(f"model.vocab must be {DEFAULT_VOCAB} or 257, got {model.vocab}")
-    if train.tokens <= 0:
-        raise ValueError(f"train.tokens must be > 0, got {train.tokens}")
-    if train.eval_batches <= 0:
-        raise ValueError(f"train.eval_batches must be > 0, got {train.eval_batches}")
-    if train.eval_every <= 0:
-        raise ValueError(f"train.eval_every must be > 0, got {train.eval_every}")
-    if train.max_file_mb < 0:
-        raise ValueError(f"train.max_file_mb must be >= 0, got {train.max_file_mb}")
-    if train.ckpt_every <= 0:
-        raise ValueError(f"train.ckpt_every must be > 0, got {train.ckpt_every}")
-    if train.grad_clip <= 0:
-        raise ValueError(f"train.grad_clip must be > 0, got {train.grad_clip}")
-    if train.bytes_per_token <= 0:
-        raise ValueError(f"train.bytes_per_token must be > 0, got {train.bytes_per_token}")
-    if not 0.0 <= train.warmup < 1.0:
-        raise ValueError(f"train.warmup must be in [0, 1), got {train.warmup}")
-    if not 0.0 <= train.warmup_start <= 1.0:
-        raise ValueError(f"train.warmup_start must be in [0, 1], got {train.warmup_start}")
-    if not 0.0 <= train.min_lr_ratio <= 1.0:
-        raise ValueError(f"train.min_lr_ratio must be in [0, 1], got {train.min_lr_ratio}")
-    if train.schedule not in ("wsd", "cosine", "constant"):
-        raise ValueError(
-            f"train.schedule must be one of wsd, cosine, constant, got {train.schedule!r}"
-        )
-    if data.kind not in ("pretrain", "sft"):
-        raise ValueError(f"data.kind must be pretrain or sft, got {data.kind!r}")
-    if train.optimizer not in ("adamw", "adana", "muon", "adamw8bit"):
-        raise ValueError(
-            f"train.optimizer must be adamw, adana, muon or adamw8bit, got {train.optimizer!r}"
-        )
-    if train.lr_muon <= 0:
-        raise ValueError(f"train.lr_muon must be > 0, got {train.lr_muon}")
-    if train.lr_adamw <= 0:
-        raise ValueError(f"train.lr_adamw must be > 0, got {train.lr_adamw}")
-    if train.omega < 0:
-        raise ValueError(f"train.omega must be >= 0, got {train.omega}")
-    if not (0.0 <= model.loop_self_distill <= 1.0):
-        raise ValueError(
-            f"model.loop_self_distill must be in [0, 1], got {model.loop_self_distill}"
-        )
-    if not (0.0 <= model.loop_loss_weight <= 1.0):
-        raise ValueError(f"model.loop_loss_weight must be in [0, 1], got {model.loop_loss_weight}")
-    if model.loop_lipschitz_every < 1:
-        raise ValueError(
-            f"model.loop_lipschitz_every must be >= 1, got {model.loop_lipschitz_every}: it is a "
-            "modulus divisor and zero would crash the first calibration"
-        )
-    if not (0.0 < model.loop_agree_stop <= 1.0):
-        raise ValueError(
-            f"model.loop_agree_stop must be in (0, 1], got {model.loop_agree_stop}: a smaller "
-            "value exits on the first pass and a larger one disables the rule silently"
-        )
-    if model.loop_residual_stop < 0:
-        raise ValueError(f"model.loop_residual_stop must be >= 0, got {model.loop_residual_stop}")
-    if model.loop_no_skip and model.loop_form != "pure":
-        raise ValueError(
-            "model.loop_no_skip needs loop_form = 'pure': the extra passes are the loop, and a "
-            "residual pass keeps the identity term that makes the map non-contractive"
-        )
-    if model.loop_form not in ("residual", "pure", "krylov"):
-        raise ValueError(f"model.loop_form must be residual, pure or krylov, got {model.loop_form}")
-    if not (0.0 <= model.loop_spectral <= 1.0):
-        raise ValueError(f"model.loop_spectral must be in [0, 1], got {model.loop_spectral}")
-    if not (0.0 < model.loop_contract <= 1.0):
-        raise ValueError(f"model.loop_contract must be in (0, 1], got {model.loop_contract}")
-    if model.hbit_bits not in (0, 4):
-        raise ValueError(f"model.hbit_bits must be 0 or 4, got {model.hbit_bits}")
-    if model.weight_qat not in ("none", "ternary_native", "int4_native"):
-        raise ValueError(
-            f"model.weight_qat must be none or ternary_native, got {model.weight_qat!r}"
-        )
-    if model.ffn_tsct_rank < 0:
-        raise ValueError(f"model.ffn_tsct_rank must be >= 0, got {model.ffn_tsct_rank}")
-    if model.factor_bits not in (2, 4):
-        raise ValueError(f"model.factor_bits must be 2 or 4, got {model.factor_bits}")
-    if model.embed_rank < 0:
-        raise ValueError(f"model.embed_rank must be >= 0, got {model.embed_rank}")
-    if model.embed_rank and model.embed_rank >= model.d_model:
-        raise ValueError(f"model.embed_rank={model.embed_rank} must be < d_model={model.d_model}")
-    if model.ffn_act not in FFN_ACTS:
-        raise ValueError(
-            f"model.ffn_act must be one of {', '.join(FFN_ACTS)}, got {model.ffn_act!r}"
-        )
-    short = min(model.d_model, model.d_ffn)
-    if model.ffn_tsct_rank > short:
-        raise ValueError(
-            f"model.ffn_tsct_rank={model.ffn_tsct_rank} exceeds min(d_model, d_ffn)={short}"
-        )
-    if not 1 <= model.loop_passes <= 64:
-        raise ValueError(f"model.loop_passes must be in [1, 64], got {model.loop_passes}")
-    if not 0.0 <= model.loop_start_frac < model.loop_end_frac <= 1.0:
-        raise ValueError(
-            "model.loop_start_frac must be < loop_end_frac, both in [0, 1], got "
-            f"[{model.loop_start_frac}, {model.loop_end_frac}]"
-        )
-    if model.adaptive_loop and not 0.0 < model.adaptive_threshold < 1.0:
-        raise ValueError(
-            "model.adaptive_threshold must be in (0, 1) when adaptive_loop is true, got "
-            f"{model.adaptive_threshold}"
-        )
-    if not 0.0 < model.mod_capacity <= 1.0:
-        raise ValueError(f"model.mod_capacity must be in (0, 1], got {model.mod_capacity}")
-    if model.mod_every < 1:
-        raise ValueError(f"model.mod_every must be >= 1, got {model.mod_every}")
-    if model.mod_aux_coef < 0.0:
-        raise ValueError(f"model.mod_aux_coef must be >= 0, got {model.mod_aux_coef}")
-    if model.mor_aux_coef < 0.0:
-        raise ValueError(f"model.mor_aux_coef must be >= 0, got {model.mor_aux_coef}")
-    if model.loop_depth_sampling and config.train.cuda_graph:
-        raise ValueError(
-            "model.loop_depth_sampling and train.cuda_graph do not combine: the graph "
-            "captures one fixed pass count; run the graph off"
-        )
-    if model.mor and model.loop_passes < 2:
-        raise ValueError(
-            f"model.mor needs at least one extra pass, got loop_passes={model.loop_passes}"
-        )
-    if model.mod and model.loop_passes > 1:
-        raise ValueError(
-            "model.mod and loop_passes > 1 are not composed in this build; "
-            "run MoD or the loop as separate A/B arms"
-        )
-    if model.mod and model.mor:
-        raise ValueError("model.mod and model.mor are separate arms, not composed")
-    anti = config.antihalluc
-    if anti.steering_strength < 0.0:
-        raise ValueError(f"antihalluc.steering_strength must be >= 0, got {anti.steering_strength}")
-    if not -model.layers <= anti.steering_layer < model.layers:
-        raise ValueError(
-            f"antihalluc.steering_layer must be in [-{model.layers}, {model.layers}), "
-            f"got {anti.steering_layer}"
-        )
-    if anti.eval and anti.eval_set is None:
-        raise ValueError("antihalluc.eval is true but antihalluc.eval_set is missing")
-    if anti.eval_set is not None and not anti.eval_set.exists():
-        raise ValueError(f"antihalluc.eval_set does not exist: {anti.eval_set}")
-    # Parsed-but-unused switches are worse than absent ones: the run's report would
-    # claim the pipeline ran. Refuse at load instead of pretending to wire them later.
-    for name, enabled in (
-        ("eval", anti.eval),
-        ("sft_grounding", anti.sft_grounding),
-        ("verifier", anti.verifier),
-    ):
-        if enabled:
-            raise LoudError(
-                f"antihalluc.{name} is true but it is not wired into the trainer",
-                "nothing consumes this switch yet; set it false rather than trusting a "
-                "report it never produced",
-            )
-    if anti.hallucination_steering:
-        if anti.steering_strength <= 0.0:
-            raise ValueError("antihalluc.hallucination_steering needs a positive strength")
-        if anti.calibration is None:
-            raise ValueError("antihalluc.hallucination_steering needs antihalluc.calibration")
-        if not anti.calibration.exists():
-            raise ValueError(f"antihalluc.calibration does not exist: {anti.calibration}")
-        if train.torch_compile or train.cuda_graph:
-            raise ValueError(
-                "antihalluc.hallucination_steering is a forward hook and cannot run "
-                "inside torch_compile or cuda_graph"
-            )
-    if model.vision:
-        if not 1 <= model.vision_tokens < model.seq_len:
-            raise ValueError(
-                f"model.vision_tokens must be in [1, seq_len), got {model.vision_tokens}"
-            )
-    elif model.vision_tokens != 0:
-        raise ValueError(
-            f"model.vision_tokens={model.vision_tokens} with vision=false; set vision=true or 0"
-        )
-    if model.slot_bits:
-        if model.slot_bits < 2 or model.slot_bits % 2:
-            raise ValueError(
-                f"model.slot_bits={model.slot_bits} cannot be split into two half keys; "
-                "use an even value >= 2, or 0 to turn slots off"
-            )
-        if model.slot_bits > 24:
-            raise ValueError(
-                f"model.slot_bits={model.slot_bits} allocates 2**24 rows; the table is "
-                "the index cost this design exists to avoid, cap it at 24"
-            )
-        if model.slot_key_dim < 1:
-            raise ValueError(f"model.slot_key_dim must be > 0, got {model.slot_key_dim}")
-        if model.slot_dim < 0 or model.slot_dim > 4 * model.d_model:
-            raise ValueError(
-                f"model.slot_dim={model.slot_dim} is outside [0, 4*d_model]"
-            )
-        if model.slot_copy_weight < 0.0:
-            raise ValueError(
-                f"model.slot_copy_weight={model.slot_copy_weight} would push the read "
-                "map away from the stored token"
-            )
-    elif model.slot_dim or model.slot_corpus_write or model.slot_copy_weight:
-        raise ValueError(
-            "slot_dim/slot_corpus_write/slot_copy_weight are set while slot_bits=0; "
-            "turn the slot memory on or clear them"
-        )
-    kinds = expand_pattern(model.attn_pattern, model.layers)
-    if model.c_lat < 0 or model.c_lat > model.d_model:
-        raise ValueError(f"model.c_lat must be in [0, d_model], got {model.c_lat}")
-    if model.kda_chunk < 1:
-        raise ValueError(f"model.kda_chunk must be > 0, got {model.kda_chunk}")
-    if "kda" in kinds and model.seq_len % model.kda_chunk:
-        raise ValueError(
-            f"model.seq_len={model.seq_len} does not tile model.kda_chunk="
-            f"{model.kda_chunk}; {model.seq_len % model.kda_chunk} tokens are left over"
-        )
-    if model.sleep_chunks < 0:
-        raise ValueError(f"model.sleep_chunks must be >= 0, got {model.sleep_chunks}")
-    if model.sleep_chunks:
-        if "kda" not in kinds:
-            raise ValueError(f"sleep_chunks needs a kda layer to carry S, got {model.sleep_chunks}")
-        if model.seq_len % model.sleep_chunks:
-            raise ValueError(
-                f"model.sleep_chunks={model.sleep_chunks} does not tile seq_len="
-                f"{model.seq_len}; {model.seq_len % model.sleep_chunks} tokens are left over"
-            )
-        sleep_chunk = model.seq_len // model.sleep_chunks
-        if sleep_chunk % model.kda_chunk:
-            raise ValueError(
-                f"sleep chunk {sleep_chunk} does not tile kda_chunk={model.kda_chunk}; "
-                f"{sleep_chunk % model.kda_chunk} tokens are left over"
-            )
-    if model.attn_parallax < 0:
-        raise ValueError(f"model.attn_parallax must be >= 0, got {model.attn_parallax}")
-    if model.attn_parallax > kinds.count("gqa"):
-        raise ValueError(
-            f"model.attn_parallax={model.attn_parallax} needs that many gqa layers, "
-            f"the pattern has {kinds.count('gqa')}"
-        )
-    for label, path in (
-        ("data.train", data.train),
-        ("data.heldout", data.heldout),
-        ("data.tokenizer", data.tokenizer),
-    ):
-        if not path.exists():
-            raise ValueError(f"{label} does not exist: {path}")
-
-
-def _refuse_unknown(raw: dict[str, object]) -> None:
-    """Refuse a key no table declares: a typo must not become a silent no-op."""
-    tables: dict[str, type[Any]] = {
-        "model": ModelConfig,
-        "data": DataConfig,
-        "train": TrainConfig,
-        "antihalluc": AntiHallucConfig,
-    }
-    unknown_tables = sorted(set(raw) - set(tables))
-    if unknown_tables:
-        raise LoudError(
-            f"config: unknown table(s) {', '.join(unknown_tables)}",
-            f"the file declares {', '.join(tables)}",
-        )
-    declared = {
-        name: {field.name for field in dataclasses.fields(cls)} for name, cls in tables.items()
-    }
-    for name, allowed in declared.items():
-        table = raw.get(name)
-        if not isinstance(table, dict):
-            continue
-        extra = sorted(set(table) - allowed)
-        if extra:
-            owners = [
-                other for other, keys in declared.items() if other != name and set(extra) & keys
-            ]
-            if owners:
-                escape = f"{', '.join(extra)} is declared under [{owners[0]}], not [{name}]"
-            else:
-                escape = f"[{name}] declares: {', '.join(sorted(allowed))}"
-            raise LoudError(f"config: unknown key(s) in [{name}]: {', '.join(extra)}", escape)
 
 
 def load_config(path: str | Path) -> Config:
@@ -539,23 +195,17 @@ def load_config(path: str | Path) -> Config:
             ),
             slot_bits=_int(model, "model", "slot_bits") if "slot_bits" in model else 0,
             slot_dim=_int(model, "model", "slot_dim") if "slot_dim" in model else 0,
-            slot_key_dim=(
-                _int(model, "model", "slot_key_dim") if "slot_key_dim" in model else 64
-            ),
+            slot_key_dim=(_int(model, "model", "slot_key_dim") if "slot_key_dim" in model else 64),
             slot_corpus_write=(
                 _bool(model, "model", "slot_corpus_write")
                 if "slot_corpus_write" in model
                 else False
             ),
             slot_copy_weight=(
-                _float(model, "model", "slot_copy_weight")
-                if "slot_copy_weight" in model
-                else 0.0
+                _float(model, "model", "slot_copy_weight") if "slot_copy_weight" in model else 0.0
             ),
             slot_copy_sample=(
-                _int(model, "model", "slot_copy_sample")
-                if "slot_copy_sample" in model
-                else 64
+                _int(model, "model", "slot_copy_sample") if "slot_copy_sample" in model else 64
             ),
             loop_halt_head=(
                 _bool(model, "model", "loop_halt_head") if "loop_halt_head" in model else False
@@ -574,6 +224,14 @@ def load_config(path: str | Path) -> Config:
             ),
             loop_depth_min=(
                 _int(model, "model", "loop_depth_min") if "loop_depth_min" in model else 2
+            ),
+            loop_depth_cascade=(
+                _int(model, "model", "loop_depth_cascade") if "loop_depth_cascade" in model else 0
+            ),
+            cascade_easy_frac=(
+                _float(model, "model", "cascade_easy_frac")
+                if "cascade_easy_frac" in model
+                else 0.85
             ),
             loop_loss_norm=_bool(model, "model", "loop_loss_norm")
             if "loop_loss_norm" in model
@@ -703,5 +361,38 @@ def load_config(path: str | Path) -> Config:
             calibration=_optional_path(anti, "antihalluc", "calibration"),
         ),
     )
-    _validate(config)
+    validate(config)
     return config
+
+
+def _refuse_unknown(raw: dict[str, object]) -> None:
+    """Refuse a key no table declares: a typo must not become a silent no-op."""
+    tables: dict[str, type[Any]] = {
+        "model": ModelConfig,
+        "data": DataConfig,
+        "train": TrainConfig,
+        "antihalluc": AntiHallucConfig,
+    }
+    unknown_tables = sorted(set(raw) - set(tables))
+    if unknown_tables:
+        raise LoudError(
+            f"config: unknown table(s) {', '.join(unknown_tables)}",
+            f"the file declares {', '.join(tables)}",
+        )
+    declared = {
+        name: {field.name for field in dataclasses.fields(cls)} for name, cls in tables.items()
+    }
+    for name, allowed in declared.items():
+        table = raw.get(name)
+        if not isinstance(table, dict):
+            continue
+        extra = sorted(set(table) - allowed)
+        if extra:
+            owners = [
+                other for other, keys in declared.items() if other != name and set(extra) & keys
+            ]
+            if owners:
+                escape = f"{', '.join(extra)} is declared under [{owners[0]}], not [{name}]"
+            else:
+                escape = f"[{name}] declares: {', '.join(sorted(allowed))}"
+            raise LoudError(f"config: unknown key(s) in [{name}]: {', '.join(extra)}", escape)
