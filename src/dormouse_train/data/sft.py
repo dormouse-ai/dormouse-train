@@ -135,10 +135,13 @@ def assistant_mask(
     _, content_starts, span_ends = _turn_spans(ids, assistant_ids, end_ids)
     if content_starts.size == 0:
         return np.zeros(ids.size, dtype=bool)
-    delta = np.zeros(ids.size + 1, dtype=np.int8)
-    delta[content_starts] += 1
-    delta[span_ends] -= 1
-    return np.cumsum(delta[:-1], dtype=np.int8) > 0
+    #: `add.at`, not fancy `+=`: nested turns can share one stop token, and a repeated
+    #: index in `delta[ends] -= 1` loses one decrement, leaving the rest of the file
+    #: supervised. Seen on the real SFT bin: 96.7 % instead of the true 36.2 %.
+    delta = np.zeros(ids.size + 1, dtype=np.int16)
+    np.add.at(delta, content_starts, 1)
+    np.add.at(delta, span_ends, -1)
+    return np.cumsum(delta[:-1], dtype=np.int16) > 0
 
 
 class SFTBin:

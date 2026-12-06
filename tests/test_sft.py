@@ -159,6 +159,13 @@ def test_an_assistant_turn_without_a_stop_is_left_unsupervised() -> None:
     assert not assistant_mask(ids, assistant_ids=[ASSISTANT], end_ids=[END]).any()
 
 
+def test_nested_turns_sharing_a_stop_do_not_leak_into_the_next_turn() -> None:
+    """Two spans can end on the same token; the decrement must not be lost once."""
+    ids = np.asarray([USER, 1, ASSISTANT, 10, ASSISTANT, 20, END, USER, 30, END], dtype=np.uint16)
+    mask = assistant_mask(ids, assistant_ids=[ASSISTANT], end_ids=[END])
+    assert mask.tolist() == [False, False, False, True, True, True, True, False, False, False]
+
+
 def test_a_stream_with_no_assistant_turn_is_refused(tmp_path) -> None:
     path = write_stream(tmp_path, [USER, 1, 2, END] * 4)
     with pytest.raises(ValueError, match=r"no .* turn"):
