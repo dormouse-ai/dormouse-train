@@ -34,3 +34,59 @@ def test_a_non_finite_loss_skips_the_update() -> None:
     assert result.loss != result.loss  # nan
     assert all(torch.equal(p, q) for p, q in zip(model.parameters(), before, strict=True))
     counters.check()
+
+
+def test_accumulated_gradient_is_the_mean_over_every_supervised_token() -> None:
+    """Uneven masks: each micro-batch weighs by its supervised mass, not `1/accum`."""
+    import copy
+    import math
+
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.step import train_step
+
+    config = ModelConfig(
+        layers=1,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=8,
+        d_ffn=64,
+        vocab=256,
+        seq_len=16,
+        attn_pattern=("gqa",),
+    )
+    torch.manual_seed(3)
+    model = DormouseModel(config)
+    reference = copy.deepcopy(model)
+
+    x = torch.randint(0, config.vocab, (3, 1, config.seq_len))
+    y = torch.randint(0, config.vocab, (3, 1, config.seq_len))
+    mask = torch.zeros(3, 1, config.seq_len, dtype=torch.bool)
+    for micro, supervised in enumerate((2, 16, 4)):
+        mask[micro, 0, :supervised] = True
+
+    full = reference.loss(
+        x.reshape(3, config.seq_len),
+        y.reshape(3, config.seq_len),
+        mask=mask.reshape(3, config.seq_len),
+    )
+    full.backward()
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2)
+    result = train_step(model, optimizer, x, y, clip=math.inf, mask=mask)
+
+    #: The logged loss is the mean over all 22 supervised tokens, not the mean of means.
+    for name, parameter in model.named_parameters():
+        expected = reference.get_parameter(name).grad
+        assert parameter.grad is not None
+        torch.testing.assert_close(
+            parameter.grad,
+            expected,
+            rtol=1e-4,
+            atol=1e-6,
+            msg=lambda m, n=name: f"gradient of {n}: {m}",
+        )
+    assert math.isclose(result.loss, float(full.detach()), rel_tol=1e-5, abs_tol=1e-5)

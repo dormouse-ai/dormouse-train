@@ -50,9 +50,11 @@ def train_step(
 ) -> StepResult:
     """One optimizer step on `x`/`y [batch, seq] or [accum, batch, seq].
 
-    A 3-D input is gradient accumulation: each micro-batch contributes `1/accum` of
-    its mean loss, so the summed gradient is the mean over every token, the same
-    number one large batch would produce.
+    A 3-D input is gradient accumulation. With no mask every micro-batch contributes
+    `1/accum`, so the summed gradient is the mean over every token. With a mask each
+    micro-batch's loss is already a mean over its own supervised tokens, so it
+    contributes `mass / total_mass`: that is the gradient of one masked mean over all
+    of them, not the mean of the micro-batch means.
     """
     if clip <= 0.0:
         raise LoudError(
@@ -71,6 +73,8 @@ def train_step(
         )
     accum = x.shape[0]
     device = x.device
+    masses = None if mask is None else mask.reshape(accum, -1).to(torch.float32).sum(dim=1)
+    total_mass = 0.0 if masses is None else float(masses.sum())
     model.train()
     optimizer.zero_grad(set_to_none=True)
     loss_sum = torch.zeros((), device=device)
@@ -86,8 +90,12 @@ def train_step(
                 mask=None if mask is None else mask[micro],
                 counters=counters,
             )
-        (loss / accum).backward()  # type: ignore[no-untyped-call]
-        loss_sum += loss.detach()
+        #: `share` is the micro-batch's fraction of the step's supervised tokens, so the
+        #: summed gradient is that of one masked mean over the whole step. No mask means
+        #: equal masses, and `1/accum` is the old behaviour unchanged.
+        share = 1.0 / accum if masses is None else float(masses[micro]) / total_mass
+        (loss * share).backward()  # type: ignore[no-untyped-call]
+        loss_sum += loss.detach() if masses is None else loss.detach() * share
     if counters is not None:
         #: The STE backward is the proof that the ternary forward was trained, not a
         #: dense read under a ternary name. Read after backward, where it is produced.
@@ -121,4 +129,5 @@ def train_step(
         counters.count("clip")
         if mask is not None:
             counters.count("sft_tokens", int(mask.sum()))
-    return StepResult(loss=float(loss_sum / accum), grad_norm=float(norm), tokens=tokens)
+    recorded = float(loss_sum / accum) if masses is None else float(loss_sum)
+    return StepResult(loss=recorded, grad_norm=float(norm), tokens=tokens)
