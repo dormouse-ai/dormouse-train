@@ -111,24 +111,27 @@ def train_step(
     if counters is not None:
         counters.count("code_builds", built)
     loss_sum = torch.zeros((), device=device)
-    for micro in range(accum):
-        with torch.autocast(
-            device_type=device.type,
-            dtype=torch.bfloat16,
-            enabled=device.type == "cuda",
-        ):
-            loss = model.loss(
-                x[micro],
-                y[micro],
-                mask=None if mask is None else mask[micro],
-                counters=counters,
-            )
-        #: `share` is the micro-batch's fraction of the step's supervised tokens, so the
-        #: summed gradient is that of one masked mean over the whole step. No mask means
-        #: equal masses, and `1/accum` is the old behaviour unchanged.
-        share = 1.0 / accum if masses is None else float(masses[micro]) / total_mass
-        (loss * share).backward()  # type: ignore[no-untyped-call]
-        loss_sum += loss.detach() if masses is None else loss.detach() * share
+    with quant.deferred_scale():
+        for micro in range(accum):
+            with torch.autocast(
+                device_type=device.type,
+                dtype=torch.bfloat16,
+                enabled=device.type == "cuda",
+            ):
+                loss = model.loss(
+                    x[micro],
+                    y[micro],
+                    mask=None if mask is None else mask[micro],
+                    counters=counters,
+                )
+            #: `share` is the micro-batch's fraction of the step's supervised tokens, so the
+            #: summed gradient is that of one masked mean over the whole step. No mask means
+            #: equal masses, and `1/accum` is the old behaviour unchanged.
+            share = 1.0 / accum if masses is None else float(masses[micro]) / total_mass
+            (loss * share).backward()  # type: ignore[no-untyped-call]
+            loss_sum += loss.detach() if masses is None else loss.detach() * share
+        #: One pass over the 42 ternarised weights, after every use has accumulated.
+        quant.scale_grads(model)
     if counters is not None:
         #: The STE backward is the proof that the ternary forward was trained, not a
         #: dense read under a ternary name. Read after backward, where it is produced.

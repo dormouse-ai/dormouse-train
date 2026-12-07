@@ -17,9 +17,12 @@ def load(path: Path) -> list[dict[str, Any]]:
 def last_counters(events: list[dict[str, Any]], step: int) -> dict[str, Any] | None:
     best: dict[str, Any] | None = None
     for event in events:
-        if event.get("kind") == "counters" and isinstance(event.get("step"), int):
-            if event["step"] <= step:
-                best = event
+        if (
+            event.get("kind") == "counters"
+            and isinstance(event.get("step"), int)
+            and event["step"] <= step
+        ):
+            best = event
     return best
 
 
@@ -70,7 +73,6 @@ def main() -> int:
         e.get("param_clip_worst") for e in evals if e.get("param_clip_worst") is not None
     ]
     scale_max: dict[str, dict[str, float]] = {}
-    pre_clip: dict[str, float] = {}
     for event in scale:
         factor = max(1.0, float(event["grad_norm"]) / 1.0)
         for name, value in event["scales"].items():
@@ -116,7 +118,18 @@ def main() -> int:
         "counters_1000": last_counters(events, 1000),
         "counters_final": counters[-1] if counters else None,
         "starts": [
-            {k: s.get(k) for k in ("start_step", "tokens", "corpus", "lowbit_mode", "activation_store", "param_clip", "weight_average")}
+            {
+                k: s.get(k)
+                for k in (
+                    "start_step",
+                    "tokens",
+                    "corpus",
+                    "lowbit_mode",
+                    "activation_store",
+                    "param_clip",
+                    "weight_average",
+                )
+            }
             for s in starts
         ],
         "continuity": continuity,

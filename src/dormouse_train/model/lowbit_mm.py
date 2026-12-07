@@ -381,7 +381,7 @@ class _LowBitLinear(torch.autograd.Function):
     @staticmethod
     def backward(ctx: Any, grad: torch.Tensor) -> tuple[Any, ...]:
         """The dense products: `g·W` for the input and `gᵀ·x` for the weight."""
-        from .quant import note_ste_backward
+        from .quant import deferred, note_ste_backward
 
         note_ste_backward()
         x, code, scale = ctx.saved_tensors
@@ -393,10 +393,19 @@ class _LowBitLinear(torch.autograd.Function):
         dt = g.t() @ xf.to(g.dtype)
         #: One bf16 multiply and a fused fp32-accumulating reduction. The fp32 pair of
         #: casts this replaces was four weight-sized kernels per projection.
-        dscale = torch.sum(dt * code.to(dt.dtype), dtype=torch.float32).to(scale.dtype)
+        dscale = None if deferred() else torch.sum(dt * code.to(dt.dtype), dtype=torch.float32)
         if ctx.transpose:
             dt = dt.t()
-        return dx, dt.to(code.dtype), dscale.reshape(scale.shape), None, None, None, None, None
+        return (
+            dx,
+            dt.to(code.dtype),
+            None if dscale is None else dscale.to(scale.dtype).reshape(scale.shape),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
 
 
 def _matmul(

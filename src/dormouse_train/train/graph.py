@@ -214,6 +214,7 @@ class GraphStep:
         self.lowbit_totals: dict[str, int] = {}
         self._code_builds = 0
         self.codes_per_replay = 0
+        self.scales_per_replay = 0
         self._fp4_store = False
         if counters is not None:
             counters.enable(
@@ -259,7 +260,11 @@ class GraphStep:
         with torch.autocast(device_type="cuda", dtype=torch.bfloat16), self.hooks():
             loss = self.model.loss(self.x, self.y)
         self._fp4_store = self.model.fp4_store_used
-        loss.backward()  # type: ignore[no-untyped-call]
+        with quant.deferred_scale():
+            loss.backward()  # type: ignore[no-untyped-call]
+            #: One `_foreach_mul` and one `_foreach_powsum` for every ternarised weight's
+            #: scale, after the backward has summed each shadow's uses.
+            self.scales_per_replay = quant.scale_grads(self.model)
         #: The replay cannot branch on the loss, so the guard is arithmetic: every
         #: gradient is made finite and then scaled by 1 or 0. `0 * nan` would still be
         #: nan, which is why the scrub comes first.

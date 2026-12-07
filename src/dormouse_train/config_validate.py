@@ -54,6 +54,15 @@ def validate(config: Config) -> None:
             f"model.activation_store={model.activation_store!r} needs "
             "train.grad_checkpoint=true: there is no checkpointed segment to store"
         )
+    if model.activation_store == "fp4" and train.param_clip == 0.0:
+        #: Measured: the four-bit store puts a 1.36e33 gradient on `beta.scale`, and the
+        #: global norm cannot separate it from the other parameters. The cap is what makes
+        #: the store finite; without it the run is a silent countdown to a NaN.
+        raise ValueError(
+            "model.activation_store='fp4' needs train.param_clip > 0: without the "
+            "per-parameter cap the KDA beta scale spikes six orders above every other "
+            "gradient; set param_clip = 4.0, or use activation_store = 'bf16'"
+        )
     if train.pack_docs < 1:
         raise ValueError(f"train.pack_docs must be >= 1, got {train.pack_docs}")
     if train.pack_docs > 1:

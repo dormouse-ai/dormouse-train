@@ -12,6 +12,7 @@ from dormouse_core.errors import LoudError
 from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.train.checkpoint import VERSION, Checkpoint, load, realign_optimizer, save
+from dormouse_train.train.gradclip import PerParamClip
 
 SMALL = ModelConfig(
     layers=1,
@@ -151,6 +152,44 @@ def test_a_checkpoint_loads_with_the_safe_loader(tmp_path: Path) -> None:
     payload = torch.load(path, map_location="cpu", weights_only=True)
     assert payload["step"] == 3
     assert all(not hasattr(value, "read_text") for value in payload["config"].values())
+
+
+def test_the_gradient_clip_state_is_in_the_checkpoint(tmp_path: Path) -> None:
+    """The decaying reference and the counters, not only the weights, must round trip."""
+    torch.manual_seed(3)
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    clip = PerParamClip(model.parameters(), multiple=2.0)
+    parameter = next(model.parameters())
+    parameter.grad = torch.full_like(parameter, 2.0)
+    clip()
+    parameter.grad = torch.full_like(parameter, 100.0)
+    clip()
+    assert int(clip.scaled) == 1
+
+    path = save(
+        tmp_path / "ckpt.pt",
+        model=model,
+        optimizer=optimizer,
+        step=2,
+        config=tiny_config(tmp_path),
+        clip=clip.state(),
+    )
+    checkpoint = load(path)
+    assert checkpoint.param_clip is not None
+
+    restored = PerParamClip(model.parameters(), multiple=2.0)
+    restored.load_state(checkpoint.param_clip)
+    moved = [
+        (before, after)
+        for before, after in zip(clip.average, restored.average, strict=True)
+        if before is not None
+    ]
+    assert moved, "the clipped parameter's reference did not travel"
+    for before, after in moved:
+        assert after is not None
+        assert torch.equal(before, after)
+    assert int(restored.scaled) == int(clip.scaled)
 
 
 def test_realigning_restores_name_order(tmp_path) -> None:

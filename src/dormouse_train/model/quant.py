@@ -36,10 +36,12 @@ from . import lowbit_mm, packed, scalars
 __all__ = [
     "NativeTernaryLinear",
     "cached_ternarized",
+    "deferred_scale",
     "native_ternarize",
     "note_ste_backward",
     "prepare",
     "scale_for_rms",
+    "scale_grads",
     "set_code_cache",
     "take_ste_backward",
     "ternarized",
@@ -52,6 +54,11 @@ _ste_backward = 0
 #: Reuse one ternary code per weight across the scan's slices. Off while a CUDA graph
 #: records, because the captured step has to contain the code kernels it replays.
 _code_cache = True
+
+#: Whether the scale gradient is deferred to `scale_grads` after the backward. Every
+#: ternarised matrix is the same operation on a different shape, so the per-weight
+#: `(grad·code).sum()` is one `_foreach_mul` plus one `_foreach_powsum` for all of them.
+_deferred = False
 
 #: Decision boundary for the ternary code. `absmean` is BitNet's, `gaussian` is the
 #: MSE-optimal boundary for a Gaussian weight, measured at +1.5 dB SQNR on our matrices.
@@ -129,11 +136,15 @@ class _TernarySTE(torch.autograd.Function):
         ctx.save_for_backward(inputs[2])
 
     @staticmethod
-    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, None]:
+    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None, None]:
         """Pass `grad` to the shadow unchanged and `Σ grad·code` to the learnable scale."""
         global _ste_backward
         _ste_backward += 1
         (code,) = ctx.saved_tensors
+        if _deferred:
+            #: `scale_grads` reads the accumulated shadow instead of this use's grad: the
+            #: sum is linear, so the total over every use is the same number.
+            return grad, None, None
         return grad, (grad * code).sum(), None
 
 
@@ -257,6 +268,69 @@ def note_ste_backward() -> None:
     """Record one straight-through backward issued outside this module."""
     global _ste_backward
     _ste_backward += 1
+
+
+class deferred_scale:
+    """Defer every ternary scale gradient to one batched pass after the backward.
+
+    A training step has 42 of these, all the same operation on different shapes. Done
+    inside each autograd node, every use is two weight-sized kernels on the critical
+    path; done here, the whole set is `_foreach_mul` plus `_foreach_powsum` and the
+    shadow's gradient has already summed the uses, so the work is the same number and
+    the launches are two.
+    """
+
+    def __enter__(self) -> None:
+        """Turn the deferral on for the backward inside this block."""
+        global _deferred
+        _deferred = True
+
+    def __exit__(self, *exc: object) -> None:
+        """Restore the per-node path: anything outside a step keeps its own gradient."""
+        global _deferred
+        _deferred = False
+
+
+def deferred() -> bool:
+    """Whether a backward should leave the scale gradient to `scale_grads`."""
+    return _deferred
+
+
+def scale_grads(model: nn.Module) -> int:
+    """Compute every ternary scale's gradient in two launches; return how many.
+
+    `Σ_uses grad·code` is `(Σ_uses grad)·code` because the sum is linear, so the
+    shadow's accumulated gradient already carries every use and this pass reads it
+    once. The code is the fp32 one `prepare` built for the step; a weight whose code
+    is missing (eager, code cache off) rebuilds it here rather than going stale.
+    """
+    shadows: list[torch.Tensor] = []
+    grads: list[torch.Tensor] = []
+    scales: list[torch.Tensor] = []
+    codes: list[torch.Tensor] = []
+    for module in model.modules():
+        for slot, (shadow, scale) in getattr(module, "_code_slots", {}).items():
+            if shadow.grad is None:
+                continue
+            entry = module.__dict__.get("_codes", {}).get(slot)
+            fresh = (
+                entry is not None
+                and entry[0] is shadow
+                and entry[1] == shadow._version
+                and entry[2] == _THRESHOLD_MODE
+            )
+            shadows.append(shadow)
+            grads.append(shadow.grad)
+            scales.append(scale)
+            codes.append(entry[3] if fresh else ternary_codes(shadow))
+    if not shadows:
+        return 0
+    with torch.no_grad():
+        products = torch._foreach_mul(grads, codes)
+        values = torch._foreach_powsum(products, 1.0)
+    for scale, value in zip(scales, values, strict=True):
+        scale.grad = value.reshape(scale.shape)
+    return len(shadows)
 
 
 def take_ste_backward() -> int:

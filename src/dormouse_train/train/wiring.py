@@ -1,0 +1,142 @@
+"""The counters that prove each enabled mechanism ran, and the steering hook.
+
+Four times this project shipped a mechanism that was parsed and inert, so a flag is not
+evidence. Every enabled path gets a named counter and the first step raises `MissingReport`
+if it never fires. The wiring is one function over the built model, apart from the loop
+that steps it; the loop only calls `counters.check()`.
+"""
+
+from __future__ import annotations
+
+import torch
+from dormouse_core.counters import Counters
+from dormouse_core.errors import LoudError
+
+from ..config import Config
+from ..model import fused, lowbit_mm
+from ..model.model import DormouseModel
+from .gradclip import PerParamClip
+from .steering import HallucinationSteering
+
+__all__ = ["wire"]
+
+
+def wire(
+    config: Config,
+    model: DormouseModel,
+    *,
+    engine: str,
+    clip: PerParamClip | None,
+    device: torch.device,
+) -> Counters:
+    """Enable the counter every configured mechanism must report on."""
+    counters = Counters()
+    if config.model.slot_bits:
+        counters.enable(
+            "slot_read",
+            counter="slot_read",
+            why="a forward with slots must read one per position",
+        )
+        if config.model.slot_corpus_write:
+            counters.enable(
+                "slot_write",
+                counter="slot_written",
+                why="arm C refreshes a slice of the table from every batch",
+            )
+    #: Enabled on every path: the guard is the only thing that keeps one bad batch
+    #: from poisoning the moments, and a silent guard is no better than none.
+    counters.enable(
+        "nan_guard",
+        counter="nan_check",
+        why="the finite-loss check must run on every step; nan_guard itself only "
+        "fires on a bad batch",
+    )
+    if config.model.hbit_bits:
+        counters.enable(
+            "hbit",
+            counter="hbit_act",
+            why="the rotated INT4 activation path must run in every block",
+        )
+    if config.model.weight_qat in ("ternary_native", "int4_native"):
+        counters.enable(
+            config.model.weight_qat,
+            counter="ternary_ste_bwd",
+            why="the quantised read must train through its straight-through estimator",
+        )
+    if config.train.grad_checkpoint:
+        counters.enable(
+            "grad_checkpoint",
+            counter="ckpt_blocks",
+            why="each block is recomputed in the backward",
+        )
+    if clip is not None:
+        counters.enable(
+            "param_clip",
+            counter="param_clip",
+            why="every step caps each parameter against its own recent maximum",
+        )
+    if lowbit_mm.enabled() and config.model.weight_qat in ("ternary_native", "int4_native"):
+        counters.enable(
+            "lowbit",
+            counter="lowbit_calls",
+            why="the config names nvfp4 for the ternary projections' forward GEMM",
+        )
+    if config.model.weight_qat in ("ternary_native", "int4_native") and (
+        config.train.cuda_graph or lowbit_mm.enabled() or not config.train.grad_checkpoint
+    ):
+        counters.enable(
+            "code_cache",
+            counter="code_builds",
+            why="one code build per weight per step, not one per projection call",
+        )
+    if (
+        config.model.activation_store != "bf16"
+        and config.train.grad_checkpoint
+        and config.model.loop_passes > 1
+    ):
+        counters.enable(
+            "activation_store",
+            counter="fp4_act_store",
+            why="the checkpointed loop segment stores four-bit activations",
+        )
+    if config.model.sleep_chunks > 1:
+        counters.enable(
+            "sleep",
+            counter="sleep_fwd",
+            why="every chunk of the window must run the stack and carry the state",
+        )
+    if engine == "AdamW8Bit":
+        # The torch 8-bit engine reports its own step; `optim_steps` is every
+        # optimizer's count and cannot prove this one ran. bitsandbytes owns its
+        # step and is journaled through `optimizer_engine` instead.
+        counters.enable(
+            "adamw8bit",
+            counter="eightbit_steps",
+            why="the moments are quantised every step instead of kept in fp32",
+        )
+    if device.type == "cuda" and fused.available():
+        counters.enable(
+            "fused",
+            counter=fused.kernel_counter() or "fused_norm_bwd",
+            why="the Triton path is on; zero would mean the kernel never ran",
+        )
+    steering: HallucinationSteering | None = None
+    if config.antihalluc.hallucination_steering:
+        calibration = config.antihalluc.calibration
+        if calibration is None:
+            raise LoudError(
+                "hallucination_steering is on but calibration is missing",
+                "config validation should have refused this; fix the config loader",
+            )
+        steering = HallucinationSteering.from_npz(
+            calibration,
+            strength=config.antihalluc.steering_strength,
+            counters=counters,
+        )
+        steering.attach(model, layer=config.antihalluc.steering_layer)
+        counters.enable(
+            "hallucination_steering",
+            counter=HallucinationSteering.COUNTER,
+            why="the hook must fire on every forward it steers",
+        )
+    return counters

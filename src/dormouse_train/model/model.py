@@ -45,12 +45,11 @@ import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch import nn
-from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from ..config import ModelConfig, expand_pattern, switch_deepest
-from . import actstore, embed, hbit, local, loops, scan, tape
-from .block import INIT_STD, Block, RMSNorm
+from . import actstore, embed, hbit, local, loops, passes, scan, tape
+from .block import Block, RMSNorm
 from .delta import DeltaExperts, load_balance_loss
 from .loops import LoopGates
 from .loss import LOSS_CHUNK
@@ -59,34 +58,9 @@ from .model_loss import LossMixin
 from .mor import MoRRouter, run_mor
 from .slots import SlotMemory
 from .token_merge import MergeState, TokenMerge
+from .vision import Projector
 
 __all__ = ["DormouseModel", "Projector"]
-
-#: Two public classes: the stack and the interface that feeds vision features into it.
-__concepts__ = ("Projector", "DormouseModel")
-
-
-class Projector(nn.Module):
-    """Two-layer MLP from a `[placeholder; vision feature]` pair into the stream.
-
-    Both halves are `d_model` wide, so the input is `2·d_model` and the output is the
-    `d_model` written where the placeholder token sat. The encoder itself is not part
-    of this stack: features arrive from outside, so the interface holds no vision
-    weights until one is chosen.
-    """
-
-    def __init__(self, d_model: int) -> None:
-        """Build the two bias-free projections, drawn like the block's projections."""
-        super().__init__()
-        self.d_model = d_model
-        self.inp = nn.Linear(2 * d_model, d_model, bias=False)
-        self.out = nn.Linear(d_model, d_model, bias=False)
-        nn.init.normal_(self.inp.weight, std=INIT_STD)
-        nn.init.normal_(self.out.weight, std=INIT_STD)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """`x [batch, vision_tokens, 2·d_model]` → `[batch, vision_tokens, d_model]`."""
-        return cast(torch.Tensor, self.out(F.silu(self.inp(x))))
 
 
 class DormouseModel(LossMixin, nn.Module):
@@ -490,7 +464,7 @@ class DormouseModel(LossMixin, nn.Module):
                 if self.mor:
                     h = self._run_mor(h, counters, on_pass)
                 elif self.config.loop_depth_cascade:
-                    h = loops.run_cascade(self, h, counters, on_pass)
+                    h = passes.run_cascade(self, h, counters, on_pass)
                 else:
                     h = loops.run_loop(self, h, counters, on_pass)
         if merge_state is not None and self.token_merge is not None:

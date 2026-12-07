@@ -40,6 +40,11 @@ __all__ = ["PerParamClip"]
 _EPS = 1e-30
 
 
+def _as_int(value: object) -> int:
+    """A counter saved by an older payload may be absent; anything else must be an int."""
+    return value if isinstance(value, int) else 0
+
+
 class PerParamClip:
     """Cap each parameter's gradient at `multiple` times its own running maximum.
 
@@ -99,11 +104,15 @@ class PerParamClip:
         return self.worst
 
     def state(self) -> dict[str, object]:
-        """The averages as plain tensors, for a checkpoint that must keep its ceilings."""
+        """The averages and counters, for a checkpoint that must keep its ceilings."""
         return {
             "multiple": self.multiple,
             "decay": self.decay,
             "average": [None if value is None else value.cpu() for value in self.average],
+            #: Cumulative over the run, so the journal's per-eval count keeps climbing
+            #: across a resume instead of restarting at zero.
+            "scaled": int(self.scaled),
+            "calls": int(self.calls),
         }
 
     def load_state(self, values: dict[str, object]) -> None:
@@ -115,3 +124,5 @@ class PerParamClip:
             None if value is None else value.to(self.parameters[index].device)
             for index, value in enumerate(averages)
         ]
+        self.scaled.fill_(_as_int(values.get("scaled")))
+        self.calls.fill_(_as_int(values.get("calls")))

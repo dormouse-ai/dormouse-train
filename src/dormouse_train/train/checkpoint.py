@@ -57,6 +57,10 @@ class Checkpoint:
     #: megabyte. A rebuild in place keeps the path and changes every window, so a path is not
     #: an identity.
     corpus: dict[str, Any] | None = None
+    #: The per-parameter cap's decaying references and counters. Without them a resume
+    #: re-seeds every ceiling from the first step's own peak, which is a clip that is off
+    #: for one step and a different reference afterwards.
+    param_clip: dict[str, Any] | None = None
 
 
 def corpus_stamp(path: str | Path) -> dict[str, Any]:
@@ -85,6 +89,7 @@ def save(
     config: Config,
     corpus: dict[str, Any] | None = None,
     average: dict[str, Any] | None = None,
+    clip: dict[str, Any] | None = None,
 ) -> Path:
     """Write `ckpt.pt`, creating its directory; return the path written."""
     target = Path(path)
@@ -106,6 +111,9 @@ def save(
         #: What the run was reading. A rebuild in place keeps the path, so the path is not an
         #: identity: without this a resumed run silently reads a different data set.
         "corpus": corpus,
+        #: The cap's references. A resume that dropped them would train with a different
+        #: clip on step N than the interrupted run would have used.
+        **({"param_clip": clip} if clip is not None else {}),
     }
     # Write beside the target, then rename: a crash mid-write leaves the previous
     # checkpoint whole instead of a truncated file the run cannot resume from.
@@ -206,6 +214,7 @@ def load(path: str | Path) -> Checkpoint:
         config=cast(dict[str, Any], raw["config"]),
         model=cast(dict[str, Any], raw["model"]),
         model_avg=cast(dict[str, Any] | None, raw.get("model_average")),
+        param_clip=cast(dict[str, Any] | None, raw.get("param_clip")),
         optimizer=cast(dict[str, Any], raw["optimizer"]),
     )
 

@@ -1,0 +1,82 @@
+# The production recipe: every measured mechanism on, and the one that is not free
+# named with its price. The body is the 17.8M loop model (3 shared blocks, pure form,
+# RMSNorm between applications) on the hard-code corpus.
+#
+# lowbit_mode = "nvfp4" is deliberate, not an oversight. Measured at 17.8M over 200
+# steps: 2.92420 BPB against bf16's 2.91237, so +0.0118 BPB, at parity tokens/s.
+# The GEMM alone is 6.4x bf16 at throughput shapes (590 against 92 TFLOPS), and the
+# projection share is why it stays on: at 1B active the GEMM is the step.
+[model]
+embed_rank = 128
+layers = 3
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+#: The four-bit forward GEMM. The measured cost is in the header; the flag stays so a
+#: control run can set lowbit_mode = "off" without touching anything else.
+lowbit_mode = "nvfp4"
+#: The checkpointed loop segment stores E2M1 codes plus a bf16 scale per 32 values.
+#: It needs param_clip below: the KDA beta scale spiked without it.
+activation_store = "fp4"
+ffn_tsct_rank = 256
+#: Six passes instead of twelve: 2.08x for +0.006 BPB, measured on this body.
+loop_passes = 6
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_no_skip = true
+loop_form = "pure"
+#: The RMSNorm that pins the pure map's spread at one: drift 1e6 -> 1 at 0 BPB.
+loop_pure_norm = true
+loop_spectral = 0.9
+delta_experts = 32
+delta_rank = 32
+#: The full-loop segment cannot keep a per-pass graph; the six-pass measurement is the
+#: one this config runs.
+loop_loss_weight = 0.0
+loop_agree_stop = 1.0
+loop_scan = false
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 6_144_000
+batch = 1
+lr = 6.25e-5
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/e2e_lr_eager"
+eval_batches = 8
+eval_every = 100
+ckpt_every = 100
+grad_clip = 1.0
+bytes_per_token = 3.7401919115
+#: The segment checkpoint is what makes the four-bit activation store possible.
+grad_checkpoint = true
+#: 4.8-12x over the eager step, and the captured step contains the code and quantiser
+#: kernels, so the ternary cache is one build per replay rather than one per call.
+cuda_graph = false
+#: Four documents end to end. The measured arm is eight documents (5.8x tokens/s
+#: against pack_docs = 1), but eight at seq 2048 plus the captured full-loop segment
+#: needs more than the 16 GB card has beside a co-tenant; four still packs the window
+#: and runs. Raise it on a card with the headroom.
+pack_docs = 1
+#: Each parameter is capped at four times its own decaying maximum, before the global
+#: norm. Measured 0 BPB and 5.13 -> 4.05 GiB, and it is what lets the fp4 store run.
+param_clip = 4.0
+param_clip_decay = 0.99
+#: The save keeps the exponential average: -0.0183 BPB against the newest checkpoint.
+weight_average = 0.995
+weight_average_start = 0.5

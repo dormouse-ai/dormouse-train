@@ -156,6 +156,40 @@ def test_resume_drops_steps_the_journal_already_recorded(tmp_path: Path) -> None
     assert [r["step"] for r in records(config) if r["kind"] == "step"] == [0, 1, 2, 3]
 
 
+def test_a_resume_restores_the_gradient_clip(tmp_path: Path) -> None:
+    """The cap's decaying reference is state: a resume that dropped it is a different run.
+
+    With a cap this tight every step after the first is clipped, so a resume that
+    re-seeds the reference from its own peak makes the third step unclipped and the
+    trajectories diverge immediately.
+    """
+    full = tiny_config(tmp_path, name="full")
+    split = tiny_config(tmp_path, name="split")
+    tight = 1e-6
+    full = dataclasses.replace(full, train=dataclasses.replace(full.train, param_clip=tight))
+    split = dataclasses.replace(split, train=dataclasses.replace(split.train, param_clip=tight))
+
+    Trainer(full, steps=4, device="cpu").run()
+    Trainer(split, steps=2, device="cpu").run()
+    Trainer(split, steps=4, device="cpu", resume=True).run()
+
+    assert step_losses(split) == pytest.approx(step_losses(full), abs=1e-6)
+
+
+def test_a_resume_refuses_a_checkpoint_without_clip_state(tmp_path: Path) -> None:
+    """An older checkpoint has no ceilings; resuming it silently restarts the cap."""
+    config = tiny_config(tmp_path, steps=2)
+    Trainer(config, steps=2, device="cpu").run()
+
+    path = config.train.out / "ckpt.pt"
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    payload.pop("param_clip", None)
+    torch.save(payload, path)
+
+    with pytest.raises(LoudError, match="holds no gradient-clip state"):
+        Trainer(config, steps=4, device="cpu", resume=True).run()
+
+
 def test_the_graph_arm_uses_the_eager_adamw_betas(tmp_path: Path) -> None:
     """The captured optimizer must be the eager rule, not a second set of betas."""
     torch.manual_seed(3)

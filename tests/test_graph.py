@@ -143,6 +143,60 @@ def _parity(config: ModelConfig, steps: int) -> None:
 
 @needs_cuda
 @pytest.mark.gpu
+def test_a_captured_replay_rebuilds_the_four_bit_pack_for_each_batch() -> None:
+    """A version counter is frozen inside a graph; the pack must be a kernel, not a cache.
+
+    The four-bit activation pack is cached on `id(x)` and `x._version`. During capture
+    the Python runs once, so the cache decides then; across a replay nothing runs. That
+    is only safe when the quantiser kernel was recorded in the graph. Three different
+    batches would be identical losses if the capture had frozen one batch's codes, and
+    the weight-scale table would stay a capture-time snapshot if its fill kernel were
+    missing.
+    """
+    from dormouse_train.model import lowbit_mm
+
+    lowbit_mm.set_mode("fp4")
+    try:
+        config = dataclasses.replace(HYBRID, weight_qat="ternary_native")
+        eager_model, eager_optimizer = _pair(21, config)
+        graph_model, graph_optimizer = _pair(21, config)
+        graph = GraphStep(
+            graph_model,
+            graph_optimizer,
+            batch=BATCH,
+            seq_len=config.seq_len,
+            clip=1.0,
+            device=DEVICE,
+        )
+        losses = []
+        #: Without this the whole test could pass on the dense read under an fp4 name.
+        assert graph.lowbit_per_replay.get("fp4", 0) > 0
+        for seed in (31, 32, 33):
+            x, y = _batch(seed, config)
+            want = train_step(eager_model, eager_optimizer, x.to(DEVICE), y.to(DEVICE), clip=1.0)
+            got = graph.step(x, y, lr=LR)
+            assert got.loss == pytest.approx(want.loss, abs=1e-5), (
+                f"replay on batch {seed} did not recompute its pack"
+            )
+            losses.append(got.loss)
+        assert len(set(round(value, 6) for value in losses)) == 3
+
+        #: Zero every learned scale after capture. A `scale_b` table rebuilt inside the
+        #: graph reads the new value; a table frozen at capture does not move.
+        before = graph.step(*_batch(34, config), lr=LR).loss
+        with torch.no_grad():
+            for name, parameter in graph_model.named_parameters():
+                if name.endswith(("scale", "scale_u", "scale_v")):
+                    parameter.zero_()
+        after = graph.step(*_batch(34, config), lr=LR).loss
+        assert abs(after - before) > 1e-2, "the fp4 weight scale is frozen in the graph"
+    finally:
+        lowbit_mm.set_mode("off")
+        lowbit_mm.set_stats(False)
+
+
+@needs_cuda
+@pytest.mark.gpu
 def test_the_captured_step_matches_the_eager_step() -> None:
     """The dense GQA baseline, three steps."""
     _parity(SMALL, 3)

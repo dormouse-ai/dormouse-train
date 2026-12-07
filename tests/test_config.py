@@ -18,12 +18,15 @@ def write_config(
     weight_qat: str | None = None,
     ffn_tsct_rank: int | None = None,
     loop: dict[str, object] | None = None,
+    model: dict[str, object] | None = None,
+    train: dict[str, object] | None = None,
+    grad_checkpoint: bool = False,
 ) -> Path:
     """Write a complete config whose data paths exist."""
-    train = tmp_path / "train.bin"
+    train_path = tmp_path / "train.bin"
     heldout = tmp_path / "heldout.bin"
     tokenizer = tmp_path / "tokenizer.json"
-    train.write_bytes(b"\0" * 16)
+    train_path.write_bytes(b"\0" * 16)
     heldout.write_bytes(b"\0" * 16)
     tokenizer.write_text("{}", encoding="utf-8")
     extra = ""
@@ -34,6 +37,13 @@ def write_config(
     for key, value in (loop or {}).items():
         rendered = str(value).lower() if isinstance(value, bool) else value
         extra += f"{key} = {rendered}\n"
+    for key, value in (model or {}).items():
+        rendered = str(value).lower() if isinstance(value, bool) else value
+        extra += f"{key} = {rendered}\n"
+    train_extra = ""
+    for key, value in (train or {}).items():
+        rendered = str(value).lower() if isinstance(value, bool) else value
+        train_extra += f"{key} = {rendered}\n"
     config = tmp_path / "config.toml"
     config.write_text(
         f"""
@@ -48,7 +58,7 @@ vocab = {vocab}
 seq_len = {seq_len}
 {extra}
 [data]
-train = "{train}"
+train = "{train_path}"
 heldout = "{heldout}"
 tokenizer = "{tokenizer}"
 dtype = "uint16"
@@ -67,12 +77,34 @@ eval_every = 500
 ckpt_every = 500
 grad_clip = 1.0
 bytes_per_token = 4.5
-grad_checkpoint = false
-init_from = "base.pt"
+grad_checkpoint = {str(grad_checkpoint).lower()}
+{train_extra}init_from = "base.pt"
 """,
         encoding="utf-8",
     )
     return config
+
+
+def test_the_four_bit_activation_store_needs_the_parameter_clip(tmp_path: Path) -> None:
+    """The store is what spikes `beta.scale`; without the cap it is a countdown to NaN."""
+    path = write_config(
+        tmp_path,
+        model={"activation_store": '"fp4"'},
+        train={"param_clip": 0.0},
+        grad_checkpoint=True,
+    )
+    with pytest.raises(ValueError, match=r"needs train\.param_clip"):
+        load_config(path)
+
+
+def test_the_four_bit_store_is_accepted_with_the_cap(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        model={"activation_store": '"fp4"'},
+        train={"param_clip": 4.0},
+        grad_checkpoint=True,
+    )
+    assert load_config(path).model.activation_store == "fp4"
 
 
 def test_the_depth_cascade_parses(tmp_path: Path) -> None:

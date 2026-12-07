@@ -12,7 +12,7 @@ singular value unchanged.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -35,10 +35,20 @@ def spectral_norm(weight: torch.Tensor, iters: int = 8) -> float:
 
 
 class SpectrumBound:
-    """Rescale the looped blocks after every optimizer step so the chain stays contractive."""
+    """Rescale the looped blocks after every optimizer step so the chain stays contractive.
+
+    THE MATRIX MEASURED IS THE ONE THE FORWARD READS. A quantised projection reads
+    `scale · code(shadow)`, and a ternary code is invariant under a uniform rescale of
+    the shadow (`round(f·w / mean|f·w|) == round(w / mean|w|)`). Capping `weight` alone
+    therefore left every read exactly where it was: on `weight_qat=ternary_native` the
+    bound was inert, at 0 change to the function. A factorised projection reads
+    `(scale_u · code_u) @ (scale_v · code_v)`; its factors are not `nn.Linear`, so the
+    FFN, most of the loop's parameters, was never collected. Both enter the same
+    projection now, through the tensor the forward multiplies.
+    """
 
     def __init__(self, blocks: Any, target: float = 0.95) -> None:
-        """Keep the blocks to normalise and the per-matrix cap they must respect."""
+        """Keep the matrices to normalise and the per-matrix cap they must respect."""
         if not (0.0 < target <= 1.0):
             raise ValueError(f"spectral target must be in (0, 1], got {target}")
         self.modules: list[nn.Linear] = [
@@ -47,41 +57,117 @@ class SpectrumBound:
             for module in block.modules()
             if isinstance(module, nn.Linear) and module.weight.dim() == 2
         ]
-        if not self.modules:
+        #: A factor pair is one projection: capping each factor's read at `target` bounds
+        #: the product by `target²`, so the looped FFN contracts too.
+        self.factors: list[tuple[Any, str]] = [
+            (module, slot)
+            for block in blocks
+            for module in block.modules()
+            if _factor_module(module)
+            for slot in ("u", "v")
+        ]
+        if not self.modules and not self.factors:
             raise ValueError("no linear layers in the looped blocks to bound")
         self.target = target
-        #: One padded batch: the per-matrix loop issued about 900 aten calls per step.
-        self.rows = max(module.weight.shape[0] for module in self.modules)
-        self.cols = max(module.weight.shape[1] for module in self.modules)
-        self._padded: torch.Tensor | None = None
-        self._starts: torch.Tensor | None = None
+        #: One padded batch per read shape: a per-matrix loop issued about 900 aten calls
+        #: per step, and one common shape would size the FFN factors at the full product.
+        self._buffers: dict[tuple[tuple[int, int], int], tuple[torch.Tensor, torch.Tensor]] = {}
+        first_module: Any = self.modules[0] if self.modules else self.factors[0][0]
+        first_slot: str | None = None if self.modules else self.factors[0][1]
+        self._reference = (
+            getattr(first_module, first_slot) if first_slot is not None else first_module.weight
+        )
+
+    def _shape(self, module: Any, slot: str | None) -> tuple[int, int]:
+        """Return the shape of the matrix this forward actually reads."""
+        tensor = getattr(module, slot) if slot is not None else module.weight
+        return int(tensor.shape[0]), int(tensor.shape[1])
+
+    @staticmethod
+    def _read(module: Any, slot: str | None) -> torch.Tensor:
+        """The matrix the forward multiplies, detached, never the ternary shadow."""
+        from ..model import quant
+
+        if slot is not None:
+            shadow: torch.Tensor = getattr(module, slot)
+            if getattr(module, "bits", 0) == 4:
+                from ..model.hbit import quantize_int4
+
+                return quantize_int4(shadow).detach()
+            scale = getattr(module, "scale_" + slot, None)
+            if scale is None:
+                return shadow.detach()
+            return cast(torch.Tensor, (quant.ternary_codes(shadow) * scale).detach())
+        if isinstance(module, quant.NativeTernaryLinear):
+            return (quant.ternary_codes(module.weight) * module.scale).detach()
+        return cast(torch.Tensor, module.weight.detach())
+
+    @staticmethod
+    def _rescale(module: Any, slot: str | None, factor: torch.Tensor) -> None:
+        """Shrink the read by `factor`; a factor pair takes the square root on each side."""
+        if slot is not None:
+            root = factor.sqrt()
+            getattr(module, slot).mul_(root)
+            scale = getattr(module, "scale_" + slot, None)
+            if scale is not None:
+                scale.mul_(root)
+            return
+        module.weight.mul_(factor)
+        #: The ternary read is `scale · code`; without touching the scale the cap would
+        #: rescale only the shadow and the forward would not move.
+        scale = getattr(module, "scale", None)
+        if scale is not None:
+            scale.mul_(factor)
+
+    def _padded(self, shape: tuple[int, int], count: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """One zero-padded batch and start vectors for `count` reads of `shape`."""
+        key = (shape, count)
+        cached = self._buffers.get(key)
+        if cached is None:
+            rows, cols = shape
+            cached = (
+                self._reference.new_zeros((count, rows, cols)),
+                self._reference.new_zeros((count, cols, 1)),
+            )
+            self._buffers[key] = cached
+        return cached
 
     def step(self) -> int:
-        """Project every weight back inside the bound; return how many were rescaled."""
+        """Project every looped matrix back inside the bound; return how many moved."""
         aim = self.target * 0.95
+        groups: dict[tuple[int, int], list[tuple[Any, str | None]]] = {}
+        for module in self.modules:
+            groups.setdefault(self._shape(module, None), []).append((module, None))
+        for module, factor_slot in self.factors:
+            groups.setdefault(self._shape(module, factor_slot), []).append((module, factor_slot))
+        touched = 0
         with torch.no_grad():
-            first = self.modules[0].weight
-            if self._padded is None or self._padded.device != first.device:
-                self._padded = first.new_zeros((len(self.modules), self.rows, self.cols))
-                self._starts = first.new_zeros((len(self.modules), self.cols, 1))
-            padded, starts = self._padded, self._starts
-            assert starts is not None
-            for index, module in enumerate(self.modules):
-                weight = module.weight
-                padded[index, : weight.shape[0], : weight.shape[1]].copy_(weight)
-                #: The same draws, in the scalar path's order: only the batching differs.
-                vector = torch.randn(weight.shape[1], 1, device=weight.device, dtype=weight.dtype)
-                starts[index, : weight.shape[1]].copy_(vector / (vector.norm() + 1e-12))
-            for _ in range(8):
-                starts = torch.bmm(padded, starts)
-                starts = torch.bmm(padded.transpose(1, 2), starts)
-                norm = starts.norm(dim=(1, 2), keepdim=True)
-                starts = starts / (norm + 1e-12)
-            norms = norm.sqrt().reshape(-1)
-            hot = norms > aim
-            #: Scaling by one is exact, so the branch is arithmetic: an `if` would sync.
-            factor = torch.where(hot, aim / norms, torch.ones_like(norms))
-            for module, scale in zip(self.modules, factor, strict=True):
-                module.weight.mul_(scale)
-            touched = int(hot.sum())
+            for shape, members in groups.items():
+                padded, starts = self._padded(shape, len(members))
+                for index, (module, member_slot) in enumerate(members):
+                    padded[index, : shape[0], : shape[1]].copy_(self._read(module, member_slot))
+                    #: The same draws, in the scalar path's order: only the batching differs.
+                    vector = torch.randn(
+                        shape[1], 1, device=self._reference.device, dtype=self._reference.dtype
+                    )
+                    starts[index, : shape[1]].copy_(vector / (vector.norm() + 1e-12))
+                for _ in range(20):
+                    starts = torch.bmm(padded, starts)
+                    starts = torch.bmm(padded.transpose(1, 2), starts)
+                    norm = starts.norm(dim=(1, 2), keepdim=True)
+                    starts = starts / (norm + 1e-12)
+                norms = norm.sqrt().reshape(-1)
+                hot = norms > aim
+                #: Scaling by one is exact, so the branch is arithmetic: an `if` would sync.
+                factor = torch.where(hot, aim / norms, torch.ones_like(norms))
+                for (module, member_slot), member_scale in zip(members, factor, strict=True):
+                    self._rescale(module, member_slot, member_scale)
+                touched += int(hot.sum())
         return touched
+
+
+def _factor_module(module: nn.Module) -> bool:
+    """Whether `module` stores a projection as two rank-`r` factors."""
+    from ..model import tsct
+
+    return isinstance(module, tsct.FactorLinear)

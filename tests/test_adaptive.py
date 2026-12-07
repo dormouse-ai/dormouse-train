@@ -452,6 +452,93 @@ def test_the_spectral_bound_caps_every_looped_matrix() -> None:
             assert spectral_norm(module.weight) <= 0.9 + 2e-2
 
 
+def test_the_spectral_bound_scales_the_ternary_read() -> None:
+    """A ternary code is invariant under a shadow rescale: the cap must move the scale.
+
+    Before the fix `step()` multiplied only `weight`, so the forward was byte-identical
+    (`forward changed 0.0`) and a loop over six passes had no bound at all.
+    """
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model import quant
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.spectral import SpectrumBound
+
+    model = DormouseModel(
+        ModelConfig(
+            layers=2,
+            d_model=32,
+            n_heads=4,
+            n_kv_heads=2,
+            head_dim=8,
+            d_ffn=64,
+            vocab=32768,
+            seq_len=16,
+            weight_qat="ternary_native",
+        )
+    )
+    block = model.blocks[0]
+    linear = next(m for m in block.modules() if isinstance(m, quant.NativeTernaryLinear))
+    with torch.no_grad():
+        linear.weight.mul_(30.0)
+        #: The shadow alone is invisible to the forward (a ternary code is scale-free);
+        #: the read is hot only when the learned scale grows, which is what training does.
+        linear.scale.mul_(30.0)
+    x = torch.randn(2, 16, 32)
+    before = linear(x).detach().clone()
+
+    bound = SpectrumBound([block], target=0.9)
+    assert bound.step() > 0
+
+    after = linear(x).detach()
+    assert not torch.allclose(before, after), "the cap rescaled the shadow, not the read"
+    assert after.abs().max() < before.abs().max()
+    with torch.no_grad():
+        read = quant.ternary_codes(linear.weight) * linear.scale
+    assert torch.linalg.matrix_norm(read, 2) <= 0.9 + 5e-2
+
+
+def test_the_spectral_bound_caps_the_factorised_ffn() -> None:
+    """The FFN factors are not `nn.Linear`; before the fix they were never collected."""
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model import quant, tsct
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.spectral import SpectrumBound
+
+    model = DormouseModel(
+        ModelConfig(
+            layers=2,
+            d_model=32,
+            n_heads=4,
+            n_kv_heads=2,
+            head_dim=8,
+            d_ffn=64,
+            vocab=32768,
+            seq_len=16,
+            weight_qat="ternary_native",
+            ffn_tsct_rank=8,
+        )
+    )
+    block = model.blocks[0]
+    factors = [m for m in block.modules() if isinstance(m, tsct.NativeFactorLinear)]
+    assert factors
+    for module in factors:
+        with torch.no_grad():
+            module.u.mul_(30.0)
+            module.v.mul_(30.0)
+
+    bound = SpectrumBound([block], target=0.9)
+    assert bound.factors, "the factor pairs were not collected"
+    bound.step()
+
+    for module in factors:
+        with torch.no_grad():
+            u = quant.ternary_codes(module.u) * module.scale_u
+            v = quant.ternary_codes(module.v) * module.scale_v
+            assert torch.linalg.matrix_norm(u, 2) <= 0.9 + 5e-2
+            assert torch.linalg.matrix_norm(v, 2) <= 0.9 + 5e-2
+            assert torch.linalg.matrix_norm(u @ v, 2) <= 0.9**2 + 1e-1
+
+
 def test_a_pure_loop_replaces_the_state() -> None:
     """The non-residual form must not carry the identity, or it cannot contract."""
     from dormouse_train.config import ModelConfig

@@ -31,7 +31,7 @@ src/dormouse_train/model/hbit.py	131
 src/dormouse_train/model/kda.py	514
 src/dormouse_train/model/kda_fla.py	48
 src/dormouse_train/model/local.py	101
-src/dormouse_train/model/loops.py	645
+src/dormouse_train/model/loops.py	587
 src/dormouse_train/model/loss.py	134
 src/dormouse_train/model/lowbit.py	192
 src/dormouse_train/model/memory.py	89
@@ -44,7 +44,7 @@ src/dormouse_train/model/packed.py	381
 src/dormouse_train/model/parallax.py	118
 src/dormouse_train/model/patch.py	254
 src/dormouse_train/model/projections.py	118
-src/dormouse_train/model/quant.py	283
+src/dormouse_train/model/quant.py	395
 src/dormouse_train/model/scalars.py	25
 src/dormouse_train/model/scan.py	89
 src/dormouse_train/model/slots.py	437
@@ -63,10 +63,10 @@ src/dormouse_train/tools/pass_sweep.py	69
 src/dormouse_train/tools/turing.py	143
 src/dormouse_train/train/__init__.py	1
 src/dormouse_train/train/checkpoint.py	282
-src/dormouse_train/train/graph.py	345
+src/dormouse_train/train/graph.py	419
 src/dormouse_train/train/health.py	79
 src/dormouse_train/train/schedule.py	72
-src/dormouse_train/train/spectral.py	87
+src/dormouse_train/train/spectral.py	173
 src/dormouse_train/train/steering.py	171
 src/dormouse_train/train/step.py	165
-src/dormouse_train/train/trainer.py	645
+src/dormouse_train/train/trainer.py	631

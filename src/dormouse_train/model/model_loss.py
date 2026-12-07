@@ -17,7 +17,7 @@ from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch.utils.checkpoint import checkpoint
 
-from . import loops, patch
+from . import loops, passes, patch
 from .loss import chunked_loss, chunked_slice_loss
 
 
@@ -135,7 +135,7 @@ class LossMixin:
                     piece = loops.distill(self.head, final, state, chunk)
                     value = value + coefficient * piece
             if self.pass_states:
-                value = loops.halt_loss(self, value, y, weights, chunk)
+                value = passes.halt_loss(self, value, y, weights, chunk)
             if self.pass_states and self.config.loop_loss_weight:
                 #: Every pass carries the same target, so a pass that does not improve the
                 #: answer costs loss. This is what makes extra passes monotone at inference.
@@ -169,9 +169,9 @@ class LossMixin:
                     if self.config.loop_stagger and index:
                         #: Pass `p` is asked for the token `p` steps ahead, so each pass has
                         #: its own task instead of re-deriving the first one's answer.
-                        ahead = loops.ramp(self)
+                        ahead = passes.ramp(self)
                         if index <= ahead and index < state.shape[1]:
-                            flat, target = loops.staggered(state, y, index, self.config.d_model)
+                            flat, target = passes.staggered(state, y, index, self.config.d_model)
                             if weights is not None:
                                 #: The stagger cuts the time axis, so the mask is cut too;
                                 #: keeping the full mask made every masked run fail on pass 1.

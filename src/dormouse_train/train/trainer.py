@@ -17,13 +17,10 @@ of the activation memory.
 
 from __future__ import annotations
 
-import dataclasses
 import time
 from pathlib import Path
-from typing import Any
 
 import torch
-from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from dormouse_core.journal import Journal
 
@@ -31,90 +28,21 @@ from ..config import Config
 from ..data.bin import TokenBin
 from ..data.sft import SFTBin
 from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
-from ..model import fused, lowbit_mm
+from ..model import lowbit_mm
 from ..model.block import Block
 from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
-from .checkpoint import (
-    FILENAME,
-    corpus_stamp,
-    load,
-    realign_optimizer,
-    save,
-    truncate_journal,
-)
+from .checkpoint import FILENAME, corpus_stamp, load, save
 from .ema import WeightAverage
 from .gradclip import PerParamClip
 from .graph import GraphStep
+from .resume import preflight, restore
 from .schedule import lr_at
-from .steering import HallucinationSteering
 from .step import train_step
+from .wiring import wire
 
 __all__ = ["Trainer"]
-
-#: Keys a resume must not change: they move the optimizer or the data windows.
-_RESUME_KEYS = (
-    ("train", "lr"),
-    ("train", "optimizer"),
-    ("train", "tokens"),
-    ("train", "batch"),
-    ("train", "accum"),
-    #: The windows come from `default_rng([seed, step])`, so a different seed is a different
-    #: run: a resume that accepted one would continue from checkpoint C on data the run never
-    #: saw, with no error. Reproduced: seed 7 -> 99 was accepted and carried on.
-    ("train", "seed"),
-    ("train", "schedule"),
-    #: The packed window changes how many tokens a step reads; resuming across it would
-    #: restart the budget with a different denominator.
-    ("train", "pack_docs"),
-    ("train", "warmup"),
-    ("train", "min_lr_ratio"),
-    ("train", "grad_clip"),
-    ("model", "seq_len"),
-    #: Pretraining and SFT read different files with different masks; resuming one as the other
-    #: is a silent change of objective.
-    ("data", "kind"),
-    ("data", "dtype"),
-    ("data", "train"),
-    ("data", "heldout"),
-    ("data", "tokenizer"),
-    #: The objective switches: a resume may not turn the pass loss, the scan or the stagger on.
-    ("model", "loop_loss_weight"),
-    ("model", "loop_loss_passes"),
-    ("model", "loop_scan"),
-    ("model", "loop_stagger"),
-    ("model", "loop_self_distill"),
-    ("model", "loop_passes"),
-    ("model", "loop_streams"),
-    ("model", "loop_form"),
-    ("model", "weight_qat"),
-    #: The arithmetic and the activation store change the function and the memory, not
-    #: only the speed; resuming across them would mix two runs under one journal.
-    ("model", "lowbit_mode"),
-    ("model", "activation_store"),
-    ("train", "param_clip"),
-    ("train", "param_clip_decay"),
-    ("train", "weight_average"),
-    ("train", "weight_average_start"),
-    #: A slot checkpoint is a different address space; resuming across a change would
-    #: read slots the run never wrote.
-    ("model", "slot_bits"),
-    ("model", "slot_dim"),
-    ("model", "slot_key_dim"),
-    ("model", "slot_corpus_write"),
-    ("model", "slot_copy_weight"),
-    ("model", "slot_copy_sample"),
-    #: The addressed FFN is an address space and a table shape; resuming across a
-    #: change would gather rows the run never trained.
-    ("model", "memory_ffn_rows"),
-    ("model", "memory_ffn_shards"),
-    ("model", "memory_ffn_act_before"),
-    #: The merge shortens the block input and changes the mask; a resume across a
-    #: different ratio or window is a different architecture.
-    ("model", "token_merge_ratio"),
-    ("model", "token_merge_window"),
-)
 
 
 def _graph_optimizer(
@@ -132,21 +60,6 @@ def _graph_optimizer(
         weight_decay=WEIGHT_DECAY,
         capturable=True,
     )
-
-
-def _changed_config(saved: dict[str, Any], config: Config) -> list[str]:
-    """Name every resume-critical key whose checkpoint value differs from `config`."""
-    now = dataclasses.asdict(config)
-    changes: list[str] = []
-    for section, key in _RESUME_KEYS:
-        table = saved.get(section)
-        old = table.get(key) if isinstance(table, dict) else None
-        new = now[section][key]
-        if isinstance(new, Path):
-            old, new = None if old is None else str(old), str(new)
-        if old != new:
-            changes.append(f"{section}.{key}: checkpoint={old!r}, config={new!r}")
-    return changes
 
 
 class Trainer:
@@ -307,100 +220,26 @@ class Trainer:
         max_passes = model.loop_passes
         start = 0
         checkpoint_path = out / FILENAME
-        #: A fresh start over a finished run's journal silently replaces its weights; a
-        #: benchmark that pointed at a live run directory destroyed 5 hours of training
-        #: this way. Only an explicit `resume` continues, and anything else is refused
-        #: while the directory holds a checkpoint.
-        journal_path = out / "run.jsonl"
-        if not self.resume and journal_path.exists() and not checkpoint_path.exists():
-            raise LoudError(
-                f"{journal_path} already holds steps but there is no checkpoint",
-                "a crashed run before its first save cannot be resumed; move the run "
-                "directory aside or start a new one",
-            )
-        if not self.resume and checkpoint_path.exists():
-            raise LoudError(
-                f"{checkpoint_path} already exists and this is a fresh run",
-                "pass --resume to continue it, or point train.out at a new directory",
-            )
-        if self.resume and self.init_from is not None:
-            raise LoudError(
-                "--init-from and --resume are exclusive",
-                "resume continues the checkpoint's weights; a warm start is a fresh run",
-            )
+        preflight(out, resume=self.resume, init_from=self.init_from)
         if self.resume:
-            checkpoint = load(checkpoint_path)
-            #: The path is not an identity: a rebuild in place changes every window that
-            #: `default_rng([seed, step])` picks, with no other signal. Compare the stream.
-            stamp = corpus_stamp(config.data.train)
-            if checkpoint.corpus is not None and checkpoint.corpus != stamp:
-                raise LoudError(
-                    "resume would read a different token stream",
-                    f"the checkpoint holds {checkpoint.corpus}, the file is now {stamp}",
-                )
-            changes = _changed_config(checkpoint.config, config)
-            if changes:
-                raise LoudError(
-                    "resume would mix two configs:\n  " + "\n  ".join(changes),
-                    "resume with the config that wrote the checkpoint, or start a "
-                    "new run in another directory",
-                )
-            model.load_state_dict(checkpoint.model)
-            if average is not None and checkpoint.model_avg is not None:
-                average.load_state(checkpoint.model_avg)
-            if self.reset_optimizer:
-                #: Escape hatch for a checkpoint whose moment order cannot be trusted:
-                #: AdamW's second moment re-converges within about 1000 steps.
-                print("checkpoint: moments reset on request")
-                moved = 0
-                skip_load = True
-            else:
-                skip_load = False
-                moved = realign_optimizer(checkpoint, model, optimizer)
-            if moved:
-                print(f"checkpoint: realigned {moved} optimizer slots by parameter name")
-            if not skip_load:
-                optimizer.load_state_dict(checkpoint.optimizer)
-            if config.train.cuda_graph:
-                #: `load_state_dict` restores a float rate from a checkpoint written by
-                #: the eager path, and capturable AdamW divides by a device tensor; the
-                #: graph arm rebuilds that tensor here instead of refusing the resume.
-                rate = torch.tensor(float(optimizer.param_groups[0]["lr"]), device=self.device)
-                for group in optimizer.param_groups:
-                    group["lr"] = rate
-            start = checkpoint.step
-            if start > 0:
-                # A crash can journal a step after its checkpoint; the resumed run
-                # writes that step again. Drop what this run is about to repeat.
-                truncate_journal(out / "run.jsonl", start)
-                journal = Journal.open(out / "run.jsonl")
+            start, journal = restore(
+                checkpoint_path,
+                out / "run.jsonl",
+                model=model,
+                optimizer=optimizer,
+                average=average,
+                clip=clip,
+                config=config,
+                journal=journal,
+                device=self.device,
+                reset_optimizer=self.reset_optimizer,
+            )
 
         if config.train.torch_compile:
             # The chunked loss is the whole forward and backward, so compiling it is
             # compiling the step. dynamic=False: batch and window never change.
             model.loss = torch.compile(model.loss, dynamic=False)  # type: ignore[method-assign]
 
-        counters = Counters()
-        if config.model.slot_bits:
-            counters.enable(
-                "slot_read",
-                counter="slot_read",
-                why="a forward with slots must read one per position",
-            )
-            if config.model.slot_corpus_write:
-                counters.enable(
-                    "slot_write",
-                    counter="slot_written",
-                    why="arm C refreshes a slice of the table from every batch",
-                )
-        #: Enabled on every path: the guard is the only thing that keeps one bad batch
-        #: from poisoning the moments, and a silent guard is no better than none.
-        counters.enable(
-            "nan_guard",
-            counter="nan_check",
-            why="the finite-loss check must run on every step; nan_guard itself only "
-            "fires on a bad batch",
-        )
         bound = None
         if config.model.loop_spectral:
             from .spectral import SpectrumBound
@@ -425,94 +264,7 @@ class Trainer:
                     "lower ffn_tsct_rank, put the embeddings at a lower width, or raise the "
                     "budget; a design that misses the budget is wrong before training starts",
                 )
-        if config.model.hbit_bits:
-            counters.enable(
-                "hbit",
-                counter="hbit_act",
-                why="the rotated INT4 activation path must run in every block",
-            )
-        if config.model.weight_qat in ("ternary_native", "int4_native"):
-            counters.enable(
-                config.model.weight_qat,
-                counter="ternary_ste_bwd",
-                why="the quantised read must train through its straight-through estimator",
-            )
-        if config.train.grad_checkpoint:
-            counters.enable(
-                "grad_checkpoint",
-                counter="ckpt_blocks",
-                why="each block is recomputed in the backward",
-            )
-        if clip is not None:
-            counters.enable(
-                "param_clip",
-                counter="param_clip",
-                why="every step caps each parameter against its own recent maximum",
-            )
-        if lowbit_mm.enabled() and config.model.weight_qat in ("ternary_native", "int4_native"):
-            counters.enable(
-                "lowbit",
-                counter="lowbit_calls",
-                why="the config names nvfp4 for the ternary projections' forward GEMM",
-            )
-        if config.model.weight_qat in ("ternary_native", "int4_native") and (
-            config.train.cuda_graph or lowbit_mm.enabled() or not config.train.grad_checkpoint
-        ):
-            counters.enable(
-                "code_cache",
-                counter="code_builds",
-                why="one code build per weight per step, not one per projection call",
-            )
-        if (
-            config.model.activation_store != "bf16"
-            and config.train.grad_checkpoint
-            and config.model.loop_passes > 1
-        ):
-            counters.enable(
-                "activation_store",
-                counter="fp4_act_store",
-                why="the checkpointed loop segment stores four-bit activations",
-            )
-        if config.model.sleep_chunks > 1:
-            counters.enable(
-                "sleep",
-                counter="sleep_fwd",
-                why="every chunk of the window must run the stack and carry the state",
-            )
-        if engine == "AdamW8Bit":
-            # The torch 8-bit engine reports its own step; `optim_steps` is every
-            # optimizer's count and cannot prove this one ran. bitsandbytes owns its
-            # step and is journaled through `optimizer_engine` instead.
-            counters.enable(
-                "adamw8bit",
-                counter="eightbit_steps",
-                why="the moments are quantised every step instead of kept in fp32",
-            )
-        if self.device.type == "cuda" and fused.available():
-            counters.enable(
-                "fused",
-                counter=fused.kernel_counter() or "fused_norm_bwd",
-                why="the Triton path is on; zero would mean the kernel never ran",
-            )
-        steering: HallucinationSteering | None = None
-        if config.antihalluc.hallucination_steering:
-            calibration = config.antihalluc.calibration
-            if calibration is None:
-                raise LoudError(
-                    "hallucination_steering is on but calibration is missing",
-                    "config validation should have refused this; fix the config loader",
-                )
-            steering = HallucinationSteering.from_npz(
-                calibration,
-                strength=config.antihalluc.steering_strength,
-                counters=counters,
-            )
-            steering.attach(model, layer=config.antihalluc.steering_layer)
-            counters.enable(
-                "hallucination_steering",
-                counter=HallucinationSteering.COUNTER,
-                why="the hook must fire on every forward it steers",
-            )
+        counters = wire(config, model, engine=engine, clip=clip, device=self.device)
         #: Identity of the token stream, taken once, journalled and checkpointed. A rebuild in
         #: place keeps the path and changes every window, so a path is not an identity.
         corpus = corpus_stamp(config.data.train)
@@ -827,6 +579,7 @@ class Trainer:
                     config=config,
                     corpus=corpus,
                     average=(average.state() if average is not None and average.updates else None),
+                    clip=(clip.state() if clip is not None else None),
                 )
         body = sum(
             parameter.numel()
