@@ -163,11 +163,12 @@ def run_loop(
         every = max(int(getattr(model.config, "loop_gqa_every", 1)), 1)
         #: In the outer segment's replay every block is checkpointed again: without it the
         #: replay rebuilds all three blocks' saved tensors at once, and the segment saves
-        #: forward memory without lowering the backward peak.
+        #: forward memory without lowering the backward peak. `fp4` is here for the same
+        #: reason as `fp8`: its outer store is one tensor, the peak is the replay.
         block_ckpt = (
             model.grad_checkpoint
             and torch.is_grad_enabled()
-            and os.environ.get("DORMOUSE_LOOP_CHECKPOINT", "") in ("full", "fp8")
+            and os.environ.get("DORMOUSE_LOOP_CHECKPOINT", "") in ("full", "fp8", "fp4")
         )
 
         def _run_pass(
@@ -216,14 +217,14 @@ def run_loop(
 
         #: A captured graph and the loop's recompute are separate paths; this switch is
         #: for a shared card where the uncaptured passes would not fit. The recompute is
-        #: exact, so BPB is unchanged and only wall time moves. `full` and `fp8` replay
-        #: these pass checkpoints from inside the one segment checkpoint, so the replay
-        #: holds one pass input per pass, not every block's activations.
+        #: exact, so BPB is unchanged and only wall time moves. `full`, `fp8` and `fp4`
+        #: replay these pass checkpoints from inside the one segment checkpoint, so the
+        #: replay holds one pass input per pass, not every block's activations.
         mode = os.environ.get("DORMOUSE_LOOP_CHECKPOINT", "")
         loop_ckpt = (
             model.grad_checkpoint
             and torch.is_grad_enabled()
-            and mode in ("1", "full", "fp8")
+            and mode in ("1", "full", "fp8", "fp4")
             and not any(
                 isinstance(block, MoDBlock)
                 for block in model.blocks[model.loop_start : model.loop_end]

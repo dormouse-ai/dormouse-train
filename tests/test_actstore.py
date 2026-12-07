@@ -54,7 +54,7 @@ def test_the_checkpoint_passes_the_gradient_through_the_store() -> None:
     want = x.grad.clone()
 
     stored_x = x.detach().clone().requires_grad_(True)
-    out = actstore.FP4Checkpoint.apply(fn, stored_x)
+    out = actstore.fp4_checkpoint(fn, stored_x)
     out.backward()
     got = stored_x.grad
     assert got is not None

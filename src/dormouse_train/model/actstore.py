@@ -1,9 +1,9 @@
 """Activation storage for recompute: bf16, fp8 e4m3, or fp4 e2m1.
 
 THE STORED TENSOR IS THE ONE THE BACKWARD READS. A checkpointed segment keeps
-only its input alive; that input is what this module writes down. At bf16 it is
-the tensor itself, at fp8 it is one `float8_e4m3fn` byte per element, and at fp4
-it is two four-bit codes per byte plus one bf16 absmax scale per 32 elements.
+only its input alive. `store_fp4` writes two four-bit codes per byte plus one
+bf16 absmax scale per 32 values; its upcast is what the segment actually runs
+on, and that upcast is the checkpoint's input, with the identity gradient.
 
 FP4 is the same grid the `int4_native` weight arm uses (`lowbit.E2M1_LEVELS`):
 0, 0.5, 1, 1.5, 2, 3, 4, 6, scaled so the group's largest magnitude lands on 6.
@@ -11,14 +11,23 @@ The scale is bf16 rather than fp16 because an early-training activation can be
 smaller than fp16's `6e-5` normal minimum, and an underflowed scale would zero
 the whole group.
 
-WHY A CUSTOM AUTOGRAD FUNCTION. Packing nibbles is not differentiable. The
-forward stores codes and runs the segment on their upcast; the backward unpacks,
-replays the segment at that same upcast, and hands the segment's gradient
-straight to the original input. This is the usual straight-through arrangement:
-the stored form changes what the backward reads, not what the gradient means.
+WHY A STRAIGHT-THROUGH INPUT TO `torch.checkpoint`. Packing nibbles is not
+differentiable, and the checkpoint's saved input must stay connected to the
+tensor that entered the loop: `checkpoint(segment, packed, scales)` would drop
+the gradient to that tensor, because the codes are detached. The input is
+therefore `x + (decoded - x).detach()`: its value is the fp4 upcast, its
+gradient is the identity, and `torch.checkpoint` stores that one tensor and
+frees the segment's saved tensors as the backward consumes them. Storing the
+codes themselves would drop dL/dx, so this path does not bank the 4-bit size:
+0.88 MB of codes saves 2.3 MB on a 2048-token bf16 input, and the measured peak
+is 0.89 GiB either way. What moves the peak is checkpointing the replay's inner
+passes and blocks (`loops.py`); without them the whole twelve-pass replay is
+rebuilt at once and the peak returns to 4.7 GiB.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 import torch
 from dormouse_core.errors import LoudError
@@ -27,8 +36,8 @@ from torch.utils.checkpoint import checkpoint
 __all__ = [
     "E2M1_LEVELS",
     "GROUP",
-    "FP4Checkpoint",
     "error_stats",
+    "fp4_checkpoint",
     "load_fp4",
     "store_fp4",
 ]
@@ -40,9 +49,20 @@ GROUP = 32
 E2M1_LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 
 #: Midpoints between adjacent levels: nearest-level rounding as one bucketize.
-_BOUNDS = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0)
+_BOUND_VALUES = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0)
 
 _LEVELS: dict[tuple[str, torch.dtype], torch.Tensor] = {}
+_BOUNDS: dict[tuple[str, torch.dtype], torch.Tensor] = {}
+
+
+def _bounds(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """The bucket edges on `device`, cached: a CUDA copy cannot happen in a graph."""
+    key = (str(device), dtype)
+    table = _BOUNDS.get(key)
+    if table is None:
+        table = torch.tensor(_BOUND_VALUES, device=device, dtype=dtype)
+        _BOUNDS[key] = table
+    return table
 
 
 def _levels(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
@@ -72,7 +92,7 @@ def store_fp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     rows = x.detach().reshape(-1, GROUP).float()
     scale = (rows.abs().amax(dim=1, keepdim=True) / 6.0).clamp_min(1e-30)
     normal = rows / scale
-    index = torch.bucketize(normal.abs(), x.new_tensor(_BOUNDS).float())
+    index = torch.bucketize(normal.abs(), _bounds(x.device, torch.float32))
     code = index.to(torch.uint8) | ((normal < 0).to(torch.uint8) << 3)
     packed = code[:, 0::2] | (code[:, 1::2] << 4)
     scales = scale.reshape(*shape[:-1], width // GROUP).to(torch.bfloat16)
@@ -97,40 +117,13 @@ def load_fp4(
     return (signed.reshape(-1, GROUP) * scale).reshape(shape).to(dtype)
 
 
-def _autocast_state() -> tuple[bool, torch.dtype]:
-    """The forward's autocast state, so the replay runs under the same casting."""
-    enabled = torch.is_autocast_enabled("cuda")
-    return enabled, (torch.get_autocast_dtype("cuda") if enabled else torch.bfloat16)
-
-
-class FP4Checkpoint(torch.autograd.Function):
-    """A checkpoint whose saved input is fp4 codes, not a bf16 activation."""
-
-    @staticmethod
-    def forward(ctx: FP4Checkpoint, fn: object, x: torch.Tensor) -> torch.Tensor:  # type: ignore[override]
-        """Store `x` as fp4, run `fn` on the upcast, keep no graph inside it."""
-        packed, scales = store_fp4(x)
-        ctx.save_for_backward(packed, scales)
-        ctx.fn = fn
-        ctx.shape = tuple(x.shape)
-        ctx.dtype = x.dtype
-        ctx.autocast, ctx.autocast_dtype = _autocast_state()
-        with torch.no_grad():
-            out = fn(load_fp4(packed, scales, ctx.shape, ctx.dtype))  # type: ignore[operator]
-        return out  # type: ignore[no-any-return]
-
-    @staticmethod
-    def backward(ctx: FP4Checkpoint, grad: torch.Tensor) -> tuple[None, torch.Tensor]:  # type: ignore[override]
-        """Replay `fn` on the same upcast and pass its input gradient through."""
-        packed, scales = ctx.saved_tensors
-        x = load_fp4(packed, scales, ctx.shape, ctx.dtype).requires_grad_(True)
-        with (
-            torch.autocast(device_type="cuda", dtype=ctx.autocast_dtype, enabled=ctx.autocast),
-            torch.enable_grad(),
-        ):
-            out = checkpoint(ctx.fn, x, use_reentrant=False)
-        torch.autograd.backward(out, grad)
-        return None, x.grad  # type: ignore[return-value]
+def fp4_checkpoint(fn: Callable[[torch.Tensor], torch.Tensor], x: torch.Tensor) -> torch.Tensor:
+    """Checkpoint `fn` on an fp4-quantised input, with the gradient passed through."""
+    packed, scales = store_fp4(x)
+    decoded = load_fp4(packed, scales, tuple(x.shape), x.dtype)
+    #: The value is the upcast; the gradient is the identity, so dL/dx survives.
+    stored = x + (decoded - x).detach()
+    return checkpoint(fn, stored, use_reentrant=False)  # type: ignore[no-any-return]
 
 
 def _group_rel(err: torch.Tensor, x: torch.Tensor, group: int) -> torch.Tensor:

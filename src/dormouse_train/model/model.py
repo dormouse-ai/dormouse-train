@@ -572,7 +572,7 @@ class DormouseModel(LossMixin, nn.Module):
             return cast(torch.Tensor, loops.run_loop(self, out, counted, None))
 
         if mode == "fp4":
-            out = cast(torch.Tensor, actstore.FP4Checkpoint.apply(segment, h))
+            out = actstore.fp4_checkpoint(segment, h)
         elif mode == "fp8":
             saved = h.to(torch.float8_e4m3fn)
             out = cast(torch.Tensor, checkpoint(segment, saved, use_reentrant=False))
