@@ -24,12 +24,15 @@ lowbit_mode = "nvfp4"
 activation_store = "fp4"
 ffn_tsct_rank = 256
 hi_precision_blocks = 1
-# One pass: measured equal to two, four and six at 1/6 the work, and six diverged.
+# Residual form: the only arm that can see. The skip-free pure map collapses input
+# dependence by construction -- no identity term means composition contracts -- and four
+# arms proved it: bound off, norm off, state norm 1e4, cosine(p1,p2) still exactly 1.0.
+# One pass for now; depth on the residual form is the next measurement.
 loop_passes = 1
 loop_start_frac = 0.0
 loop_end_frac = 1.0
-loop_no_skip = true
-loop_form = "pure"
+loop_no_skip = false
+loop_form = "residual"
 loop_pure_norm = true
 # Zero: the bound is what made the loop blind. Stability does not need it.
 loop_spectral = 0.0
