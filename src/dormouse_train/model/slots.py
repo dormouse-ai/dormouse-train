@@ -66,6 +66,10 @@ class SlotMemory(nn.Module):
     addr: torch.Tensor
     key_a: torch.Tensor
     key_b: torch.Tensor
+    codes: torch.Tensor
+    scales: torch.Tensor
+    keys: torch.Tensor
+    tokens: torch.Tensor
 
     def __init__(
         self,

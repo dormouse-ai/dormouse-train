@@ -237,16 +237,13 @@ def run_loop(
         )
         if loop_ckpt and mode == "fp8":
             stored = start.to(torch.float8_e4m3fn)
-            inner = cast(
-                torch.Tensor,
-                checkpoint(
-                    lambda state, dtype=start.dtype: _run_pass(state.to(dtype)),
-                    stored,
-                    use_reentrant=False,
-                ),
+            inner = checkpoint(
+                lambda state, dtype=start.dtype: _run_pass(state.to(dtype)),
+                stored,
+                use_reentrant=False,
             )
         elif loop_ckpt:
-            inner = cast(torch.Tensor, checkpoint(_run_pass, start, use_reentrant=False))
+            inner = checkpoint(_run_pass, start, use_reentrant=False)
         else:
             inner = _run_pass(start)
         if model.config.loop_form == "krylov":
@@ -473,12 +470,16 @@ def run_cascade(
     assert 1 <= split < model.loop_passes
     assert model.loop_gates is not None
     state = h
+    beta: torch.Tensor | None
     for pass_index in range(split - 1):
         state, beta = _cascade_pass(model, state, pass_index, counters)
         if counters is not None:
             counters.count("loop_fwd")
             if beta.requires_grad:
-                beta.register_hook(lambda grad, c=counters: c.count("loop_bwd") or grad)
+                # torch leaves Tensor.register_hook untyped in its stubs.
+                beta.register_hook(  # type: ignore[no-untyped-call]
+                    lambda grad, c=counters: c.count("loop_bwd") or grad
+                )
         _cascade_report(model, state, pass_index, on_pass)
     entropy = token_entropy(model, state)
     threshold = torch.quantile(entropy.reshape(-1).float(), float(config.cascade_easy_frac))
@@ -511,20 +512,23 @@ def run_cascade(
     for pass_index in range(split - 1, model.loop_passes - 1):
         beta = None
         for row_index, _row in enumerate(rows):
-            sub = subs[row_index]
-            if sub is None:
+            piece = subs[row_index]
+            if piece is None:
                 continue
-            sub, beta = _cascade_pass(model, sub, pass_index, counters)
-            subs[row_index] = sub
+            piece, beta = _cascade_pass(model, piece, pass_index, counters)
+            subs[row_index] = piece
         if counters is not None:
             counters.count("loop_fwd")
             if beta is not None and beta.requires_grad:
-                beta.register_hook(lambda grad, c=counters: c.count("loop_bwd") or grad)
+                # torch leaves Tensor.register_hook untyped in its stubs.
+                beta.register_hook(  # type: ignore[no-untyped-call]
+                    lambda grad, c=counters: c.count("loop_bwd") or grad
+                )
         full = base.clone()
         for row_index, row in enumerate(rows):
-            sub = subs[row_index]
-            if sub is not None:
-                full[row_index, row] = sub[0, : int(row.numel())]
+            piece = subs[row_index]
+            if piece is not None:
+                full[row_index, row] = piece[0, : int(row.numel())]
         state = full
         _cascade_report(model, full, pass_index, on_pass)
     return state

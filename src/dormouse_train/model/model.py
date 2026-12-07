@@ -571,7 +571,7 @@ class DormouseModel(LossMixin, nn.Module):
         start, end = self.loop_start, self.loop_end
         window = list(self.blocks[start:end])
         for block in self.blocks[:start]:
-            h = self._outer_block(cast(nn.Module, block), h, counters)
+            h = self._outer_block(block, h, counters)
         live = [True]
         dtype = h.dtype
 
@@ -581,26 +581,24 @@ class DormouseModel(LossMixin, nn.Module):
             out = state.to(dtype) if state.dtype != dtype else state
             for block in window:
                 if self.config.loop_no_skip and isinstance(block, Block):
-                    out = cast(
-                        tuple[torch.Tensor, torch.Tensor | None], block.run_pure(out, counted)
-                    )[0]
+                    out = block.run_pure(out, counted)[0]
                 else:
                     out = cast(torch.Tensor, block(out, counted))
-            return cast(torch.Tensor, loops.run_loop(self, out, counted, None))
+            return loops.run_loop(self, out, counted, None)
 
         if mode == "fp4":
             out = actstore.fp4_checkpoint(segment, h)
         elif mode == "fp8":
             saved = h.to(torch.float8_e4m3fn)
-            out = cast(torch.Tensor, checkpoint(segment, saved, use_reentrant=False))
+            out = checkpoint(segment, saved, use_reentrant=False)
         else:
-            out = cast(torch.Tensor, checkpoint(segment, h, use_reentrant=False))
+            out = checkpoint(segment, h, use_reentrant=False)
         live[0] = False
         if counters is not None:
             counters.count("ckpt_blocks", len(window))
             counters.count("ckpt_full_loop")
         for block in self.blocks[end:]:
-            out = self._outer_block(cast(nn.Module, block), out, counters)
+            out = self._outer_block(block, out, counters)
         return out
 
     def _finish(

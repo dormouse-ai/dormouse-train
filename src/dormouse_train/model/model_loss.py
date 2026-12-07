@@ -37,9 +37,9 @@ class LossMixin:
     loss_chunk: int
     log_pass_loss: bool
     vision_tokens: int
-    last_pass_losses: list[tuple[torch.Tensor, float]]
+    last_pass_losses: list[float]
     pass_states: list[torch.Tensor]
-    _aux: float
+    _aux: list[tuple[torch.Tensor, float]]
 
     def _hidden(self, *args: Any, **kwargs: Any) -> torch.Tensor:
         raise NotImplementedError
@@ -74,8 +74,9 @@ class LossMixin:
         auxes: list[tuple[torch.Tensor, float]]
         #: Set by the single-chunk path; the sleep path scores each pass on its own.
         pass_pieces: list[torch.Tensor] | None = None
-        #: A scalar in the plain path, a (loss, pieces) pair when the passes are sliced.
-        value: Any
+        #: The total loss: the single-chunk path writes it directly, the sleep path
+        #: returns it; the per-pass pieces travel beside it in `pass_pieces`.
+        value: torch.Tensor
         if chunks > 1:
             if vision is not None:
                 raise LoudError(

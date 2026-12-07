@@ -112,6 +112,6 @@ class PerParamClip:
         if not isinstance(averages, list) or len(averages) != len(self.average):
             raise ValueError("gradient clip state does not match this model's parameters")
         self.average = [
-            None if value is None else value.to(self.parameters[index].device)  # type: ignore[union-attr]
+            None if value is None else value.to(self.parameters[index].device)
             for index, value in enumerate(averages)
         ]

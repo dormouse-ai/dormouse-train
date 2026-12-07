@@ -70,7 +70,7 @@ def _row_read(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     read = scale.unsqueeze(-1) * code
     if torch.is_grad_enabled():
         quant.note_ste_backward()
-    return cast(torch.Tensor, read + shadow - shadow.detach())
+    return read + shadow - shadow.detach()
 
 
 def usage_stats(usage: torch.Tensor) -> dict[str, float]:
@@ -107,6 +107,13 @@ def usage_stats(usage: torch.Tensor) -> dict[str, float]:
 
 class MemoryFFN(nn.Module):
     """A dense FFN replaced by `down(Σ w · rows[c])` over a sharded value table."""
+
+    #: Registered buffers. Declared here because `register_buffer` does not give mypy a
+    #: static type, and `self.usage.zero_()` then reads as a Module operand.
+    key_a: torch.Tensor
+    key_b: torch.Tensor
+    usage: torch.Tensor
+    usage_all: torch.Tensor
 
     def __init__(
         self,

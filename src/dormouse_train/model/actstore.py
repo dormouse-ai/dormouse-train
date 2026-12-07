@@ -123,7 +123,7 @@ def fp4_checkpoint(fn: Callable[[torch.Tensor], torch.Tensor], x: torch.Tensor) 
     decoded = load_fp4(packed, scales, tuple(x.shape), x.dtype)
     #: The value is the upcast; the gradient is the identity, so dL/dx survives.
     stored = x + (decoded - x).detach()
-    return checkpoint(fn, stored, use_reentrant=False)  # type: ignore[no-any-return]
+    return checkpoint(fn, stored, use_reentrant=False)
 
 
 def _group_rel(err: torch.Tensor, x: torch.Tensor, group: int) -> torch.Tensor:

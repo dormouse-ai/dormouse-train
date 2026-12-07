@@ -32,6 +32,7 @@ from ..data.bin import TokenBin
 from ..data.sft import SFTBin
 from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from ..model import fused
+from ..model.block import Block
 from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
@@ -611,10 +612,12 @@ class Trainer:
                 if config.model.memory_ffn_rows:
                     #: Cumulative over the run: the collapse question is about what the
                     #: trained model has been selecting, not one eval batch.
-                    from ..model.memory_ffn import usage_stats
+                    from ..model.memory_ffn import MemoryFFN, usage_stats
 
                     tables = [
-                        block.mlp.usage for block in model.blocks if hasattr(block.mlp, "usage")
+                        block.mlp.usage
+                        for block in model.blocks
+                        if isinstance(block, Block) and isinstance(block.mlp, MemoryFFN)
                     ]
                     pooled = sum(tables[1:], tables[0])
                     memory = usage_stats(pooled)
