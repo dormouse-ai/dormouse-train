@@ -66,6 +66,9 @@ TERNARY = ModelConfig(
     seq_len=16,
     weight_qat="ternary_native",
     ffn_tsct_rank=8,
+    #: The code-cache test is about the ternary read; a four-bit segment store would
+    #: refuse the scan arm before the cache is exercised.
+    activation_store="bf16",
 )
 
 

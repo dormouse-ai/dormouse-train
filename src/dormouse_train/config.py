@@ -273,6 +273,12 @@ class ModelConfig:
     #: Positions per matching window. Even, at least 4, and no longer than `seq_len`.
     token_merge_window: int = 64
 
+    @property
+    def loop_factor(self) -> float:
+        """Step FLOP multiplier from the shared-block passes; 1.0 when off."""
+        fraction = max(0.0, min(1.0, self.loop_end_frac - self.loop_start_frac))
+        return 1.0 + (self.loop_passes - 1) * fraction
+
 
 @dataclass(frozen=True)
 class DataConfig:

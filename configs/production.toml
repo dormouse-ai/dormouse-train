@@ -69,9 +69,9 @@ grad_checkpoint = true
 #: kernels, so the ternary cache is one build per replay rather than one per call.
 cuda_graph = true
 #: Four documents end to end. The measured arm is eight documents (5.8x tokens/s
-#: against pack_docs = 1), but eight at seq 2048 plus the captured full-loop segment
-#: needs more than the 16 GB card has beside a co-tenant; four still packs the window
-#: and runs. Raise it on a card with the headroom.
+#: against pack_docs = 1), and four completed a 500-step run at 20.3k tokens/s; eight
+#: at seq 2048 plus the captured full-loop segment needs more than this 16 GB card has
+#: beside a co-tenant. Raise it on a card with the headroom.
 pack_docs = 4
 #: Each parameter is capped at four times its own decaying maximum, before the global
 #: norm. Measured 0 BPB and 5.13 -> 4.05 GiB, and it is what lets the fp4 store run.

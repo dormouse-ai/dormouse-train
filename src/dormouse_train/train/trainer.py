@@ -281,6 +281,8 @@ class Trainer:
         out = config.train.out
         out.mkdir(parents=True, exist_ok=True)
         journal = Journal.open(out / "run.jsonl")
+        if self.device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(self.device)
 
         if config.train.cuda_graph and config.data.kind == "sft":
             raise LoudError(
@@ -800,6 +802,11 @@ class Trainer:
                     activation_store=config.model.activation_store,
                     fp4_act_store=counters.counts.get("fp4_act_store", 0),
                     counters=counters.snapshot(),
+                    peak_gib=(
+                        round(torch.cuda.max_memory_allocated(self.device) / 2**30, 3)
+                        if self.device.type == "cuda"
+                        else None
+                    ),
                     memory=memory,
                 )
             if (
@@ -827,6 +834,26 @@ class Trainer:
             if name.startswith("blocks")
         )
         replay = 2.0 if config.train.grad_checkpoint else 1.0
+        #: One line per run for the arithmetic: the share the low-bit projections
+        #: actually reached, and how many quantiser kernels paid for it. A run can
+        #: never silently use the wrong branch without this line disagreeing.
+        journal.write(
+            "lowbit",
+            mode=config.model.lowbit_mode,
+            gemm_share=round(
+                lowbit_total.get("flops", 0)
+                / replay
+                / (6.0 * body * tokens_seen * config.model.loop_factor)
+                if tokens_seen and body
+                else 0.0,
+                4,
+            ),
+            calls=lowbit_total.get("calls", 0),
+            quantiser_kernels=sum(
+                value for key, value in lowbit_total.items() if key.startswith("quantise_")
+            ),
+            tokens=tokens_seen,
+        )
         journal.write(
             "end",
             step=total,
@@ -843,4 +870,9 @@ class Trainer:
                 value for key, value in lowbit_total.items() if key.startswith("quantise_")
             ),
             param_clip_scaled=(int(clip.scaled) if clip is not None else None),
+            peak_gib=(
+                round(torch.cuda.max_memory_allocated(self.device) / 2**30, 3)
+                if self.device.type == "cuda"
+                else None
+            ),
         )

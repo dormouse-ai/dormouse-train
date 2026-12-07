@@ -104,6 +104,10 @@ def main() -> int:
     parser.add_argument("--clean-start", type=int, default=64)
     parser.add_argument("--clean-batches", type=int, default=16)
     parser.add_argument("--batch", type=int, default=1)
+    parser.add_argument("--seq", type=int, default=None, help="window for the counter probe")
+    parser.add_argument(
+        "--weights", choices=("model", "average"), default="model", help="which weights to score"
+    )
     parser.add_argument("--counters", action="store_true")
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -113,7 +117,7 @@ def main() -> int:
     device = torch.device(args.device)
     model = DormouseModel(config.model).to(device)
     checkpoint = load(args.checkpoint)
-    model.load_state_dict(checkpoint.model)
+    model.load_state_dict(checkpoint.model_avg if args.weights == "average" else checkpoint.model)
     tokens = TokenBin(config.data.heldout, config.data.dtype)
     tokenizer = Tokenizer.from_file(str(config.data.tokenizer))
 
@@ -140,7 +144,8 @@ def main() -> int:
     if args.counters:
         counters = Counters()
         train = TokenBin(config.data.train, config.data.dtype)
-        x, y = train.batch(0, 1, config.model.seq_len, config.train.seed)
+        probe_seq = args.seq or config.model.seq_len
+        x, y = train.batch(0, 1, probe_seq, config.train.seed)
         model.train()
         model.zero_grad(set_to_none=True)
         model.loss(x.to(device), y.to(device), counters=counters).backward()

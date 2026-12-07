@@ -11,6 +11,7 @@ the journal counters, including the graph replay and the projection-GEMM share.
 from __future__ import annotations
 
 import dataclasses
+import gc
 import json
 from pathlib import Path
 
@@ -147,9 +148,10 @@ def test_the_weight_average_takes_a_step_and_moves() -> None:
 
 
 def test_packing_changes_the_step_budget() -> None:
-    _config, trainer, _model, _clip, _average = _built()
-    #: 16 windows of seq_len, four documents per step: four optimizer steps.
-    assert trainer.step_budget() == 4
+    config, _trainer, _model, _clip, _average = _built()
+    #: 16 windows of seq_len, four documents per step: four optimizer steps. The built
+    #: trainer was given an explicit two-step budget, so ask a fresh one for the count.
+    assert Trainer(config, device="cpu").step_budget() == 4
 
 
 @needs_cuda
@@ -215,21 +217,25 @@ def test_the_four_bit_matmul_stays_within_the_measured_bpb(tmp_path: Path) -> No
             base.train,
             out=tmp_path / mode,
             cuda_graph=True,
+            #: Two documents keeps both arms inside a shared 16 GB card; the comparison
+            #: is the projection arithmetic, not the packing arm.
+            pack_docs=2,
             eval_every=200,
             ckpt_every=200,
             eval_batches=4,
             weight_average=0.0,
         )
         Trainer(dataclasses.replace(base, model=model, train=train), steps=200, device="cuda").run()
+        #: Two arms in one process: the graph's private pool and the low-bit caches must
+        #: go before the next model allocates, or the second arm OOMs on a 16 GB card.
+        gc.collect()
+        torch.cuda.empty_cache()
         events = [
-            json.loads(line)
-            for line in (tmp_path / mode / "run.jsonl").read_text().splitlines()
+            json.loads(line) for line in (tmp_path / mode / "run.jsonl").read_text().splitlines()
         ]
         scores[mode] = float(next(event for event in events if event["kind"] == "eval")["bpb"])
         if mode == "nvfp4":
-            assert any(
-                event["kind"] == "step" and event.get("lowbit_calls") for event in events
-            )
+            assert any(event["kind"] == "step" and event.get("lowbit_calls") for event in events)
         else:
             assert not any(
                 event["kind"] == "step" and event.get("lowbit_calls") for event in events
