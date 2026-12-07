@@ -49,13 +49,13 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from ..config import ModelConfig, expand_pattern, switch_deepest
-from . import actstore, embed, hbit, local, loops, patch, scan, tape
+from . import actstore, embed, hbit, local, loops, scan, tape
 from .block import INIT_STD, Block, RMSNorm
 from .delta import DeltaExperts, load_balance_loss
 from .loops import LoopGates
-from .model_loss import LossMixin
-from .loss import LOSS_CHUNK, chunked_loss, chunked_slice_loss
+from .loss import LOSS_CHUNK
 from .mod import MoDBlock
+from .model_loss import LossMixin
 from .mor import MoRRouter, run_mor
 from .slots import SlotMemory
 from .token_merge import MergeState, TokenMerge

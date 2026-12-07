@@ -61,6 +61,12 @@ class WriteReport:
 class SlotMemory(nn.Module):
     """`[2**slot_bits, d_slot]` ternary rows read by a product-key address."""
 
+    #: Registered buffers. Declared here because `register_buffer` does not give mypy a
+    #: static type, and `self.key_a.T` then reads as a Module operand.
+    addr: torch.Tensor
+    key_a: torch.Tensor
+    key_b: torch.Tensor
+
     def __init__(
         self,
         vocab: int,

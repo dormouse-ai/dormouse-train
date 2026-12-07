@@ -9,19 +9,40 @@ the model in explicitly would only rename `self`.
 from __future__ import annotations
 
 import os
-from typing import cast
+from collections.abc import Callable
+from typing import Any
 
 import torch
-
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
+from torch.utils.checkpoint import checkpoint
 
-from ..config import ModelConfig
-from . import actstore, loops, patch
-from .loss import LOSS_CHUNK, chunked_loss, chunked_slice_loss
+from . import loops, patch
+from .loss import chunked_loss, chunked_slice_loss
 
 
 class LossMixin:
+
+    #: The attributes the objective uses. Declared so mypy can type the mixin without the
+    #: model importing it, which would be circular. They are assigned by DormouseModel.
+    config: Any
+    embed: Any
+    experts: Any
+    head: Any
+    norm: Any
+    projector: Any
+    slots: Any
+    training: bool
+    loop_passes: int
+    loss_chunk: int
+    log_pass_loss: bool
+    vision_tokens: int
+    last_pass_losses: list[tuple[torch.Tensor, float]]
+    pass_states: list[torch.Tensor]
+    _aux: float
+
+    def _hidden(self, *args: Any, **kwargs: Any) -> torch.Tensor:
+        raise NotImplementedError
     def loss(
         self,
         x: torch.Tensor,
@@ -53,6 +74,8 @@ class LossMixin:
         auxes: list[tuple[torch.Tensor, float]]
         #: Set by the single-chunk path; the sleep path scores each pass on its own.
         pass_pieces: list[torch.Tensor] | None = None
+        #: A scalar in the plain path, a (loss, pieces) pair when the passes are sliced.
+        value: Any
         if chunks > 1:
             if vision is not None:
                 raise LoudError(
