@@ -297,7 +297,7 @@ def deferred() -> bool:
 
 
 def scale_grads(model: nn.Module) -> int:
-    """Compute every ternary scale's gradient in two launches; return how many.
+    """Compute every ternary scale's gradient once per step; return how many.
 
     `Σ_uses grad·code` is `(Σ_uses grad)·code` because the sum is linear, so the
     shadow's accumulated gradient already carries every use and this pass reads it
@@ -326,10 +326,12 @@ def scale_grads(model: nn.Module) -> int:
     if not shadows:
         return 0
     with torch.no_grad():
-        products = torch._foreach_mul(grads, codes)
-        values = torch._foreach_powsum(products, 1.0)
-    for scale, value in zip(scales, values, strict=True):
-        scale.grad = value.reshape(scale.shape)
+        #: `_foreach_mul` batches the multiply but not the reduce: `_foreach_powsum` is
+        #: `sum|x|ᵖ`, measured 481x off the signed sum, so a per-tensor `.sum()` stays.
+        #: Measured on the 40 shapes: 0.297 ms per use plain, 0.389 ms foreach, so the
+        #: win here is doing it once for the step, not batching it.
+        for scale, grad, code in zip(scales, grads, codes, strict=True):
+            scale.grad = (grad * code).sum().reshape(scale.shape)
     return len(shadows)
 
 
