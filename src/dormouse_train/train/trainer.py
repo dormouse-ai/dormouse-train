@@ -83,6 +83,7 @@ _RESUME_KEYS = (
     ("model", "loop_stagger"),
     ("model", "loop_self_distill"),
     ("model", "loop_passes"),
+    ("model", "loop_streams"),
     ("model", "loop_form"),
     ("model", "weight_qat"),
     #: A slot checkpoint is a different address space; resuming across a change would

@@ -45,7 +45,7 @@ def sweep(
             total = 0.0
             for window in range(windows):
                 x, y = tokens.batch(window, 1, config.model.seq_len, seed=11)
-                total += float(model.loss(x, y))
+                total += float(model.loss(x.to(device), y.to(device)))
             results[count] = total / windows
     return results
 
