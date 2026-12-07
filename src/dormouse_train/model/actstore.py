@@ -28,7 +28,6 @@ __all__ = [
     "E2M1_LEVELS",
     "GROUP",
     "FP4Checkpoint",
-    "FP8Checkpoint",
     "error_stats",
     "load_fp4",
     "store_fp4",
@@ -102,36 +101,6 @@ def _autocast_state() -> tuple[bool, torch.dtype]:
     """The forward's autocast state, so the replay runs under the same casting."""
     enabled = torch.is_autocast_enabled("cuda")
     return enabled, (torch.get_autocast_dtype("cuda") if enabled else torch.bfloat16)
-
-
-class FP8Checkpoint(torch.autograd.Function):
-    """A checkpoint whose saved input is one E4M3 byte, not a bf16 activation."""
-
-    @staticmethod
-    def forward(ctx: FP8Checkpoint, fn: object, x: torch.Tensor) -> torch.Tensor:  # type: ignore[override]
-        """Store x as E4M3, run fn on the upcast, keep no graph inside it."""
-        saved = x.detach().to(torch.float8_e4m3fn)
-        ctx.save_for_backward(saved)
-        ctx.fn = fn
-        ctx.shape = tuple(x.shape)
-        ctx.dtype = x.dtype
-        ctx.autocast, ctx.autocast_dtype = _autocast_state()
-        with torch.no_grad():
-            out = fn(saved.to(ctx.dtype))  # type: ignore[operator]
-        return out  # type: ignore[no-any-return]
-
-    @staticmethod
-    def backward(ctx: FP8Checkpoint, grad: torch.Tensor) -> tuple[None, torch.Tensor]:  # type: ignore[override]
-        """Replay fn on the same upcast and pass its input gradient through."""
-        (saved,) = ctx.saved_tensors
-        x = saved.to(ctx.dtype).requires_grad_(True)
-        with (
-            torch.autocast(device_type="cuda", dtype=ctx.autocast_dtype, enabled=ctx.autocast),
-            torch.enable_grad(),
-        ):
-            out = ctx.fn(x)  # type: ignore[operator]
-        torch.autograd.backward(out, grad)
-        return None, x.grad  # type: ignore[return-value]
 
 
 class FP4Checkpoint(torch.autograd.Function):
