@@ -228,6 +228,56 @@ def validate(config: Config) -> None:
         #: 1024 is 1M tokens at the 1,024-token slice the scan uses; the cap is a
         #: guard against a typo, not a property of the recurrence.
         raise ValueError(f"model.loop_passes must be in [1, 1024], got {model.loop_passes}")
+    if model.loop_streams not in (1, 2):
+        raise ValueError(
+            f"model.loop_streams must be 1 or 2, got {model.loop_streams}: two states is "
+            "the dual-stream loop; more would only lengthen the combine and the exchange"
+        )
+    if model.loop_streams > 1:
+        #: Each stream gets `loop_passes // loop_streams` passes, and the exchange sits at
+        #: the half of that run, so a stream needs at least two passes for the exchange to
+        #: have a before and an after.
+        if model.loop_passes % model.loop_streams or model.loop_passes < 4:
+            raise ValueError(
+                f"model.loop_streams={model.loop_streams} needs an even loop_passes >= 4, "
+                f"got {model.loop_passes}: every stream must run at least two passes"
+            )
+        if model.loop_form not in ("residual", "pure"):
+            raise ValueError(
+                f"model.loop_streams={model.loop_streams} is wired for loop_form residual "
+                f"or pure, got {model.loop_form!r}"
+            )
+        refused = [
+            name
+            for name, on in (
+                ("loop_scan", model.loop_scan),
+                ("mor", model.mor),
+                ("mod", model.mod),
+                ("tape_cells", model.tape_cells > 0),
+                ("pass_attention", model.pass_attention),
+                ("loop_pass_mix", model.loop_pass_mix),
+                ("loop_depth_cascade", model.loop_depth_cascade > 0),
+                ("cascade_entropy_threshold", model.cascade_entropy_threshold > 0.0),
+                ("loop_stagger", model.loop_stagger),
+                ("loop_halt_head", model.loop_halt_head),
+                ("adaptive_loop", model.adaptive_loop),
+                ("loop_depth_sampling", model.loop_depth_sampling),
+                ("sleep_chunks", model.sleep_chunks > 0),
+            )
+            if on
+        ]
+        if refused:
+            raise ValueError(
+                f"model.loop_streams={model.loop_streams} is not composed with "
+                f"{', '.join(refused)}: those mechanisms own the extra passes or read "
+                "one stream's exit decision, and `run_dual` replaces both"
+            )
+        if config.train.cuda_graph:
+            raise ValueError(
+                "model.loop_streams=2 and train.cuda_graph do not combine yet: the "
+                "captured step reports `loop_passes - 1` loop calls, not streams * "
+                "passes; run the graph off"
+            )
     if not 0.0 <= model.loop_start_frac < model.loop_end_frac <= 1.0:
         raise ValueError(
             "model.loop_start_frac must be < loop_end_frac, both in [0, 1], got "

@@ -170,6 +170,60 @@ def test_per_pass_losses_are_measured_when_asked() -> None:
     assert all(math.isfinite(value) for value in model.last_pass_losses)
 
 
+def test_dual_streams_split_the_pass_budget() -> None:
+    """Twelve passes over two streams is six sequential passes, and six is what runs."""
+    torch.manual_seed(9)
+    model = DormouseModel(looped(loop_passes=12, loop_streams=2))
+    assert model.pass_budget == 6
+    assert model.loop_gates is not None and len(model.loop_gates.gates) == 5
+    counters = Counters()
+    with torch.no_grad():
+        model(torch.randint(0, SMALL["vocab"], (1, 16)), counters)
+    assert counters.counts["loop_fwd"] == 6
+
+
+def test_the_exchange_runs_once_halfway() -> None:
+    """Six passes have exactly one exchange, after the third; two passes have none."""
+    model = DormouseModel(looped(loop_passes=12, loop_streams=2))
+    assert model.stream_exchange is not None
+    calls: list[int] = []
+    handle = model.stream_exchange.register_forward_hook(lambda *_: calls.append(1))
+    x = torch.randint(0, SMALL["vocab"], (1, 16))
+    with torch.no_grad():
+        model(x)
+    assert len(calls) == 1
+    model.loop_passes = 2
+    with torch.no_grad():
+        model(x)
+    assert calls == [1]
+    handle.remove()
+
+
+def test_the_second_stream_reaches_the_logits() -> None:
+    """The offset breaks the identical start; without it both streams are one function."""
+    torch.manual_seed(10)
+    model = DormouseModel(looped(loop_passes=4, loop_streams=2))
+    assert model.stream_exchange is not None
+    x = torch.randint(0, SMALL["vocab"], (1, 16))
+    with torch.no_grad():
+        before = model(x)
+        model.stream_exchange.offset[1].add_(0.1)
+        after = model(x)
+    assert not torch.allclose(before, after)
+
+
+def test_the_exchange_receives_a_gradient() -> None:
+    torch.manual_seed(11)
+    model = DormouseModel(looped(loop_passes=4, loop_streams=2))
+    assert model.stream_exchange is not None
+    x = torch.randint(0, SMALL["vocab"], (1, 16))
+    y = torch.randint(0, SMALL["vocab"], (1, 16))
+    model.loss(x, y).backward()
+    grad = model.stream_exchange.out.weight.grad
+    assert grad is not None
+    assert float(grad.abs().sum()) > 0.0
+
+
 def test_loop_passes_one_holds_no_loop_parameters() -> None:
     model = DormouseModel(looped(loop_passes=1))
     assert model.loop_gates is None

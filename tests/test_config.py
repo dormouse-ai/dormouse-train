@@ -317,6 +317,35 @@ def test_a_loop_pass_count_outside_one_to_one_thousand_twenty_four_is_refused(
         load_config(write_config(tmp_path, loop=loop))
 
 
+@pytest.mark.parametrize(
+    "loop",
+    [
+        {"loop_passes": 4, "loop_streams": 3},
+        {"loop_passes": 6, "loop_streams": 2, "loop_depth_cascade": 1},
+    ],
+)
+def test_a_dual_stream_config_that_cannot_run_is_refused(
+    tmp_path: Path, loop: dict[str, object]
+) -> None:
+    with pytest.raises(ValueError, match=r"loop_streams|not composed"):
+        load_config(write_config(tmp_path, loop=loop))
+
+
+@pytest.mark.parametrize(
+    "loop", [{"loop_passes": 3, "loop_streams": 2}, {"loop_passes": 2, "loop_streams": 2}]
+)
+def test_a_dual_stream_budget_that_cannot_split_is_refused(
+    tmp_path: Path, loop: dict[str, object]
+) -> None:
+    with pytest.raises(ValueError, match=r"even loop_passes >= 4"):
+        load_config(write_config(tmp_path, loop=loop))
+
+
+def test_the_dual_stream_slots_are_parsed(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, loop={"loop_passes": 4, "loop_streams": 2}))
+    assert config.model.loop_streams == 2
+
+
 def test_a_256_slice_scan_config_is_accepted(tmp_path: Path) -> None:
     """262,144 tokens as 256 slices of 1,024 is the long-context target."""
     path = write_config(

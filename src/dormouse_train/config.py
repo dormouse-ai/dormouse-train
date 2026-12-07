@@ -79,6 +79,11 @@ class ModelConfig:
     #: Shared-block recurrence over the middle of the stack. Fractions, not layer
     #: indices, so the same architecture scales with depth without a code change.
     loop_passes: int = 1
+    #: Carry this many states through the window in parallel: `loop_passes` sequential
+    #: passes become `loop_passes // loop_streams` passes with one exchange halfway. The
+    #: streams share the block weights; 1 is the plain loop. Two streams are batched into
+    #: one block call, so the dependency chain halves without doubling the work.
+    loop_streams: int = 1
     loop_start_frac: float = 0.25
     loop_end_frac: float = 0.75
     #: Stop an inference pass once the gate writes less than the threshold.

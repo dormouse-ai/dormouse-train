@@ -98,6 +98,9 @@ class DormouseModel(LossMixin, nn.Module):
         self.config = config
         self.grad_checkpoint = grad_checkpoint
         self.loop_passes = int(config.loop_passes)
+        self.loop_streams = int(config.loop_streams)
+        #: Passes each stream runs; with one stream this is `loop_passes`.
+        self.pass_budget = max(1, self.loop_passes // max(self.loop_streams, 1))
         self.adaptive_loop = bool(config.adaptive_loop)
         self.adaptive_threshold = float(config.adaptive_threshold)
         self.log_pass_loss = bool(config.loop_log_pass_loss)
@@ -125,7 +128,7 @@ class DormouseModel(LossMixin, nn.Module):
                 )
             if not self.mor:
                 # The MoR arm routes per token; a blended loop gate would be dead weight.
-                self.loop_gates = LoopGates(config.d_model, self.loop_passes)
+                self.loop_gates = LoopGates(config.d_model, self.pass_budget)
                 self.loop_gates.set_exposure(float(config.loop_bias_end))
         self.mod_aux_coef = float(config.mod_aux_coef)
         self.mor_aux_coef = float(config.mor_aux_coef)
@@ -142,6 +145,11 @@ class DormouseModel(LossMixin, nn.Module):
         self.pass_states: list[torch.Tensor] = []
         #: Reads the loop's trajectory; only built when the config asks for it.
         self.pass_attention = loops.PassAttention(config.d_model) if config.pass_attention else None
+        self.stream_exchange = (
+            loops.StreamExchange(config.d_model, self.loop_streams)
+            if self.loop_streams > 1
+            else None
+        )
         self.halt_head = nn.Linear(config.d_model, 1) if config.loop_halt_head else None
         if config.patch_size > 1:
             #: Local encoder and decoder: every byte of a patch reaches the global model and
@@ -443,6 +451,13 @@ class DormouseModel(LossMixin, nn.Module):
                         )
                 continue
             in_window = self.loop_start <= index < self.loop_end
+            if in_window and self.loop_streams > 1:
+                #: The dual loop runs the whole window itself: both streams are batched
+                #: into one call per pass, so the outer traversal must not run a first
+                #: pass that would then have to be discarded.
+                if index + 1 == self.loop_end and self.loop_passes > 1:
+                    h = loops.run_dual(self, h, counters, on_pass)
+                continue
             pure_block = isinstance(block, Block)
             skip_free = self.config.loop_no_skip and in_window and pure_block
             if self.grad_checkpoint and torch.is_grad_enabled():
@@ -504,6 +519,8 @@ class DormouseModel(LossMixin, nn.Module):
             blockers.append("sleep chunks carry KDA state across windows")
         if self.config.loop_scan:
             blockers.append("loop_scan")
+        if self.loop_streams > 1:
+            blockers.append("dual streams run their own window segment")
         if self.mor:
             blockers.append("mor")
         if self.mod:

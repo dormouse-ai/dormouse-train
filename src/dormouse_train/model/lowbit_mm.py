@@ -8,9 +8,9 @@ kernel. This module makes the forward use them; the backward stays bf16, which i
 keeps the gradient equal to the dense path's to within the quantiser's own error.
 
 THE WEIGHT IS EXACT. A ternary code is one of `{-1, 0, +1}`, and every one of the three is
-representable exactly in int8, in fp8 e4m3 and in nvfp4's e2m1 grid (as `6, 0, -6` with the
-`1/6` folded into the activation scale). So the weight operand contributes no error at
-all; the only quantisation in the path is the activation's, one scale per token.
+representable exactly in int8, in fp8 e4m3 and in nvfp4's e2m1 grid (as `2, 0, 10` with the
+module's scalar in the GEMM's `scale_b`). So the weight operand contributes no error at
+all; the only quantisation in the path is the activation's, one scale per 16 values.
 
 THE ACTIVATION SCALE IS PER TOKEN, NOT PER TENSOR. A transformer activation is heavy
 tailed, so one scale for the whole tile spends its range on the outlier channel and
@@ -30,6 +30,7 @@ that "must work" and it does; it is just not the fastest thing on this card.
 
 from __future__ import annotations
 
+import weakref
 from typing import Any, cast
 
 import torch
@@ -90,26 +91,28 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
 
     @triton.jit
     def _quant_fp4_kernel(
-        X, OUT, SC, W, K: tl.constexpr, BLOCK: tl.constexpr, KB4: tl.constexpr, KB4P: tl.constexpr
+        X, OUT, SC, K: tl.constexpr, BLOCK: tl.constexpr, KB4: tl.constexpr, KB4P: tl.constexpr
     ):
         """One row: per-token e4m3 scale, e2m1 nibbles, two per byte, low nibble first.
 
-        The scale the GEMM will multiply by is `W * amax/6`, rounded to e4m3 here; the
-        codes are then divided by `scale/W`, not by `amax/6`. That matters: an e4m3
-        scale carries three mantissa bits, so quantising against the unrounded step and
-        applying the rounded one would put a 3% systematic error on every row, larger
-        than the four-bit quantiser's own noise.
+        The scale the GEMM will multiply by is `amax/6`, rounded to e4m3 here; the codes
+        are then divided by that ROUNDED value. That matters: an e4m3 scale carries
+        three mantissa bits, so quantising against the unrounded step and applying the
+        rounded one would put a 3% systematic error on every row, larger than the
+        four-bit quantiser's own noise.
+
+        The weight's learnable scale is NOT folded in here. It travels in the GEMM's
+        `scale_b` buffer instead, which is what lets two projections that read the same
+        normalised activation share one set of codes.
         """
         row = tl.program_id(0)
         cols = tl.arange(0, BLOCK)
         keep = cols < K
         x = tl.load(X + row * K + cols, mask=keep, other=0.0).to(tl.float32)
-        w = tl.load(W).to(tl.float32)
         step = tl.maximum(tl.max(tl.abs(x)) * (1.0 / 6.0), 1e-8)
-        s8 = (step * w).to(tl.float8e4nv)
+        s8 = step.to(tl.float8e4nv)
         sf = tl.maximum(s8.to(tl.float32), 0.001953125)
-        v = x * w / sf
-        sf = sf / w
+        v = x / sf
         a = tl.abs(v)
         idx = (
             (a >= 0.25).to(tl.int32)
@@ -166,32 +169,91 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
         tl.store(OUT + row * K + cols, (x / s).to(tl.float8e4nv), mask=keep)
         tl.store(SC + row, s)
 
+    @triton.jit
+    def _fill_scale_kernel(OUT, W, N, BLOCK: tl.constexpr):
+        """Write one scalar into every entry of the GEMM's tiled `scale_b` buffer.
 
-#: The fp4 weight scale is exactly one for every group: the codes are the ternary
-#: values themselves and the module's scalar is folded into the activation scale. The
-#: GEMM still wants a tiled buffer, so this is one flat tile of ones, cached per shape.
-_ONE_SCALE: dict[tuple[int, int, str], torch.Tensor] = {}
+        The scalar is read on the device, so no host read sits inside a capture, and one
+        launch replaces the `ones` + `mul_` + `to` chain a builder would pay per step.
+        """
+        offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+        #: The same e4m3 floor the activation scale uses: a weight scale below it is
+        #: already dead (its matrix would round to zero), and 0 is not a scale.
+        w = tl.maximum(tl.load(W).to(tl.float32), 0.001953125)
+        tl.store(OUT + offs, w, mask=offs < N)
 
 
-def _one_scale(n: int, k: int, device: torch.device) -> torch.Tensor:
-    """The weight's scale buffer: every group is one, in the layout the GEMM reads."""
-    key = (n, k, str(device))
-    table = _ONE_SCALE.get(key)
-    if table is None:
-        table = torch.ones(
-            ((n + 127) // 128) * (k // 64) * 512, dtype=torch.float8_e4m3fn, device=device
-        )
-        _ONE_SCALE[key] = table
-    return table
+#: The forward's quantised activations, keyed on the tensor the projections share. A
+#: block's FFN runs `gate(x)` and `up(x)` on the same normalised tensor, so the second
+#: projection reads the first one's codes instead of paying the quantiser again, and a
+#: KDA block's `project`/`gate` share the other one. The key is the tensor's identity
+#: and version, not its storage: a view rebuilt per call would never match. The entry
+#: holds a weak reference, so the pack dies with the activation it describes and a
+#: recycled address cannot serve stale codes; the cached payload is the fp4 codes plus
+#: one e4m3 scale per 16 values, five eighths of a byte per element, not the bf16
+#: activation the cache is keyed on.
+_PACKS: dict[int, tuple[Any, int, str, torch.Tensor, torch.Tensor]] = {}
+
+
+def clear_quantised() -> None:
+    """Forget every quantised activation: the step that produced them is over."""
+    _PACKS.clear()
+
+
+def _quantised(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
+    """`quantise`, once per activation while the projections that read it are alive."""
+    key = id(x)
+    entry = _PACKS.get(key)
+    if entry is not None and entry[0]() is x and entry[1] == x._version and entry[2] == kind:
+        return entry[3], entry[4]
+    codes, scales = quantise(x.reshape(-1, x.shape[-1]), kind)
+    _PACKS[key] = (
+        weakref.ref(x, lambda _ref, k=key: _PACKS.pop(k, None)),
+        x._version,
+        kind,
+        codes,
+        scales,
+    )
+    return codes, scales
+
+
+def _module_scale(module: Any, slot: str) -> torch.Tensor:
+    """The learnable scale that belongs to one of a module's ternary slots."""
+    if slot == "u":
+        return cast(torch.Tensor, module.scale_u)
+    if slot == "v":
+        return cast(torch.Tensor, module.scale_v)
+    return cast(torch.Tensor, module.scale)
+
+
+def _weight_scale(
+    module: Any, slot: str, shadow: torch.Tensor, scale: torch.Tensor, n: int, k: int
+) -> torch.Tensor:
+    """The module's learnable scale, written into the tiled `scale_b` buffer the GEMM reads.
+
+    A ternary code is exactly ±1, so the module's scalar is the whole of the weight's
+    contribution: it multiplies every output element. Keeping it out of the activation's
+    quantiser is what makes one set of codes reusable by the second projection that
+    reads the same tensor. `scale_b` is e4m3 by the GEMM's contract, so the scalar is
+    rounded to its grid here, once per weight version rather than once per call.
+    """
+    from . import quant
+
+    total = ((n + 127) // 128) * (k // 64) * 512
+
+    def build() -> torch.Tensor:
+        table = torch.empty((total,), dtype=torch.float8_e4m3fn, device=shadow.device)
+        _fill_scale_kernel[((total + 4095) // 4096,)](table, scale, total, BLOCK=4096)
+        return table
+
+    return quant.cached_read(module, f"lowbit/sb/{slot}", (shadow, scale), build)
 
 
 def _pow2(k: int) -> int:
     return 1 << max(0, (k - 1).bit_length())
 
 
-def quantise(
-    x: torch.Tensor, kind: str, weight: torch.Tensor | None = None
-) -> tuple[torch.Tensor, torch.Tensor]:
+def quantise(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
     """`x [M, K]` fp/bf16 → (codes, per-token scale) in `kind`'s format.
 
     One Triton program per row: the amax reduction and the rounding both happen in the
@@ -201,15 +263,13 @@ def quantise(
     xc = x.contiguous()
     block = _pow2(k)
     if kind == "fp4":
-        if weight is None:
-            raise ValueError("the fp4 quantiser needs the weight's scale")
         out = torch.empty((m, k // 2), dtype=torch.uint8, device=x.device)
         scale = torch.empty(
             ((m + 127) // 128) * (k // 64) * 512, dtype=torch.float8_e4m3fn, device=x.device
         )
         kb4 = k // 64
         _quant_fp4_kernel[(m,)](
-            xc, out, scale, weight, k, block, kb4, _pow2(kb4), num_warps=max(4, block // 256)
+            xc, out, scale, k, block, kb4, _pow2(kb4), num_warps=max(4, block // 256)
         )
         return out.view(torch.float4_e2m1fn_x2), scale
     if kind == "int8":
@@ -230,7 +290,8 @@ def weight_codes(t: torch.Tensor, kind: str) -> torch.Tensor:
 
     A ternary code is exactly `1.0`, `0.0` or `-1.0`, and e2m1, e4m3 and int8 all hold
     those three values exactly, so the weight operand contributes no error. What is
-    left of the module's learnable scale travels in the activation scale.
+    left of the module's learnable scale travels in `scale_b`, which is why one packed
+    activation can serve two projections with different scales.
     """
     if kind == "fp4":
         nib = torch.zeros_like(t, dtype=torch.uint8)
@@ -253,6 +314,7 @@ def prepare(model: Any) -> int:
     """
     from . import quant
 
+    clear_quantised()
     if not enabled() or quant._code_cache:
         return 0
     built = 0
@@ -260,6 +322,14 @@ def prepare(model: Any) -> int:
         for slot, (shadow, transpose) in getattr(module, "_lowbit_slots", {}).items():
             t = _int8_codes(module, shadow, slot, transpose, force=True)
             _packed(module, shadow, t, _MODE, slot, force=True)
+            #: The backward reads the code as a bf16 operand; casting it once per step
+            #: here is one launch per weight instead of one per projection call (364 a
+            #: step at seq 512), and the graph records the one.
+            _dtype_codes(module, shadow, t, torch.bfloat16, slot, force=True)
+            if _MODE == "fp4":
+                _weight_scale(
+                    module, slot, shadow, _module_scale(module, slot), t.shape[0], t.shape[1]
+                )
             built += 1
     return built
 
@@ -281,11 +351,12 @@ class _LowBitLinear(torch.autograd.Function):
         scale: torch.Tensor,
         code: torch.Tensor,
         packed: torch.Tensor,
+        weight_scale: torch.Tensor,
         kind: str,
         transpose: bool = False,
     ) -> torch.Tensor:
         """Run the projection through the tensor core at `kind`'s width."""
-        out = _matmul(x, packed, scale, kind, code.shape[0])
+        out = _matmul(x, packed, scale, weight_scale, kind, code.shape[0])
         ctx.save_for_backward(x, code, scale)
         ctx.kind = kind
         ctx.transpose = transpose
@@ -305,37 +376,42 @@ class _LowBitLinear(torch.autograd.Function):
         xf = x.reshape(-1, k)
         dx = ((g @ code.to(g.dtype)) * scale.to(g.dtype)).reshape(x.shape)
         dt = g.t() @ xf.to(g.dtype)
-        dscale = (dt.float() * code.float()).sum().to(scale.dtype).reshape(scale.shape)
+        #: One bf16 multiply and a fused fp32-accumulating reduction. The fp32 pair of
+        #: casts this replaces was four weight-sized kernels per projection.
+        dscale = torch.sum(dt * code.to(dt.dtype), dtype=torch.float32).to(scale.dtype)
         if ctx.transpose:
             dt = dt.t()
-        return dx, dt.to(code.dtype), dscale, None, None, None, None
+        return dx, dt.to(code.dtype), dscale.reshape(scale.shape), None, None, None, None, None
 
 
 def _matmul(
-    x: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, kind: str, n: int
+    x: torch.Tensor,
+    packed: torch.Tensor,
+    scale: torch.Tensor,
+    weight_scale: torch.Tensor,
+    kind: str,
+    n: int,
 ) -> torch.Tensor:
     """`x @ (scale·w)ᵀ` with `w` in `kind`'s format, in one tensor-core call plus epilogue."""
-    k = x.shape[-1]
-    x2 = x.reshape(-1, k)
     if kind == "int8":
-        codes, s = quantise(x2, "int8")
+        codes, s = _quantised(x, "int8")
         acc = torch._int_mm(codes, packed)
         out = acc.to(x.dtype) * s.to(x.dtype).unsqueeze(-1)
         out = out * scale.to(x.dtype)
     elif kind == "fp8":
-        codes, s = quantise(x2, "fp8")
+        codes, s = _quantised(x, "fp8")
         sb = torch.full((1, n), 1.0, dtype=torch.float32, device=x.device)
         sb.mul_(scale.float())
         out = torch._scaled_mm(
             codes, packed.t(), scale_a=s.unsqueeze(-1), scale_b=sb, out_dtype=x.dtype
         )
     else:
-        codes, blocked = quantise(x2, "fp4", scale)
+        codes, blocked = _quantised(x, "fp4")
         out = torch._scaled_mm(
             codes,
             packed.t(),
             scale_a=blocked,
-            scale_b=_one_scale(n, k, x.device),
+            scale_b=weight_scale,
             out_dtype=x.dtype,
         )
     return out.reshape(*x.shape[:-1], n)
@@ -357,6 +433,27 @@ def _int8_codes(
         return t.t().contiguous() if transpose else t
 
     return quant.cached_read(module, f"lowbit/t/{slot}", (shadow,), build, force)
+
+
+def _dtype_codes(
+    module: Any,
+    shadow: torch.Tensor,
+    t: torch.Tensor,
+    dtype: torch.dtype,
+    slot: str,
+    force: bool = False,
+) -> torch.Tensor:
+    """The ternary code as the backward's bf16 operand, cached per weight version.
+
+    The backward reads `code` twice (for `dx` and for the scale's gradient), and the
+    cast from int8 is weight-sized: paying it per projection call was 364 launches a
+    step at seq 512, one of the three largest sources of extra work in the arm.
+    """
+    from . import quant
+
+    return quant.cached_read(
+        module, f"lowbit/c/{slot}/{dtype}", (shadow,), lambda: t.to(dtype), force
+    )
 
 
 def _packed(
@@ -403,5 +500,11 @@ def ternary_linear(
     module.__dict__.setdefault("_lowbit_slots", {})[slot] = (shadow, transpose)
     t = _int8_codes(module, shadow, slot, transpose)
     packed = _packed(module, shadow, t, kind, slot)
-    code = t.to(x.dtype)
-    return cast(torch.Tensor, _LowBitLinear.apply(x, shadow, scale, code, packed, kind, transpose))
+    code = _dtype_codes(module, shadow, t, x.dtype, slot)
+    weight_scale = (
+        _weight_scale(module, slot, shadow, scale, code.shape[0], k) if kind == "fp4" else packed
+    )
+    return cast(
+        torch.Tensor,
+        _LowBitLinear.apply(x, shadow, scale, code, packed, weight_scale, kind, transpose),
+    )

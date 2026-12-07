@@ -92,7 +92,10 @@ class PerParamClip:
             self.worst = torch.minimum(self.worst, factor)
             #: `lerp_` reads the clipped part only, so the reference cannot chase a spike.
             reference.lerp_(torch.minimum(peak, ceiling), 1.0 - self.decay)
-            grad.mul_(factor.to(grad.dtype))
+            #: `inf * 0` is `nan`, and a `nan` element multiplies through its whole row.
+            #: Clearing after the scale is what makes the cap able to bound an overflow
+            #: instead of only shrinking a large but finite gradient.
+            grad.mul_(factor.to(grad.dtype)).nan_to_num_(0.0)
         return self.worst
 
     def state(self) -> dict[str, object]:

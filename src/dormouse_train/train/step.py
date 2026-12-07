@@ -141,6 +141,11 @@ def train_step(
     #: step whose wall time never falls with the window. The per-parameter tests stack on
     #: the device and the stack is read once: the same decision from the same values.
     grads = [p.grad for p in model.parameters() if p.grad is not None]
+    if param_clip is not None:
+        #: BEFORE THE GUARD, and before the global norm. A per-parameter cap is the only
+        #: thing in the step that can bound one parameter's overflow: it zeroes what it
+        #: cannot cap, so the guard below sees a usable step instead of skipping one.
+        param_clip()
     if sync_checks:
         finite = bool(torch.isfinite(loss_sum))
         if finite:
@@ -160,10 +165,6 @@ def train_step(
         if counters is not None:
             counters.count("nan_guard")
         return StepResult(loss=float("nan"), grad_norm=float("nan"), tokens=int(x.numel()))
-    if param_clip is not None:
-        #: Before the global norm: a capped spike cannot set the scale for the other 101
-        #: parameters. The norm logged below is the one after the cap.
-        param_clip()
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
     optimizer.step()
     tokens = int(x.numel())

@@ -32,14 +32,19 @@ from torch.utils.checkpoint import checkpoint
 from dormouse_train.model.loss import chunked_loss
 
 from . import fused
-from .block import Block
+from .block import INIT_STD, Block
 from .kda import KDA
 from .mod import MoDBlock
 
-__all__ = ["GATE_CEIL", "GATE_FLOOR", "LoopGates"]
+__all__ = ["GATE_CEIL", "GATE_FLOOR", "LoopGates", "StreamExchange"]
+
+__concepts__ = ("LoopGates", "StreamExchange")
 
 GATE_FLOOR = 0.05
 GATE_CEIL = 1.0
+
+#: Width of the two-stream exchange's q/k/v; 64 keeps the coupling at ~0.2M numbers.
+EXCHANGE_RANK = 64
 
 
 class LoopGates(nn.Module):
@@ -307,6 +312,84 @@ def run_loop(
     return h
 
 
+def run_dual(
+    model: Any,
+    h: torch.Tensor,
+    counters: Counters | None,
+    on_pass: Any,
+) -> torch.Tensor:
+    """Run two states through `loop_passes // loop_streams` window passes, batched.
+
+    The two streams share the block weights and every pass runs both in one call, so
+    the step's sequential depth is `loop_passes // loop_streams`, not `loop_passes`.
+    Halfway, `StreamExchange` lets each stream read the other at the same position.
+    The state handed in is the window's input; this function performs the window's
+    first pass too, because the first pass must serve both streams.
+
+    `pass_index == 0` ends unnormalised, matching the plain loop where the outer
+    traversal produced that state; every later pass is normalised like `run_loop`.
+    """
+    config = model.config
+    mix = model.stream_exchange
+    assert mix is not None
+    streams = int(config.loop_streams)
+    passes = max(1, model.loop_passes // streams)
+    exchange_after = passes // 2
+    batch, seq, d_model = h.shape
+    x = h.unsqueeze(0).expand(streams, batch, seq, d_model).contiguous() + mix.offset.view(
+        streams, 1, 1, d_model
+    )
+    flat = x.reshape(streams * batch, seq, d_model)
+    every = max(int(getattr(config, "loop_gqa_every", 1)), 1)
+    loop_ckpt = model.grad_checkpoint and torch.is_grad_enabled()
+    combined = flat[:batch]
+    for pass_index in range(passes):
+        gates = model.loop_gates
+        beta = None if pass_index == 0 or gates is None else gates(flat, pass_index - 1)
+
+        def _run_pass(state: torch.Tensor, pass_index: int = pass_index) -> torch.Tensor:
+            out = state
+            for block in model.blocks[model.loop_start : model.loop_end]:
+                if every > 1 and getattr(block, "is_gqa", False) and pass_index % every:
+                    if counters is not None:
+                        counters.count("gqa_skipped")
+                    continue
+                if config.loop_form == "pure" and isinstance(block, Block):
+                    out = block.run_pure(out, counters)[0]
+                else:
+                    out = block(out, counters)
+            return out
+
+        inner = checkpoint(_run_pass, flat, use_reentrant=False) if loop_ckpt else _run_pass(flat)
+        if counters is not None:
+            counters.count("loop_fwd")
+            if loop_ckpt:
+                #: The dual path has no outer traversal to checkpoint, so the flag's
+                #: proof is the per-pass segment itself.
+                counters.count("ckpt_blocks")
+            if inner.requires_grad:
+                inner.register_hook(  # type: ignore[no-untyped-call]
+                    lambda grad, c=counters: c.count("loop_bwd") or grad
+                )
+        if config.loop_form == "pure":
+            flat = inner if pass_index == 0 else model.norm(inner)
+        elif beta is None:
+            flat = inner
+        else:
+            write = beta if config.loop_contract == 1.0 else beta * config.loop_contract
+            flat = fused.residual_scale(flat, inner - flat, write, counters)
+        x = flat.view(streams, batch, seq, d_model)
+        if pass_index + 1 == exchange_after:
+            x = mix(x)
+        combined = mix.combine(x)
+        flat = x.reshape(streams * batch, seq, d_model)
+        if on_pass is not None:
+            on_pass(pass_index, combined)
+        if (config.loop_loss_weight or config.loop_self_distill) and torch.is_grad_enabled():
+            model.pass_states.append(combined)
+    return cast(torch.Tensor, combined)
+
+
 def token_entropy(model: Any, hidden: torch.Tensor, chunk: int = 512) -> torch.Tensor:
     """Per-token entropy of `head(norm(hidden))`, as a routing signal.
 
@@ -509,6 +592,51 @@ class PassAttention(nn.Module):
         scores = (query * keys).sum(-1) / (hidden.shape[-1] ** 0.5)
         weights = torch.softmax(scores, dim=-1).unsqueeze(-1)
         return cast(torch.Tensor, self.out((weights * values).sum(dim=2)))
+
+
+class StreamExchange(nn.Module):
+    """Couple the two loop streams: a 2-way attention at every position.
+
+    Each stream queries the pair and reads a low-rank value (`d -> rank -> d`), so the
+    exchange costs no sequence-axis work. `offset` breaks the symmetry of two streams
+    that start from the same embedding: with identical inputs every block would apply
+    the same function twice and the pair would stay identical for the whole run. The
+    gate mixes the pair into the one state the head reads; zero-init makes the output
+    their mean at step 0, so the first pass sees the plain window.
+    """
+
+    def __init__(self, d_model: int, streams: int, rank: int = EXCHANGE_RANK) -> None:
+        """Four low-rank projections, the stream offset and the output gate."""
+        super().__init__()
+        self.streams = streams
+        self.rank = rank
+        self.q = nn.Linear(d_model, rank, bias=False)
+        self.k = nn.Linear(d_model, rank, bias=False)
+        self.v = nn.Linear(d_model, rank, bias=False)
+        self.out = nn.Linear(rank, d_model, bias=False)
+        for layer in (self.q, self.k, self.v):
+            nn.init.normal_(layer.weight, std=INIT_STD)
+        nn.init.zeros_(self.out.weight)
+        self.offset = nn.Parameter(torch.zeros(streams, d_model))
+        nn.init.normal_(self.offset[1:], std=INIT_STD)
+        self.gate = nn.Linear(d_model, 1)
+        nn.init.zeros_(self.gate.weight)
+        nn.init.zeros_(self.gate.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """`[streams, batch, seq, d]` plus each stream's read of the other, same shape."""
+        query = self.q(x)
+        key = self.k(x)
+        value = self.v(x)
+        scores = torch.einsum("ibsd,jbsd->ijbs", query, key) * self.rank**-0.5
+        weights = torch.softmax(scores, dim=0)
+        mixed = torch.einsum("ijbs,jbsd->ibsd", weights, value)
+        return cast(torch.Tensor, x + self.out(mixed))
+
+    def combine(self, x: torch.Tensor) -> torch.Tensor:
+        """The gate-weighted mean of the streams: `[streams, b, s, d] -> [b, s, d]`."""
+        gate = torch.sigmoid(self.gate(x))
+        return (gate * x).sum(dim=0) / gate.sum(dim=0)
 
 
 def distill(

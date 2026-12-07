@@ -140,6 +140,7 @@ def load_config(path: str | Path) -> Config:
                 else False
             ),
             loop_passes=(_int(model, "model", "loop_passes") if "loop_passes" in model else 1),
+            loop_streams=(_int(model, "model", "loop_streams") if "loop_streams" in model else 1),
             loop_no_skip=(
                 _bool(model, "model", "loop_no_skip") if "loop_no_skip" in model else False
             ),

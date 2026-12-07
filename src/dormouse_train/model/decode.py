@@ -85,6 +85,12 @@ class DecodeSession:
                 "a per-token router changes which blocks run, which a captured step "
                 "cannot replay; run the config without it",
             )
+        if getattr(config, "loop_streams", 1) > 1:
+            raise LoudError(
+                "decode carries one KDA state per pass; loop_streams=2 needs both states "
+                "and the halfway exchange",
+                "mirror `run_dual` into `_step`, or decode a single-stream checkpoint",
+            )
         if getattr(config, "loop_depth_cascade", False) or getattr(
             config, "cascade_entropy_threshold", 0.0
         ):
