@@ -61,6 +61,7 @@ from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch import nn
 
+from . import scalars
 from .kda_fla import _chunk_kda_fla, fla_requested
 from .projections import PROJ_STD, LatentProjections
 
@@ -173,6 +174,7 @@ class KDA(LatentProjections):
                 "use 4 (Kimi's ShortConv), or drop the conv if that is the arm you mean",
             )
         self.chunk = chunk
+        self._masks: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor]] = {}
         #: The eager Γ window: `0` keeps the legacy cap at `GAMMA_WINDOW`, whatever the
         #: kernel tiling says. A caller may raise it up to `chunk`, which halves the
         #: carry loop per doubling and leaves the recurrence exact.
@@ -360,10 +362,10 @@ class KDA(LatentProjections):
         #: product; clamping it keeps the chunk form equal to the recurrence.
         #: Out of place: the in-place form blocks functorch transforms, and the Jacobian
         #: measurement needs jvp through this projection.
-        hit = (alpha < self.alpha_floor).any()
+        hit = (alpha < scalars.scalar(self.alpha_floor, alpha)).any()
         self._alpha_floor_hit = self._alpha_floor_hit | hit
         self._alpha_floor_seen = self._alpha_floor_seen | hit
-        alpha = alpha.clamp_min(self.alpha_floor)
+        alpha = alpha.clamp_min(scalars.scalar(self.alpha_floor, alpha))
         return q, k, v, alpha, torch.sigmoid(self.beta(x))
 
     def _write(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
@@ -459,10 +461,15 @@ class KDA(LatentProjections):
         #: lossless for bf16/fp16 inputs; fp64 stays fp64.
         work = torch.promote_types(q.dtype, torch.float32)
         out_dtype = q.dtype
-        q, k, v, alpha, beta = (tensor.to(work) for tensor in (q, k, v, alpha, beta))
+        if q.dtype != work:
+            q, k, v, alpha, beta = (tensor.to(work) for tensor in (q, k, v, alpha, beta))
         chunk = q.shape[-2]
-        incl = torch.tril(torch.ones(chunk, chunk, dtype=torch.bool, device=q.device))
-        strict = torch.tril(incl, -1)
+        masks = self._masks.get((chunk, str(q.device)))
+        if masks is None:
+            incl = torch.tril(torch.ones(chunk, chunk, dtype=torch.bool, device=q.device))
+            masks = (incl, torch.tril(incl, -1))
+            self._masks[(chunk, str(q.device))] = masks
+        incl, strict = masks
         #: `cumprod`'s ATen backward calls `.item()` to test for zeros, which a CUDA
         #: graph refuses; `exp(cumsum(log))` is the same product and captures.
         cs = torch.cumsum(alpha.log(), dim=-2)
@@ -500,4 +507,8 @@ class KDA(LatentProjections):
             state = last[..., index, :].unsqueeze(-1) * state + torch.einsum(
                 "bhtd,bhtv->bhdv", carried[..., index, :, :], pseudo
             )
-        return torch.stack(out, dim=-3).to(out_dtype), state.to(out_dtype)
+        written = torch.stack(out, dim=-3)
+        return (
+            written.to(out_dtype) if written.dtype != out_dtype else written,
+            state.to(out_dtype) if state.dtype != out_dtype else state,
+        )

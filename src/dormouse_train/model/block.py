@@ -33,6 +33,7 @@ from ..config import ATTENTION_KINDS, FFN_ACTS, ModelConfig
 from . import fused, lowbit, quant, tsct
 from .gqa import GQA
 from .kda import KDA
+from .memory_ffn import MemoryFFN
 
 __all__ = ["Block", "RMSNorm", "SwiGLU"]
 
@@ -56,11 +57,13 @@ class RMSNorm(nn.Module):
         self.eps = eps
         self.weight = nn.Parameter(torch.ones(d_model))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Normalise the last axis in fp32, returning the input's dtype."""
-        xf = x.to(torch.float32)
-        y = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + self.eps) * self.weight
-        return y.to(x.dtype)
+    def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
+        """Normalise the last axis in fp32, returning the input's dtype.
+
+        One launch on CUDA: the reduction and the scale over the same loaded row. The
+        eager chain this replaced was eight ops per call, and a block calls it twice.
+        """
+        return fused.norm(x, self.weight, self.eps, counters)
 
 
 class SwiGLU(nn.Module):
@@ -152,39 +155,59 @@ class Block(nn.Module):
                 parallax=kind == "parallax",
             )
         self.norm2 = RMSNorm(config.d_model)
-        self.mlp = SwiGLU(
-            config.d_model,
-            config.d_ffn,
-            rank=config.ffn_tsct_rank,
-            act=config.ffn_act,
-            write_std=write_std,
-        )
+        self.mlp: SwiGLU | MemoryFFN
+        if config.memory_ffn_rows:
+            #: The addressed read replaces gate and up; `down` stays, and the query is
+            #: the only learned map into the address space.
+            self.mlp = MemoryFFN(
+                config.d_model,
+                config.d_ffn,
+                rows=config.memory_ffn_rows,
+                shards=config.memory_ffn_shards,
+                act_before=config.memory_ffn_act_before,
+                write_std=write_std,
+            )
+        else:
+            self.mlp = SwiGLU(
+                config.d_model,
+                config.d_ffn,
+                rank=config.ffn_tsct_rank,
+                act=config.ffn_act,
+                write_std=write_std,
+            )
         if config.weight_qat == "ternary_native":
             quant.native_ternarize(self)
             tsct.native_ternarize(self, bits=config.factor_bits)
         elif config.weight_qat == "int4_native":
             lowbit.native_int4ize(self)
 
-    def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        counters: Counters | None = None,
+        positions: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """`x [batch, seq, d_model]` in, the residual stream out, same shape."""
-        return self.run(x, counters)[0]
+        return self.run(x, counters, positions=positions)[0]
 
     def run(
         self,
         x: torch.Tensor,
         counters: Counters | None = None,
         state0: torch.Tensor | None = None,
+        positions: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """The residual stream and, for a KDA slot, the new recurrent state.
 
         `state0` bootstraps the KDA carry; a GQA slot has no state and returns
-        `None`, so the caller can thread one list over a mixed stack.
+        `None`, so the caller can thread one list over a mixed stack.  `positions`
+        carries the original index of a compacted sequence into GQA's RoPE.
         """
-        normed = self.norm1(x)
+        normed = self.norm1(x, counters)
         if isinstance(self.attn, KDA):
             attn_out, state = self.attn.run(normed, counters, state0=state0)
         else:
-            attn_out, state = self.attn(normed, counters), None
+            attn_out, state = self.attn(normed, counters, positions=positions), None
         x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)
         return cast(torch.Tensor, x + self.mlp(normed, counters)), state
 
@@ -201,7 +224,7 @@ class Block(nn.Module):
         the pass map at 1.10. This form drops the identity term, so the Jacobian is the
         branch's own and can be kept below one by construction.
         """
-        normed = self.norm1(x)
+        normed = self.norm1(x, counters)
         if isinstance(self.attn, KDA):
             attn_out, state = self.attn.run(normed, counters, state0=state0)
         else:
@@ -232,6 +255,6 @@ class Block(nn.Module):
                 "a KDA block cannot attend to a cached K/V pair and Parallax adds a "
                 "probe; run MoR on GQA",
             )
-        attn_out = self.attn.attend_from(self.norm1(x), kv, positions, counters)
+        attn_out = self.attn.attend_from(self.norm1(x, counters), kv, positions, counters)
         x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)
         return cast(torch.Tensor, x + self.mlp(normed, counters))

@@ -1,0 +1,46 @@
+# Generated from packed_base.toml: arm b8, 2000 steps.
+# Packing arm base: the 100M-v2 hybrid at a 2048-token document, AdamW, checkpointed.
+# `pack_docs = k` reads `k * seq_len` tokens per row and cuts them at `seq_len`; the
+# clock arm files below differ only in `pack_docs` and `batch`, so a difference is the
+# arm and nothing else.
+[model]
+layers = 18
+d_model = 576
+n_heads = 9
+n_kv_heads = 3
+head_dim = 64
+d_ffn = 2304
+vocab = 32768
+seq_len = 2048
+attn_pattern = [
+  "kda", "kda", "kda", "kda", "kda", "kda", "kda", "kda", "kda",
+  "kda", "kda", "kda", "kda", "kda",
+  "gqa", "gqa", "gqa", "gqa",
+]
+c_lat = 64
+kda_chunk = 64
+#: One pass over the stack: the pass-map Lipschitz measurement has nothing to bound, and
+#: its probe allocates 2.4 GiB on every step. Off here, not in the trainer's default.
+loop_spectral = 0.0
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin"
+tokenizer = "../app/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 8
+pack_docs = 1
+lr = 2.5e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/packed/b8"
+eval_batches = 8
+eval_every = 1000
+ckpt_every = 500
+grad_clip = 1.0
+bytes_per_token = 4.529084
+grad_checkpoint = true

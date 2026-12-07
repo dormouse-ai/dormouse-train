@@ -35,12 +35,15 @@ from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch.nn import functional as F
 
+from . import scalars
+
 __all__ = [
     "EAGER_COUNTER",
     "available",
     "glu",
     "kernel_counter",
     "mode",
+    "norm",
     "residual_norm",
     "residual_scale",
     "set_fused",
@@ -160,9 +163,28 @@ def residual_norm(
         )
     _eager(counters, x.numel() // x.shape[-1])
     residual = x + delta
-    xf = residual.to(torch.float32)
-    normed = (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps) * weight).to(x.dtype)
+    xf = residual.to(torch.float32) if residual.dtype != torch.float32 else residual
+    normed = xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + scalars.scalar(eps, xf)) * weight
+    if normed.dtype != x.dtype:
+        normed = normed.to(x.dtype)
     return residual, normed
+
+
+def norm(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    eps: float,
+    counters: Counters | None = None,
+) -> torch.Tensor:
+    """Return `rmsnorm(x)`; one launch, or the torch chain when the kernel cannot run."""
+    _check_weight(x, weight)
+    if _use(x):
+        lib = cast(Any, _lib())
+        return cast(torch.Tensor, lib.rmsnorm(x, weight, eps, counters))
+    _eager(counters, x.numel() // x.shape[-1])
+    xf = x.to(torch.float32) if x.dtype != torch.float32 else x
+    normed = xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + scalars.scalar(eps, xf)) * weight
+    return normed.to(x.dtype) if normed.dtype != x.dtype else normed
 
 
 def situ(x: torch.Tensor) -> torch.Tensor:

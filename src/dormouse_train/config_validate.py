@@ -21,6 +21,33 @@ def validate(config: Config) -> None:
         raise ValueError(f"train.batch must be > 0, got {train.batch}")
     if train.accum <= 0:
         raise ValueError(f"train.accum must be > 0, got {train.accum}")
+    if train.pack_docs < 1:
+        raise ValueError(f"train.pack_docs must be >= 1, got {train.pack_docs}")
+    if train.pack_docs > 1:
+        #: Packing maps each document onto the batch axis inside `_hidden`, so every
+        #: mechanism that keeps its own per-window bookkeeping has to see the flat window
+        #: instead. Those are refused rather than silently reinterpreted.
+        refused = [
+            name
+            for name, on in (
+                ("sleep_chunks", model.sleep_chunks > 0),
+                ("patch_size > 1", model.patch_size > 1),
+                ("vision", model.vision),
+                ("loop_scan", model.loop_scan),
+            )
+            if on
+        ]
+        if refused:
+            raise ValueError(
+                f"train.pack_docs={train.pack_docs} does not run {', '.join(refused)}: "
+                "they number the tokens of one window, and a packed window holds several; "
+                "drop the mechanism or set pack_docs = 1"
+            )
+        if data.kind == "sft":
+            raise ValueError(
+                "train.pack_docs and data.kind=sft do not combine: the assistant mask is "
+                "built per window, not per document"
+            )
     if model.tape_cells and model.loop_passes < 2:
         raise ValueError(
             f"model.tape_cells={model.tape_cells} needs loop_passes >= 2: the tape runs between "
@@ -49,6 +76,21 @@ def validate(config: Config) -> None:
             raise ValueError(
                 f"loop_scan does not run {', '.join(refused)}: the scan replaces run_loop, and "
                 "those mechanisms live there. Set loop_scan = false, or drop the mechanisms."
+            )
+        if model.seq_len % model.loop_passes:
+            #: `scan` keeps `width * passes` tokens and appends the remainder to the
+            #: merged stream without running a block on it. That is a silent hole in the
+            #: window, so the config must tile exactly.
+            raise ValueError(
+                f"loop_scan needs seq_len to tile loop_passes exactly: {model.seq_len} % "
+                f"{model.loop_passes} = {model.seq_len % model.loop_passes} trailing tokens "
+                "would bypass every block"
+            )
+        if model.loop_scan_halo and model.loop_scan_halo % model.kda_chunk:
+            raise ValueError(
+                f"loop_scan_halo={model.loop_scan_halo} is not a multiple of "
+                f"kda_chunk={model.kda_chunk}: the scan rounds a positive halo to a whole "
+                "chunk, so the configured number is not the halo that runs"
             )
         slice_width = model.seq_len // max(model.loop_passes, 1)
         if slice_width < 1 or slice_width % model.kda_chunk:
@@ -163,13 +205,29 @@ def validate(config: Config) -> None:
         raise ValueError(
             f"model.ffn_act must be one of {', '.join(FFN_ACTS)}, got {model.ffn_act!r}"
         )
+    if model.memory_ffn_rows < 0:
+        raise ValueError(f"model.memory_ffn_rows must be >= 0, got {model.memory_ffn_rows}")
+    if model.memory_ffn_rows and model.memory_ffn_shards < 1:
+        raise ValueError(
+            f"model.memory_ffn_shards={model.memory_ffn_shards} places no row on a shard"
+        )
+    if model.memory_ffn_rows % max(model.memory_ffn_shards, 1):
+        raise ValueError(
+            f"model.memory_ffn_rows={model.memory_ffn_rows} is not a multiple of "
+            f"memory_ffn_shards={model.memory_ffn_shards}; a short shard would be a "
+            "different-shaped parameter and break the route-by-index contract"
+        )
+    if model.memory_ffn_rows and model.memory_ffn_rows < model.memory_ffn_shards:
+        raise ValueError(f"model.memory_ffn_rows={model.memory_ffn_rows} leaves a shard empty")
     short = min(model.d_model, model.d_ffn)
     if model.ffn_tsct_rank > short:
         raise ValueError(
             f"model.ffn_tsct_rank={model.ffn_tsct_rank} exceeds min(d_model, d_ffn)={short}"
         )
-    if not 1 <= model.loop_passes <= 64:
-        raise ValueError(f"model.loop_passes must be in [1, 64], got {model.loop_passes}")
+    if not 1 <= model.loop_passes <= 1024:
+        #: 1024 is 1M tokens at the 1,024-token slice the scan uses; the cap is a
+        #: guard against a typo, not a property of the recurrence.
+        raise ValueError(f"model.loop_passes must be in [1, 1024], got {model.loop_passes}")
     if not 0.0 <= model.loop_start_frac < model.loop_end_frac <= 1.0:
         raise ValueError(
             "model.loop_start_frac must be < loop_end_frac, both in [0, 1], got "
@@ -180,6 +238,36 @@ def validate(config: Config) -> None:
             "model.adaptive_threshold must be in (0, 1) when adaptive_loop is true, got "
             f"{model.adaptive_threshold}"
         )
+    if not 0.0 <= model.token_merge_ratio <= 0.5:
+        raise ValueError(
+            f"model.token_merge_ratio must be in [0, 0.5], got {model.token_merge_ratio}: "
+            "only the odd half of a window can be merged into the even half"
+        )
+    if model.token_merge_ratio:
+        if model.token_merge_window < 4 or model.token_merge_window % 2:
+            raise ValueError(
+                f"model.token_merge_window must be even and >= 4, got {model.token_merge_window}"
+            )
+        if model.token_merge_window > model.seq_len:
+            raise ValueError(
+                f"model.token_merge_window={model.token_merge_window} is longer than "
+                f"seq_len={model.seq_len}: no window would ever match"
+            )
+        if model.patch_size > 1 or model.loop_scan or model.sleep_chunks:
+            raise ValueError(
+                "token_merge does not run with patch_size > 1, loop_scan or sleep_chunks: "
+                "those paths hand vectors or chunks to the blocks and bypass the merge"
+            )
+        if model.loop_passes > 1 or model.mod or model.mor:
+            raise ValueError(
+                "token_merge needs the plain single-pass dense stack: the loop, MoD and "
+                "MoR call the blocks themselves and would drop the original positions"
+            )
+        if model.attn_parallax:
+            raise ValueError(
+                "token_merge does not thread original positions through the Parallax "
+                "forward; run plain GQA"
+            )
     if not 0.0 < model.mod_capacity <= 1.0:
         raise ValueError(f"model.mod_capacity must be in (0, 1], got {model.mod_capacity}")
     if model.mod_every < 1:
@@ -192,6 +280,18 @@ def validate(config: Config) -> None:
         raise ValueError(
             "model.loop_depth_sampling and train.cuda_graph do not combine: the graph "
             "captures one fixed pass count; run the graph off"
+        )
+    if model.loop_depth_cascade and config.train.cuda_graph:
+        raise ValueError(
+            "model.loop_depth_cascade and train.cuda_graph do not combine: the cascade "
+            "gathers each row's hard tokens into a shorter window, so every step's shape "
+            "is a device value; run the graph off"
+        )
+    if model.cascade_entropy_threshold and config.train.cuda_graph:
+        raise ValueError(
+            "model.cascade_entropy_threshold and train.cuda_graph do not combine: the "
+            "window cascade reads its mean entropy on the host and picks the pass count "
+            "from it, which a replay cannot do; run the graph off"
         )
     if model.loop_depth_cascade:
         if model.loop_passes < 2 or model.loop_depth_cascade >= model.loop_passes:
@@ -230,6 +330,43 @@ def validate(config: Config) -> None:
                 "cascade gathers the hard-token subsequence and those mechanisms read the "
                 "full window. Run the cascade arm without them."
             )
+    if model.cascade_entropy_threshold < 0.0:
+        raise ValueError(
+            f"model.cascade_entropy_threshold must be >= 0, got "
+            f"{model.cascade_entropy_threshold}: entropy is positive, so a negative "
+            "threshold is always off and is almost certainly a typo"
+        )
+    if model.cascade_entropy_threshold:
+        if model.loop_passes < 3:
+            raise ValueError(
+                f"model.cascade_entropy_threshold needs loop_passes >= 3, got "
+                f"{model.loop_passes}: the easy branch finishes at two passes, so a "
+                "shorter loop saves nothing"
+            )
+        if model.loop_depth_cascade:
+            raise ValueError(
+                "model.loop_depth_cascade and model.cascade_entropy_threshold are two "
+                "different cascades; run one arm at a time"
+            )
+        refused = [
+            name
+            for name, on in (
+                ("loop_scan", model.loop_scan),
+                ("mor", model.mor),
+            )
+            if on
+        ]
+        if refused:
+            raise ValueError(
+                f"model.cascade_entropy_threshold is not composed with {', '.join(refused)}: "
+                "those paths replace `run_loop` and would read the threshold as a no-op"
+            )
+    if model.cascade_entropy_threshold and config.train.cuda_graph:
+        raise ValueError(
+            "model.cascade_entropy_threshold and train.cuda_graph do not combine: the "
+            "number of passes is data-dependent, and a captured step fixes it. Run the "
+            "graph off"
+        )
     if model.loop_depth_cascade and config.train.cuda_graph:
         raise ValueError(
             "model.loop_depth_cascade and train.cuda_graph do not combine: the hard-token "
@@ -358,5 +495,3 @@ def validate(config: Config) -> None:
     ):
         if not path.exists():
             raise ValueError(f"{label} does not exist: {path}")
-
-

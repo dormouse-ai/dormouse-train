@@ -10,12 +10,14 @@ whose control flow reads the device cannot be recorded: a `float(tensor)` in the
 forward synchronises and capture stops. `GraphStep` therefore refuses the arms that
 do that rather than capturing something else: SFT's mask (the trainer refuses it),
 `loop_log_pass_loss` (a `float()` per pass), MoD and MoR (data-dependent routing),
-the sleep arm (`sleep_chunks>1` re-enters the stack per chunk with carried KDA
-state), ternary weights (the STE counter is a python side effect of backward), and
-any optimizer but AdamW (Muon's Newton-Schulz and the 8-bit state are not the captured
-step). The KDA chunk core is already capture-safe: it writes the decay-floor flag
-into a device buffer instead of reading it, and the FLA adapter is refused by its
-own missing dependency unless installed.
+`loop_depth_cascade` (a per-row token gather) and `cascade_entropy_threshold` (a host
+read of the mean entropy choosing the pass count), the sleep arm (`sleep_chunks>1`
+re-enters the stack per chunk with carried KDA state), ternary weights (the STE counter
+is a python side effect of backward), and any optimizer but AdamW (Muon's
+Newton-Schulz and the 8-bit state are not the captured step). The KDA chunk core is
+already capture-safe: it writes the decay-floor flag into a device buffer instead of
+reading it, and the FLA adapter is refused by its own missing dependency unless
+installed.
 
 WHY THE LEARNING RATE IS A TENSOR. `AdamW(capturable=False)` reads its step counter
 with `.item()`, which synchronises and is refused during capture. `capturable=True`
@@ -130,6 +132,19 @@ def _refuse(model: DormouseModel) -> None:
             "cuda_graph cannot record loop_log_pass_loss",
             "the per-pass loss reads the device with float() inside the forward; "
             "turn loop_log_pass_loss off or cuda_graph off",
+        )
+    if config.loop_depth_cascade:
+        raise LoudError(
+            f"cuda_graph cannot record loop_depth_cascade={config.loop_depth_cascade}",
+            "the cascade gathers each row's hard tokens with nonzero/index_select and "
+            "scatters them back, so the window's shape is a device value; run the "
+            "cascade arm eager, or replace the gather with a fixed-window mask",
+        )
+    if config.cascade_entropy_threshold:
+        raise LoudError(
+            "cuda_graph cannot record cascade_entropy_threshold",
+            "the window cascade reads its mean entropy on the host and picks the pass "
+            "count from it; a replay cannot branch on a device value",
         )
 
 

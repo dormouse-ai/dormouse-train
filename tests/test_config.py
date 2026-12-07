@@ -75,6 +75,85 @@ init_from = "base.pt"
     return config
 
 
+def test_the_depth_cascade_parses(tmp_path: Path) -> None:
+    """The two cascade keys are read from the model table."""
+    path = write_config(
+        tmp_path,
+        loop={
+            "loop_passes": 4,
+            "loop_start_frac": 0.0,
+            "loop_end_frac": 1.0,
+            "loop_depth_cascade": 1,
+            "cascade_easy_frac": 0.85,
+        },
+    )
+    config = load_config(path)
+    assert config.model.loop_depth_cascade == 1
+    assert config.model.cascade_easy_frac == 0.85
+
+
+def test_the_depth_cascade_needs_an_extra_pass_to_save(tmp_path: Path) -> None:
+    """A split at or past loop_passes would stop tokens after the last pass ran."""
+    path = write_config(
+        tmp_path,
+        loop={"loop_passes": 2, "loop_depth_cascade": 2, "cascade_easy_frac": 0.85},
+    )
+    with pytest.raises(ValueError, match="loop_depth_cascade"):
+        load_config(path)
+
+
+def test_the_depth_cascade_refuses_a_fraction_of_one(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        loop={"loop_passes": 4, "loop_depth_cascade": 1, "cascade_easy_frac": 1.0},
+    )
+    with pytest.raises(ValueError, match="cascade_easy_frac"):
+        load_config(path)
+
+
+def test_the_depth_cascade_refuses_cuda_graph(tmp_path: Path) -> None:
+    """The hard-token count is data-dependent; a captured step fixes every shape."""
+    path = write_config(
+        tmp_path,
+        loop={"loop_passes": 4, "loop_depth_cascade": 1, "cascade_easy_frac": 0.85},
+    )
+    path.write_text(path.read_text(encoding="utf-8") + "cuda_graph = true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="cuda_graph"):
+        load_config(path)
+
+
+def test_the_window_cascade_parses(tmp_path: Path) -> None:
+    """The window threshold is one float; it does not touch the per-token keys."""
+    path = write_config(
+        tmp_path,
+        loop={"loop_passes": 4, "cascade_entropy_threshold": 5.25},
+    )
+    config = load_config(path)
+    assert config.model.cascade_entropy_threshold == 5.25
+    assert config.model.loop_depth_cascade == 0
+
+
+def test_the_window_cascade_needs_a_pass_to_skip(tmp_path: Path) -> None:
+    """At two passes the easy branch saves nothing, so the config is refused."""
+    path = write_config(
+        tmp_path,
+        loop={"loop_passes": 2, "cascade_entropy_threshold": 5.0},
+    )
+    with pytest.raises(ValueError, match="loop_passes"):
+        load_config(path)
+
+
+def test_the_window_cascade_refuses_cuda_graph(tmp_path: Path) -> None:
+    """The pass count is data-dependent; a captured step fixes it."""
+    path = write_config(
+        tmp_path,
+        loop={"loop_passes": 4, "cascade_entropy_threshold": 5.0},
+    )
+    path.write_text(path.read_text(encoding="utf-8") + "cuda_graph = true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="cuda_graph"):
+        load_config(path)
+
+
 def test_load_config_parses_every_field(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path))
     assert (config.model.layers, config.model.d_model) == (2, 64)
@@ -230,12 +309,60 @@ def test_the_loop_slots_are_parsed(tmp_path: Path) -> None:
     assert config.model.loop_log_pass_loss is True
 
 
-@pytest.mark.parametrize("loop", [{"loop_passes": 0}, {"loop_passes": 65}])
-def test_a_loop_pass_count_outside_one_to_sixty_four_is_refused(
+@pytest.mark.parametrize("loop", [{"loop_passes": 0}, {"loop_passes": 1025}])
+def test_a_loop_pass_count_outside_one_to_one_thousand_twenty_four_is_refused(
     tmp_path: Path, loop: dict[str, object]
 ) -> None:
-    with pytest.raises(ValueError, match=r"loop_passes must be in \[1, 64\]"):
+    with pytest.raises(ValueError, match=r"loop_passes must be in \[1, 1024\]"):
         load_config(write_config(tmp_path, loop=loop))
+
+
+def test_a_256_slice_scan_config_is_accepted(tmp_path: Path) -> None:
+    """262,144 tokens as 256 slices of 1,024 is the long-context target."""
+    path = write_config(
+        tmp_path,
+        seq_len=262144,
+        loop={
+            "loop_passes": 256,
+            "loop_scan": True,
+            "attn_pattern": ["kda"],
+            "loop_scan_halo": 64,
+        },
+    )
+    config = load_config(path)
+    assert config.model.seq_len // config.model.loop_passes == 1024
+
+
+def test_a_scan_window_that_does_not_tile_the_passes_is_refused(tmp_path: Path) -> None:
+    """The remainder would bypass every block, so it is a config error."""
+    path = write_config(
+        tmp_path,
+        seq_len=128,
+        loop={
+            "loop_passes": 3,
+            "loop_scan": True,
+            "attn_pattern": ["kda"],
+            "loop_scan_halo": 64,
+        },
+    )
+    with pytest.raises(ValueError, match="tile loop_passes exactly"):
+        load_config(path)
+
+
+def test_a_scan_halo_below_the_chunk_is_refused(tmp_path: Path) -> None:
+    """A halo is rounded to whole chunks; 32 with chunk 64 is not the halo asked for."""
+    path = write_config(
+        tmp_path,
+        seq_len=256,
+        loop={
+            "loop_passes": 2,
+            "loop_scan": True,
+            "attn_pattern": ["kda"],
+            "loop_scan_halo": 32,
+        },
+    )
+    with pytest.raises(ValueError, match="not a multiple of"):
+        load_config(path)
 
 
 def test_an_empty_loop_window_is_refused(tmp_path: Path) -> None:

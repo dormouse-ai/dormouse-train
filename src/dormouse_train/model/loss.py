@@ -14,6 +14,7 @@ import torch
 from dormouse_core.errors import LoudError
 from torch import nn
 from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 
 __all__ = ["LOSS_CHUNK", "chunked_loss", "chunked_slice_loss"]
 
@@ -80,6 +81,19 @@ def chunked_slice_loss(
     return total / total_mass, [part / mass for part, mass in zip(sums, masses, strict=True)]
 
 
+def _chunk_sum(
+    head: nn.Module,
+    hidden: torch.Tensor,
+    targets: torch.Tensor,
+    weights: torch.Tensor | None,
+) -> torch.Tensor:
+    """One chunk's summed CE; a checkpoint recomputes its logits in the backward."""
+    logits = cast(torch.Tensor, head(hidden))
+    if weights is None:
+        return F.cross_entropy(logits, targets, reduction="sum")
+    return (F.cross_entropy(logits, targets, reduction="none") * weights).sum()
+
+
 def chunked_loss(
     head: nn.Module,
     hidden: torch.Tensor,
@@ -91,16 +105,24 @@ def chunked_loss(
     """Mean cross-entropy of `targets` under `head(hidden)`, summed in chunks.
 
     With `weights`, the mean is over the weighted targets instead of every token.
+
+    THE LOGITS OF EVERY CHUNK WOULD OTHERWISE STAY ALIVE UNTIL THE BACKWARD. Autograd
+    keeps each chunk's `[chunk, vocab]` fp32 logits, so the loss is O(tokens x vocab):
+    32 chunks at 64k tokens is 16 GiB and 512 chunks at 1M is 128 GiB, and no window
+    wider than ~48k fits whatever the loop does. A checkpoint keeps the hidden slice and
+    recomputes one chunk's logits in the backward, so the loss is O(tokens) memory and
+    one extra head pass. Same matmul on the same values: the result is bit-identical.
     """
     total = hidden.new_zeros((), dtype=torch.float32)
+    replay = torch.is_grad_enabled() and hidden.requires_grad
     for start in range(0, hidden.shape[0], chunk):
-        logits = cast(torch.Tensor, head(hidden[start : start + chunk]))
+        piece = hidden[start : start + chunk]
         target = targets[start : start + chunk]
-        if weights is None:
-            total = total + F.cross_entropy(logits, target, reduction="sum")
+        weight = None if weights is None else weights[start : start + chunk]
+        if replay:
+            total = total + checkpoint(_chunk_sum, head, piece, target, weight, use_reentrant=False)
         else:
-            per_token = F.cross_entropy(logits, target, reduction="none")
-            total = total + (per_token * weights[start : start + chunk]).sum()
+            total = total + _chunk_sum(head, piece, target, weight)
     if weights is None:
         return total / hidden.shape[0]
     supervised = weights.sum()

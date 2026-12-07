@@ -136,6 +136,7 @@ def ternary_codes(module: Any, slot: str, shadow: torch.Tensor) -> torch.Tensor:
         lambda: pack_ternary(quant.ternary_codes(shadow)),
     )
 
+
 def transposed_codes(module: Any, slot: str, shadow: torch.Tensor) -> torch.Tensor:
     """Packed codes of `shadow.T`, for a factor stored `[in, rank]`: `x @ u`.
 

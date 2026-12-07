@@ -28,6 +28,23 @@ from ..optim.eightbit import take_8bit_steps
 
 __all__ = ["StepResult", "train_step"]
 
+#: One bool buffer per gradient total, reused across steps. `isfinite` writes every
+#: element before `all` reads one, so the buffer is never assumed zero.
+_FINITE: dict[tuple[int, str], torch.Tensor] = {}
+
+
+def _grads_finite(grads: list[torch.Tensor]) -> torch.Tensor:
+    """Return one bool scalar: every gradient element finite."""
+    total = sum(grad.numel() for grad in grads)
+    key = (total, str(grads[0].device))
+    buffer = _FINITE.get(key)
+    if buffer is None:
+        buffer = torch.empty(total, dtype=torch.bool, device=grads[0].device)
+        _FINITE[key] = buffer
+    #: `cat` writes every byte of `buffer`; nothing reads a stale entry.
+    torch.cat([torch.isfinite(grad).reshape(-1) for grad in grads], out=buffer)
+    return buffer.all()
+
 
 @dataclass(frozen=True)
 class StepResult:
@@ -47,6 +64,7 @@ def train_step(
     clip: float,
     mask: torch.Tensor | None = None,
     counters: Counters | None = None,
+    sync_checks: bool = False,
 ) -> StepResult:
     """One optimizer step on `x`/`y [batch, seq] or [accum, batch, seq].
 
@@ -55,6 +73,9 @@ def train_step(
     micro-batch's loss is already a mean over its own supervised tokens, so it
     contributes `mass / total_mass`: that is the gradient of one masked mean over all
     of them, not the mean of the micro-batch means.
+
+    `sync_checks=True` is the pre-fix arm the graph bench compares against: one host
+    read per parameter before the clip. It is never the default and changes no result.
     """
     if clip <= 0.0:
         raise LoudError(
@@ -105,14 +126,25 @@ def train_step(
     if counters is not None:
         counters.count("hbit_act", hbit.take_rotations())
         counters.count("nan_check")
-    finite = bool(torch.isfinite(loss_sum))
-    if finite:
-        #: A finite loss with an infinite gradient is still a bad batch: bf16 overflow in the
-        #: backward leaves the loss intact and every weight poisoned.
-        for parameter in model.parameters():
-            if parameter.grad is not None and not torch.isfinite(parameter.grad).all():
-                finite = False
-                break
+    #: ONE HOST READ, NOT ONE PER PARAMETER. `if not torch.isfinite(g).all()` inside a loop
+    #: over the parameters is a device sync each: 102 of them on the 3x12 flagship, and a
+    #: step whose wall time never falls with the window. The per-parameter tests stack on
+    #: the device and the stack is read once: the same decision from the same values.
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    if sync_checks:
+        finite = bool(torch.isfinite(loss_sum))
+        if finite:
+            for parameter in model.parameters():
+                if parameter.grad is not None and not torch.isfinite(parameter.grad).all():
+                    finite = False
+                    break
+    else:
+        grad_ok = (
+            _grads_finite(grads)
+            if grads
+            else torch.ones((), dtype=torch.bool, device=loss_sum.device)
+        )
+        finite = bool(torch.isfinite(loss_sum) & grad_ok)
     if not finite:
         optimizer.zero_grad(set_to_none=False)
         if counters is not None:

@@ -1,0 +1,56 @@
+# Pilot for configs/long256k.toml: the same 1,024-token slice and the same 64-token
+# halo, trained at 16 slices instead of 256 so one step costs 16k tokens rather than
+# 262k. The checkpoint initialises from runs/masterpiece/ckpt.pt, so the measured model
+# is a 92k-step language model adapted to the carry, not a fresh 3-layer run.
+#
+# Evaluation keeps width 1024 and varies only the number of slices: 2 at 2k, 32 at 32k,
+# 256 at 256k. That is the state-bottleneck experiment; slice width, halo, and weights
+# are constant across the three lengths.
+[model]
+layers = 3
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32768
+seq_len = 16384
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+loop_passes = 16
+loop_scan = true
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_scan_halo = 64
+loop_gqa_every = 1
+loop_loss_weight = 0.0
+loop_log_pass_loss = false
+weight_qat = "ternary_native"
+ffn_tsct_rank = 256
+embed_rank = 128
+delta_experts = 32
+delta_rank = 32
+rope = true
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-long16k/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-long16k/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 32_000_000
+batch = 1
+lr = 5.0e-5
+warmup = 0.02
+schedule = "wsd"
+seed = 7
+out = "runs/long256k/pilot"
+eval_batches = 4
+eval_every = 250
+ckpt_every = 500
+grad_clip = 1.0
+bytes_per_token = 3.63578
+grad_checkpoint = false
+cuda_graph = false

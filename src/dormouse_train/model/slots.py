@@ -5,13 +5,22 @@ the weights. It can be written into a slot, and the model only has to learn to *
 a slot. The table is therefore not a parameter: `codes` and `scales` are buffers, the
 write path is `torch.no_grad`, and no optimizer state ever sees an inserted fact.
 
-Addressing is a product key: a query is split in two halves, each half picks one of
-`sqrt(n_slots)` keys, and the pair names one slot. The query is built from the two
-token embeddings at the position, so the same `(previous, current)` pair always names
-the same slot: a query trained with the LM loss drifted after every update and made
-yesterday's entries unreachable. The keys are frozen for the same reason. The learned
-part is the read map `out`, which is zero at init so a fresh model is the model
-without slots.
+Two address schemes share one table. `product` builds a query from the two token
+embeddings at the position, so the same `(previous, current)` pair always names the
+same slot: a query trained with the LM loss drifted after every update and made
+yesterday's entries unreachable. The keys are frozen for the same reason.
+
+`two_level` addresses a fact by its key instead of by a learned query: the token at
+position 0 is the entity and the token at position 1 is the attribute, and the slot
+is `entity * n_attr + attribute`. A dense entity id therefore owns a block of
+`n_attr` rows, and two distinct facts collide only if they have the same entity and
+the same attribute. The product key is a bigram hash and collides at the birthday
+bound (12% of 100k facts missed at 2**22 rows); a two-level index with one block per
+entity has no birthday term. It costs `vocab * n_attr` rows, which is why `n_attr`
+is the size of a closed relation set, not the vocabulary.
+
+The learned part is the read map `out`, which is zero at init so a fresh model is
+the model without slots.
 """
 
 from __future__ import annotations
@@ -60,33 +69,65 @@ class SlotMemory(nn.Module):
         slot_bits: int,
         d_slot: int = 0,
         key_dim: int = 64,
+        scheme: str = "product",
+        n_attr: int = 0,
+        attr_base: int = 0,
+        marker: int = -1,
     ) -> None:
-        """Allocate the table and the frozen address maps."""
+        """Allocate the table and, for the product scheme, the frozen address maps."""
         super().__init__()
-        if slot_bits < 2 or slot_bits % 2:
+        if scheme not in ("product", "two_level"):
             raise LoudError(
-                f"slot_bits={slot_bits} cannot be split into two half keys",
-                "use an even slot_bits >= 2, or 0 for no slot memory",
+                f"slot scheme={scheme!r} is not a scheme this table has",
+                "use 'product' for the bigram query or 'two_level' for entity/attribute keys",
             )
+        self.scheme = scheme
+        self.attr_base = int(attr_base)
+        self.n_attr = int(n_attr)
+        self.marker = int(marker)
         self.slot_bits = int(slot_bits)
-        self.half_bits = self.slot_bits // 2
-        self.n_slots = 1 << self.slot_bits
-        self.n_half = 1 << self.half_bits
         self.d_model = int(d_model)
         self.d_slot = int(d_slot) or int(d_model)
         self.key_dim = int(key_dim)
         self.vocab = int(vocab)
         if self.key_dim < 1:
             raise LoudError(f"slot_key_dim={self.key_dim}", "use a positive key width")
+        if scheme == "two_level":
+            if self.n_attr < 1:
+                raise LoudError(
+                    f"two_level slots need n_attr >= 1, got {self.n_attr}",
+                    "set slot_n_attr to the size of the relation set",
+                )
+            if self.marker < 0:
+                raise LoudError(
+                    "two_level slots need a marker token",
+                    "set slot_marker to the token that marks a read position",
+                )
+            self.half_bits = 0
+            self.n_half = 0
+            self.n_slots = self.vocab * self.n_attr
+        else:
+            if self.slot_bits < 2 or self.slot_bits % 2:
+                raise LoudError(
+                    f"slot_bits={self.slot_bits} cannot be split into two half keys",
+                    "use an even slot_bits >= 2, or 0 for no slot memory",
+                )
+            self.half_bits = self.slot_bits // 2
+            self.n_slots = 1 << self.slot_bits
+            self.n_half = 1 << self.half_bits
         generator = torch.Generator().manual_seed(ADDRESS_SEED)
-        #: Frozen random address maps. They are buffers, not parameters: a query that
-        #: moved with the optimizer changed its slot after every step and lost the
-        #: entries written before the step.
-        addr = torch.randn(vocab, 2 * self.key_dim, generator=generator) / (2 * self.key_dim) ** 0.5
-        self.register_buffer("addr", addr, persistent=False)
-        keys = torch.randn(self.n_half, self.key_dim, generator=generator) / self.key_dim**0.5
-        self.register_buffer("key_a", keys, persistent=False)
-        self.register_buffer("key_b", keys.clone(), persistent=False)
+        if scheme == "product":
+            #: Frozen random address maps. They are buffers, not parameters: a query that
+            #: moved with the optimizer changed its slot after every step and lost the
+            #: entries written before the step.
+            addr = (
+                torch.randn(vocab, 2 * self.key_dim, generator=generator)
+                / (2 * self.key_dim) ** 0.5
+            )
+            self.register_buffer("addr", addr, persistent=False)
+            keys = torch.randn(self.n_half, self.key_dim, generator=generator) / self.key_dim**0.5
+            self.register_buffer("key_a", keys, persistent=False)
+            self.register_buffer("key_b", keys.clone(), persistent=False)
         #: Ternary storage: one int8 code and one fp16 scale per row. A 2**22-slot,
         #: 256-wide table is 1.0 GiB, which is the index cost the product key exists
         #: to keep off the critical path.
@@ -103,13 +144,34 @@ class SlotMemory(nn.Module):
         nn.init.zeros_(self.out.weight)
 
     # ------------------------------------------------------------------ address
-    def candidates(self, x: torch.Tensor, embed: nn.Module) -> torch.Tensor:
-        """`x [batch, seq]` → the four product-key slots to probe, in order.
+    def address(self, x: torch.Tensor) -> torch.Tensor:
+        """`x [batch, seq]` → the two-level slot of every row, from positions 0 and 1.
 
-        The top two keys per half give `2 x 2` candidates. A single top-1 collision
-        lost 7.8% of 100k facts; probing four candidates is what makes the write
-        path's claim (one fact, one slot) hold at that scale.
+        The header is metadata, not text: position 0 holds the entity token id and
+        position 1 holds `attr_base + attribute`. The same pair names the same row
+        for every position of the row, so a marker anywhere in the document reads
+        the fact the header names.
         """
+        if self.scheme != "two_level":
+            raise LoudError(
+                "address() is the two-level scheme",
+                "use candidates() for the product key",
+            )
+        entity = x[:, 0].long().clamp(0, self.vocab - 1)
+        attr = (x[:, 1].long() - self.attr_base).clamp(0, self.n_attr - 1)
+        return entity * self.n_attr + attr
+
+    def candidates(self, x: torch.Tensor, embed: nn.Module) -> torch.Tensor:
+        """`x [batch, seq]` → the slots to probe, in order.
+
+        Product: the top two keys per half give `2 x 2` candidates. A single top-1
+        collision lost 7.8% of 100k facts; probing four candidates is what makes the
+        write path's claim (one fact, one slot) hold at that scale. Two-level: one
+        exact row per row of the batch.
+        """
+        if self.scheme == "two_level":
+            index = self.address(x)
+            return index[:, None, None].expand(-1, x.shape[1], 1)
         prev = torch.cat((x[:, :1], x[:, :-1]), dim=1)
         query = (embed(prev) + embed(x)).float()
         cos = torch.nn.functional.normalize(query, dim=-1)
@@ -136,8 +198,13 @@ class SlotMemory(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """The addressed value, whether a key matched, and the stored token id."""
         candidates = self.candidates(x, embed)
-        prev = torch.cat((x[:, :1], x[:, :-1]), dim=1)
-        key = context_key(prev, x)
+        if self.scheme == "two_level":
+            #: The key is the index plus one, so an all-zero `keys` row is empty and
+            #: entity 0 / attribute 0 is still a real fact.
+            key = (self.address(x) + 1)[:, None].expand(-1, x.shape[1])
+        else:
+            prev = torch.cat((x[:, :1], x[:, :-1]), dim=1)
+            key = context_key(prev, x)
         value = torch.zeros(*x.shape, self.d_slot, device=x.device, dtype=torch.float32)
         hit = torch.zeros(x.shape, dtype=torch.bool, device=x.device)
         token = torch.zeros(x.shape, dtype=torch.int32, device=x.device)
@@ -157,11 +224,24 @@ class SlotMemory(nn.Module):
         embed: nn.Module,
         counters: Counters | None = None,
     ) -> torch.Tensor:
-        """Add the addressed slot to the head input; a miss adds exactly zero."""
+        """Add the addressed slot to the head input; a miss adds exactly zero.
+
+        The product scheme reads every position, as it always did. The two-level
+        scheme reads only the positions holding the marker: a document names its key
+        in the header and asks for it at the marker, so reading the other 90% of the
+        positions would only inflate `slot_read`.
+        """
         value, hit, _ = self.lookup(x, embed)
         out = cast_like(self.out(value.to(hidden.dtype)), hidden)
+        if self.marker >= 0:
+            active = x == self.marker
+            out = out * active.unsqueeze(-1)
+            hit = hit & active
         if counters is not None:
-            counters.count("slot_read", int(hidden.shape[0] * hidden.shape[1]))
+            counters.count(
+                "slot_read",
+                int(active.sum()) if self.marker >= 0 else int(hidden.shape[0] * hidden.shape[1]),
+            )
             counters.count("slot_hit", int(hit.sum()))
         return hidden + out
 
@@ -240,6 +320,11 @@ class SlotMemory(nn.Module):
                 f"slot write got x of shape {tuple(x.shape)}",
                 "pass [batch, seq] token ids",
             )
+        if self.scheme == "two_level":
+            raise LoudError(
+                "write() is the product-key path",
+                "use write_keys(entity, attribute, values) for two_level slots",
+            )
         _batch, seq = x.shape
         stop = seq if stop is None else min(int(stop), seq)
         if start < 1 or stop <= start:
@@ -292,6 +377,47 @@ class SlotMemory(nn.Module):
         self.scales[index] = scale.squeeze(-1).to(torch.float16)
         self.keys[index] = key
         self.tokens[index] = token_ids.to(torch.int32)
+        if counters is not None:
+            counters.count("slot_written", int(index.numel()))
+        unique = int(torch.unique(index).numel())
+        return WriteReport(written=int(index.numel()), unique=unique)
+
+    @torch.no_grad()
+    def write_keys(
+        self,
+        entity: torch.Tensor,
+        attribute: torch.Tensor,
+        values: torch.Tensor,
+        token_ids: torch.Tensor | None = None,
+        counters: Counters | None = None,
+    ) -> WriteReport:
+        """Write one value per `(entity, attribute)` key into its exact row.
+
+        This is the two-level write. There is no probe and no eviction: the key names
+        the row, so two writes collide only when they name the same key. The cost is
+        the table, not a search.
+        """
+        if self.scheme != "two_level":
+            raise LoudError(
+                "write_keys() is the two-level path",
+                "use write() for the product key, or build the slots with scheme='two_level'",
+            )
+        if entity.shape != attribute.shape or entity.shape[0] != values.shape[0]:
+            raise LoudError(
+                f"slot write_keys got {tuple(entity.shape)} keys for {tuple(values.shape)} values",
+                "pass one entity, one attribute and one vector per fact",
+            )
+        index = self.address(torch.stack((entity.long(), attribute.long() + self.attr_base), dim=1))
+        key = index + 1
+        scale = values.abs().mean(dim=-1, keepdim=True).clamp_min(1e-6)
+        codes = torch.sign(values)
+        codes = torch.where(values.abs() < 0.5 * scale, torch.zeros_like(codes), codes)
+        self.codes[index] = codes.to(torch.int8)
+        self.scales[index] = scale.squeeze(-1).to(torch.float16)
+        self.keys[index] = key.to(torch.int32)
+        self.tokens[index] = (
+            token_ids.to(torch.int32) if token_ids is not None else torch.full_like(key, -1)
+        )
         if counters is not None:
             counters.count("slot_written", int(index.numel()))
         unique = int(torch.unique(index).numel())

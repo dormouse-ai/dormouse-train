@@ -1,0 +1,64 @@
+# 256k context as 256 slices of 1,024 tokens. The KDA recurrence carries one fixed-size
+# state across every slice, so the memory of a 262,144-token document is constant:
+# 14 KDA layers x 9 heads x 64 x 64 floats ≈ 2.1 MiB, against 3.6 GiB of KV cache for a
+# 12-layer dense transformer at the same length. Compute is one pass per token; the cost
+# is 256 sequential slice calls per document, not 256x the FLOPs.
+#
+# Positions: RoPE stays on, with the table sized to the slice. Every GQA call sees at
+# most 1,024 + 2*64 = 1,152 positions, and the scan gives it those positions from zero.
+# The 256k span is not a position-encoding problem here: KDA is position-free and is the
+# only path that crosses slices. Scaling the RoPE base would change the 1,152-token
+# window the checkpoint was trained on, and NoPE would throw away that trained signal.
+# There is no in-repo A/B for either at this scale, so this is the arm that preserves the
+# existing short-window weights.
+[model]
+layers = 18
+d_model = 576
+n_heads = 9
+n_kv_heads = 3
+head_dim = 64
+d_ffn = 2304
+vocab = 32768
+seq_len = 262144
+attn_pattern = [
+  "kda", "kda", "kda", "kda", "kda", "kda", "kda", "kda", "kda",
+  "kda", "kda", "kda", "kda", "kda",
+  "gqa", "gqa", "gqa", "gqa",
+]
+c_lat = 64
+kda_chunk = 64
+#: 262144 / 256 = 1024, a whole number of 64-token KDA chunks.
+loop_passes = 256
+loop_scan = true
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+#: Two KDA chunks on each side of a seam, so the four GQA layers see 64 tokens across
+#: the boundary. A request below kda_chunk is rounded up by the scan, which made a
+#: "32-token halo" silently become 64; this config names the kernel's own unit.
+loop_scan_halo = 64
+loop_gqa_every = 1
+loop_loss_weight = 0.0
+loop_log_pass_loss = false
+rope = true
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 1
+lr = 2.5e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/long256k"
+eval_batches = 4
+eval_every = 1000
+ckpt_every = 500
+grad_clip = 1.0
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = false

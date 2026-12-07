@@ -67,6 +67,15 @@ class ModelConfig:
     rope: bool = True
     #: FFN gate activation, one of `FFN_ACTS`.
     ffn_act: str = "swiglu"
+    #: Addressed FFN: rows in the sharded value table; 0 keeps the dense SwiGLU. The
+    #: query probes two frozen 4096x64 key tables and reads the top-2 per half.
+    memory_ffn_rows: int = 0
+    #: Contiguous row shards. The forward routes each candidate to one shard and never
+    #: concatenates shards, so the same code runs with one shard per device.
+    memory_ffn_shards: int = 8
+    #: `false` is `act(Σ w·v)`; `true` is `Σ w·act(v)`, the arm that tests whether the
+    #: activation belongs before the candidate mix.
+    memory_ffn_act_before: bool = False
     #: Shared-block recurrence over the middle of the stack. Fractions, not layer
     #: indices, so the same architecture scales with depth without a code change.
     loop_passes: int = 1
@@ -86,6 +95,16 @@ class ModelConfig:
     #: (2611.29704) is that including one collapses the gates to small corrections, so the
     #: useful range starts at two.
     loop_depth_min: int = 2
+    #: Depth cascade: passes every token runs before the per-token entropy gate.
+    #: `0` is off. With `1`, pass 1 runs for every token, the low-entropy
+    #: `cascade_easy_frac` quantile stops, and only the rest reach `loop_passes`.
+    loop_depth_cascade: int = 0
+    #: Fraction of tokens, by pass-1 entropy, that stop after the guaranteed passes.
+    cascade_easy_frac: float = 0.85
+    #: Window-level cascade: mean per-token entropy over the window, after pass 1.
+    #: Below this value the whole window finishes at 2 passes instead of
+    #: `loop_passes`. `0` is off. One decision per batch, so nothing is gathered.
+    cascade_entropy_threshold: float = 0.0
     #: Passes that receive their own loss. Zero means all of them; a small number keeps the
     #: gradient and drops the activation memory that blocks a larger batch.
     loop_loss_passes: int = 0
@@ -220,6 +239,25 @@ class ModelConfig:
     slot_copy_weight: float = 0.0
     #: Positions sampled per step for the copy objective.
     slot_copy_sample: int = 64
+    #: Address scheme: `product` is the frozen bigram query; `two_level` reads the
+    #: entity at position 0 and the attribute at position 1 and names the row
+    #: `entity * slot_n_attr + attribute`. The two-level table is `vocab * n_attr`
+    #: rows, so it exists to hold a closed relation set without a birthday term.
+    slot_scheme: str = "product"
+    #: Rows per entity block in the two-level scheme.
+    slot_n_attr: int = 0
+    #: Added to the attribute id in the document header, so attributes do not have to
+    #: be the vocabulary's first N tokens.
+    slot_attr_base: int = 0
+    #: Only positions holding this token read the slot; -1 reads every position.
+    slot_marker: int = -1
+    #: Fraction of positions removed before the blocks by causal token merging; 0 is off.
+    #: The window is split into even/odd slots and the odd slots are matched to an earlier
+    #: even slot by cosine similarity. A value above 0.5 removes more tokens than the odd
+    #: half holds and is refused.
+    token_merge_ratio: float = 0.0
+    #: Positions per matching window. Even, at least 4, and no longer than `seq_len`.
+    token_merge_window: int = 64
 
 
 @dataclass(frozen=True)
@@ -269,6 +307,10 @@ class TrainConfig:
     torch_compile: bool = False
     #: Record one step as a CUDA graph and replay it; AdamW only.
     cuda_graph: bool = False
+    #: Documents packed end to end into one window: a step reads `pack_docs * seq_len`
+    #: tokens per batch row, and every layer treats each document as its own sequence.
+    #: `1` is the unpacked path, bit for bit.
+    pack_docs: int = 1
 
 
 @dataclass(frozen=True)

@@ -31,7 +31,7 @@ import torch
 from torch import nn
 from torch.nn import functional
 
-from . import packed
+from . import packed, scalars
 
 __all__ = [
     "NativeTernaryLinear",
@@ -67,8 +67,11 @@ def _threshold(shadow: torch.Tensor) -> torch.Tensor:
         #: For a three-level quantiser on a Gaussian, the MSE-optimal decision boundary is
         #: 0.612 sigma and the level is 1.225 sigma; BitNet's mean absolute value is
         #: 0.798 sigma, which zeroes a third more weights than the optimum.
-        return (shadow.detach().std().clamp_min(1e-8) * 0.6120).reshape(())
-    return shadow.detach().abs().mean().clamp_min(1e-8)
+        return (
+            shadow.detach().std().clamp_min(scalars.scalar(1e-8, shadow))
+            * scalars.scalar(0.6120, shadow)
+        ).reshape(())
+    return shadow.detach().abs().mean().clamp_min(scalars.scalar(1e-8, shadow))
 
 
 def set_threshold_mode(mode: str) -> None:
@@ -94,10 +97,12 @@ def scale_for_rms(shadow: torch.Tensor) -> torch.Tensor:
     with torch.no_grad():
         threshold = _threshold(shadow)
         if _THRESHOLD_MODE == "gaussian":
-            level = shadow.detach().std().clamp_min(1e-8) * 1.2247
+            level = shadow.detach().std().clamp_min(scalars.scalar(1e-8, shadow)) * scalars.scalar(
+                1.2247, shadow
+            )
             return level.reshape(()).clone()
         t = (shadow / threshold).round().clamp(-1, 1)
-        code_rms = t.square().mean().sqrt().clamp_min(1e-8)
+        code_rms = t.square().mean().sqrt().clamp_min(scalars.scalar(1e-8, shadow))
         return (shadow.square().mean().sqrt() / code_rms).reshape(()).clone()
 
 
@@ -135,9 +140,16 @@ def ternary_codes(shadow: torch.Tensor) -> torch.Tensor:
     """Return the detached code `{-1, 0, +1}` the forward reads for this shadow."""
     if _THRESHOLD_MODE == "gaussian":
         detached = shadow.detach()
-        sigma = detached.std().clamp_min(1e-8)
-        return torch.sign(detached) * (detached.abs() > 0.6120 * sigma).to(detached.dtype)
-    return (shadow.detach() / _threshold(shadow)).round().clamp(-1, 1)
+        sigma = detached.std().clamp_min(scalars.scalar(1e-8, shadow))
+        return torch.sign(detached) * (detached.abs() > scalars.scalar(0.6120, shadow) * sigma).to(
+            detached.dtype
+        )
+    return (
+        (shadow.detach() / _threshold(shadow))
+        .round()
+        .maximum(scalars.scalar(-1.0, shadow))
+        .minimum(scalars.scalar(1.0, shadow))
+    )
 
 
 def ternarized(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:

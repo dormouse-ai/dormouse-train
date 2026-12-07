@@ -1,0 +1,42 @@
+# Fusion probe at the smallest width the block structure survives: identical
+# KDA+GQA mix, ternary codes, chunk-64 scan, both pre-norms, SwiGLU. Sized to fit
+# beside other tenants on a card with ~150 MB free.
+[model]
+weight_qat = "ternary_native"
+layers = 6
+d_model = 192
+n_heads = 3
+n_kv_heads = 1
+head_dim = 64
+d_ffn = 768
+vocab = 257
+seq_len = 512
+attn_pattern = ["kda", "kda", "kda", "kda", "gqa", "gqa"]
+c_lat = 32
+kda_chunk = 64
+loop_passes = 2
+loop_start_frac = 0.25
+loop_end_frac = 0.75
+loop_log_pass_loss = false
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin"
+tokenizer = "../app/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 1
+lr = 2.5e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/fuse/probe"
+eval_batches = 2
+eval_every = 100000
+ckpt_every = 100000
+grad_clip = 1.0
+bytes_per_token = 4.5
+grad_checkpoint = false
+cuda_graph = false

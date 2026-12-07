@@ -120,9 +120,28 @@ class GQA(nn.Module):
         self.sin: torch.Tensor
         self.register_buffer("cos", angle.cos(), persistent=False)
         self.register_buffer("sin", angle.sin(), persistent=False)
+        self._rope: dict[tuple[torch.dtype, str], tuple[torch.Tensor, torch.Tensor]] = {}
 
-    def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
-        """`x [batch, seq, d_model]` → the attention write, same shape."""
+    def _tables(self, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the rotation tables at `dtype`, cast once per dtype and device."""
+        key = (dtype, str(self.cos.device))
+        tables = self._rope.get(key)
+        if tables is None:
+            tables = (self.cos.to(dtype), self.sin.to(dtype))
+            self._rope[key] = tables
+        return tables
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        counters: Counters | None = None,
+        positions: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """`x [batch, seq, d_model]` → the attention write, same shape.
+
+        `positions [batch, seq]` supplies the original index of every kept token, so a
+        compacted sequence still rotates by its absolute position in the window.
+        """
         batch, seq, _ = x.shape
         if seq > self.max_seq:
             raise LoudError(
@@ -132,7 +151,7 @@ class GQA(nn.Module):
             )
         if self.parallax:
             return self._parallax_forward(x, counters)
-        q, k, v = self._project(x)
+        q, k, v = self._project(x, positions)
         out = F.scaled_dot_product_attention(
             q,
             k,
@@ -155,7 +174,8 @@ class GQA(nn.Module):
         q, k, v = self._project(x)
         r = self.r_proj(x).view(batch, seq, self.n_heads, self.head_dim).transpose(1, 2)
         if self.rope:
-            cos, sin = self.cos[:seq].to(x.dtype), self.sin[:seq].to(x.dtype)
+            cos, sin = self._tables(x.dtype)
+            cos, sin = cos[:seq], sin[:seq]
             r = self._rotate(r, cos, sin)
         out = parallax_attention(q, r, k, v, scale=self.scale)
         y = cast(
@@ -166,7 +186,9 @@ class GQA(nn.Module):
             counters.count("parallax_fwd", batch * seq)
         return y
 
-    def _project(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def _project(
+        self, x: torch.Tensor, positions: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """`x` → rotated `q [b, h, s, d]` and `k, v` at `n_kv_heads`."""
         batch, seq, _ = x.shape
         q = self.q_proj(x).view(batch, seq, self.n_heads, self.head_dim).transpose(1, 2)
@@ -174,7 +196,14 @@ class GQA(nn.Module):
         v = self.v_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
         if not self.rope:
             return q, k, v
-        cos, sin = self.cos[:seq].to(x.dtype), self.sin[:seq].to(x.dtype)
+        if positions is None:
+            cos, sin = self._tables(x.dtype)
+            cos, sin = cos[:seq], sin[:seq]
+        else:
+            #: `[batch, seq, head_dim/2]`, then one singleton head axis to broadcast.
+            cos, sin = self._tables(x.dtype)
+            cos = cos[positions].unsqueeze(1)
+            sin = sin[positions].unsqueeze(1)
         return self._rotate(q, cos, sin), self._rotate(k, cos, sin), v
 
     def project_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -184,7 +213,8 @@ class GQA(nn.Module):
         v = self.v_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
         if not self.rope:
             return k, v
-        cos, sin = self.cos[:seq].to(x.dtype), self.sin[:seq].to(x.dtype)
+        cos, sin = self._tables(x.dtype)
+        cos, sin = cos[:seq], sin[:seq]
         return self._rotate(k, cos, sin), v
 
     def attend_from(

@@ -114,16 +114,23 @@ class MoDBlock(nn.Module):
         self.block = Block(config, kind)
 
     def forward(
-        self, x: torch.Tensor, counters: Counters | None = None
+        self,
+        x: torch.Tensor,
+        counters: Counters | None = None,
+        positions: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Route the top-k tokens through the block, return `(stream, aux loss)`."""
+        """Route the top-k tokens through the block, return `(stream, aux loss)`.
+
+        `positions` is forwarded so the routed block sees the same position ids it would
+        see un-routed; without it a packed document would restart RoPE at the wrong row.
+        """
         index, probability, aux = self.router(x)
         batch, k = index.shape
         width = x.shape[-1]
         if self.router.capacity >= 1.0:
             # Dense arm: top-k covers every position, so no permutation. Running the
             # block on the original order is what keeps positions and KDA chunks right.
-            written = cast(torch.Tensor, self.block(x, counters))
+            written = cast(torch.Tensor, self.block(x, counters, positions))
             if counters is not None:
                 counters.count("mod_tokens", batch * k)
             return x + probability.unsqueeze(-1) * (written - x), aux
@@ -132,7 +139,7 @@ class MoDBlock(nn.Module):
         index = torch.sort(index, dim=1).values
         gather = index.unsqueeze(-1).expand(batch, k, width)
         selected = torch.gather(x, 1, gather)
-        written = cast(torch.Tensor, self.block(selected, counters))
+        written = cast(torch.Tensor, self.block(selected, counters, positions))
         weight = torch.gather(probability, 1, index).unsqueeze(-1)
         updated = selected + weight * (written - selected)
         stream = x.clone().scatter(1, gather, updated)

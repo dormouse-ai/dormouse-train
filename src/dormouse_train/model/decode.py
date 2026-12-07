@@ -85,10 +85,13 @@ class DecodeSession:
                 "a per-token router changes which blocks run, which a captured step "
                 "cannot replay; run the config without it",
             )
-        if getattr(config, "loop_depth_cascade", False):
+        if getattr(config, "loop_depth_cascade", False) or getattr(
+            config, "cascade_entropy_threshold", 0.0
+        ):
             raise LoudError(
-                "decode runs `run_loop`; loop_depth_cascade swaps in `run_cascade`",
-                "mirror the cascade's per-pass stop into `_step` before decoding it",
+                "decode runs `run_loop`; a cascade shortens it from the config, not from "
+                "the decoded prefix",
+                "mirror the cascade's pass decision into `_step` before decoding it",
             )
         self.max_seq = int(max_seq or config.seq_len)
         self.batch = int(batch)

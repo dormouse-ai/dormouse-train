@@ -1,0 +1,47 @@
+# The fusion probe's card: the flagship block structure at a size that fits beside
+# other tenants. Same 3:1 KDA:GQA mix, same ternary codes, same chunk-64 scan, half
+# the width and two thirds the depth; the launch count per block is the quantity
+# under test and it does not depend on either.
+[model]
+weight_qat = "ternary_native"
+layers = 12
+d_model = 384
+n_heads = 6
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 1536
+vocab = 32768
+seq_len = 1024
+attn_pattern = [
+  "kda", "kda", "kda", "kda", "kda", "kda",
+  "kda", "kda", "kda",
+  "gqa", "gqa", "gqa",
+]
+c_lat = 48
+kda_chunk = 64
+loop_passes = 2
+loop_start_frac = 0.25
+loop_end_frac = 0.75
+loop_log_pass_loss = false
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin"
+tokenizer = "../app/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 1
+lr = 2.5e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/fuse/probe"
+eval_batches = 2
+eval_every = 100000
+ckpt_every = 100000
+grad_clip = 1.0
+bytes_per_token = 4.5
+grad_checkpoint = false
+cuda_graph = false

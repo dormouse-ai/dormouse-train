@@ -1,0 +1,36 @@
+# Token-merge A/B: 3 blocks, d=256, seq 512, same corpus and seed.
+# ratio 0 is the control; 0.25 and 0.5 drop that fraction of positions before the blocks.
+[model]
+layers = 3
+d_model = 256
+n_heads = 4
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 1024
+vocab = 32768
+seq_len = 512
+attn_pattern = ["gqa"]
+token_merge_ratio = 0.5
+token_merge_window = 64
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 16_384_000
+batch = 16
+lr = 1.0e-3
+warmup = 0.05
+schedule = "wsd"
+seed = 7
+out = "runs/sparse24/t05"
+eval_batches = 8
+eval_every = 200
+ckpt_every = 2000
+grad_clip = 1.0
+bytes_per_token = 3.7911
+grad_checkpoint = false
+cuda_graph = false

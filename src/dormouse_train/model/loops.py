@@ -20,17 +20,20 @@ clamped value the residual actually uses.
 
 from __future__ import annotations
 
+import os
 from typing import Any, cast
 
 import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 from dormouse_train.model.loss import chunked_loss
 
 from . import fused
 from .block import Block
+from .kda import KDA
 from .mod import MoDBlock
 
 __all__ = ["GATE_CEIL", "GATE_FLOOR", "LoopGates"]
@@ -97,7 +100,13 @@ def run_loop(
     counters: Counters | None,
     on_pass: Any,
 ) -> torch.Tensor:
-    """Run the middle window `loop_passes - 1` extra times, gate-blended."""
+    """Run the middle window `loop_passes - 1` extra times, gate-blended.
+
+    With `cascade_entropy_threshold`, pass 1 has already run in the caller and the
+    mean per-token entropy over the whole window chooses the rest: below the
+    threshold the loop finishes after one more pass (two total), above it runs the
+    full budget. One scalar decision per batch, so no position is gathered.
+    """
     gates = model.loop_gates
     assert gates is not None
     adaptive = model.adaptive_loop and not torch.is_grad_enabled()
@@ -105,7 +114,21 @@ def run_loop(
     history: list[torch.Tensor] = [h] if model.pass_attention is not None else []
     if model.config.loop_pass_mix:
         history = [h]
-    for pass_index in range(model.loop_passes - 1):
+    limit = model.loop_passes - 1
+    threshold = float(getattr(model.config, "cascade_entropy_threshold", 0.0))
+    pass_count = 1
+    if threshold:
+        entropy = token_entropy(model, h)
+        mean_entropy = float(entropy.mean())
+        model.last_cascade_entropy = mean_entropy
+        easy = mean_entropy < threshold
+        if easy:
+            #: The easy window still gets a second pass: a one-pass window has no
+            #: gradient through the loop and the gates would never learn their job.
+            limit = 1
+        if counters is not None:
+            counters.count("cascade_windows_easy", int(easy))
+    for pass_index in range(limit):
         if stop and not torch.is_grad_enabled():
             #: Inference-only: a pass that moves the state by less than `stop` has
             #: converged for this token, and further passes would cost compute for
@@ -138,24 +161,88 @@ def run_loop(
             start = start * scale + 0.1 * torch.tanh(model.pass_shift[pass_index])
         inner = start
         every = max(int(getattr(model.config, "loop_gqa_every", 1)), 1)
-        for block in model.blocks[model.loop_start : model.loop_end]:
-            if every > 1 and getattr(block, "is_gqa", False) and pass_index % every:
-                #: A full-attention layer skipped this pass: the linear layers still carry the
-                #: state, and the KV work is halved.
-                if counters is not None:
-                    counters.count("gqa_skipped")
-                continue
-            if model.config.loop_form == "pure" and isinstance(block, Block):
-                #: The extra passes must run the same skip-free map as the first one.
-                #: `block(...)` is the residual stream, so one `x + ...` per pass would keep
-                #: the identity term no matter what `loop_form` said.
-                inner = block.run_pure(inner, counters)[0]
-                continue
-            if isinstance(block, MoDBlock):
-                inner, aux = cast(tuple[torch.Tensor, torch.Tensor], block(inner, counters))
-                model._aux.append((aux, model.mod_aux_coef))
-            else:
-                inner = block(inner, counters)
+        #: In the outer segment's replay every block is checkpointed again: without it the
+        #: replay rebuilds all three blocks' saved tensors at once, and the segment saves
+        #: forward memory without lowering the backward peak.
+        block_ckpt = (
+            model.grad_checkpoint
+            and torch.is_grad_enabled()
+            and os.environ.get("DORMOUSE_LOOP_CHECKPOINT", "") in ("full", "fp8")
+        )
+
+        def _run_pass(
+            state: torch.Tensor,
+            pass_index: int = pass_index,
+            every: int = every,
+            block_ckpt: bool = block_ckpt,
+        ) -> torch.Tensor:
+            """One traversal of the looped window from the state handed to the pass.
+
+            `pass_index` is bound as a default: a checkpoint recomputes this function
+            during backward, after the enclosing loop has moved the variable on.
+            """
+            out = state
+            for block in model.blocks[model.loop_start : model.loop_end]:
+                if every > 1 and getattr(block, "is_gqa", False) and pass_index % every:
+                    #: A full-attention layer skipped this pass: the linear layers still carry
+                    #: the state, and the KV work is halved.
+                    if counters is not None:
+                        counters.count("gqa_skipped")
+                    continue
+                if model.config.loop_form == "pure" and isinstance(block, Block):
+                    #: The extra passes must run the same skip-free map as the first one.
+                    #: `block(...)` is the residual stream, so one `x + ...` per pass would keep
+                    #: the identity term no matter what `loop_form` said.
+                    if block_ckpt:
+                        out = cast(
+                            torch.Tensor,
+                            checkpoint(
+                                lambda x, b=block: b.run_pure(x, counters)[0],
+                                out,
+                                use_reentrant=False,
+                            ),
+                        )
+                    else:
+                        out = block.run_pure(out, counters)[0]
+                    continue
+                if isinstance(block, MoDBlock):
+                    out, aux = cast(tuple[torch.Tensor, torch.Tensor], block(out, counters))
+                    model._aux.append((aux, model.mod_aux_coef))
+                elif block_ckpt:
+                    out = cast(torch.Tensor, checkpoint(block, out, counters, use_reentrant=False))
+                else:
+                    out = block(out, counters)
+            return out
+
+        #: A captured graph and the loop's recompute are separate paths; this switch is
+        #: for a shared card where the uncaptured passes would not fit. The recompute is
+        #: exact, so BPB is unchanged and only wall time moves. `full` and `fp8` replay
+        #: these pass checkpoints from inside the one segment checkpoint, so the replay
+        #: holds one pass input per pass, not every block's activations.
+        mode = os.environ.get("DORMOUSE_LOOP_CHECKPOINT", "")
+        loop_ckpt = (
+            model.grad_checkpoint
+            and torch.is_grad_enabled()
+            and mode in ("1", "full", "fp8")
+            and not any(
+                isinstance(block, MoDBlock)
+                for block in model.blocks[model.loop_start : model.loop_end]
+            )
+        )
+        if loop_ckpt and mode == "fp8":
+            stored = start.to(torch.float8_e4m3fn)
+            inner = cast(
+                torch.Tensor,
+                checkpoint(
+                    lambda state, dtype=start.dtype: _run_pass(state.to(dtype)),
+                    stored,
+                    use_reentrant=False,
+                ),
+            )
+        elif loop_ckpt:
+            inner = cast(torch.Tensor, checkpoint(_run_pass, start, use_reentrant=False))
+        else:
+            inner = _run_pass(start)
         if model.config.loop_form == "krylov":
             #: Keep the norm and add only what the state does not already have.
             #: The component of the update along the state is removed, so a pass cannot
@@ -174,6 +261,7 @@ def run_loop(
             write = beta if model.config.loop_contract == 1.0 else beta * model.config.loop_contract
             h = fused.residual_scale(h, inner - h, write, counters)
         h = apply_tape(model, h, counters)
+        pass_count = pass_index + 2
         if model.halt_head is not None and not torch.is_grad_enabled():
             #: Inference only: leave the loop when the next pass is predicted to save less
             #: than the threshold. The host read is deliberate; a captured step never sees it.
@@ -212,7 +300,150 @@ def run_loop(
             and float(score.detach().mean()) < model.adaptive_threshold
         ):
             break
+    model.last_cascade_passes = pass_count if threshold else None
+    if threshold and counters is not None:
+        counters.count("cascade_passes", pass_count)
     return h
+
+
+def token_entropy(model: Any, hidden: torch.Tensor, chunk: int = 512) -> torch.Tensor:
+    """Per-token entropy of `head(norm(hidden))`, as a routing signal.
+
+    No gradient is kept: the selection is a fixed quantile, and a pass-1 head graph
+    would hold `[tokens, vocab]` logits for the backward. Chunked so the probe does
+    not build the full-vocabulary tensor in one allocation.
+    """
+    rows = hidden.reshape(-1, hidden.shape[-1])
+    span = max(1, min(int(chunk), rows.shape[0]))
+    out = hidden.new_zeros((rows.shape[0],), dtype=torch.float32)
+    with torch.no_grad():
+        scored = model.norm(rows.detach())
+        for start in range(0, rows.shape[0], span):
+            logits = model.head(scored[start : start + span]).float()
+            log_probs = torch.log_softmax(logits, dim=-1)
+            out[start : start + span] = -(log_probs.exp() * log_probs).sum(dim=-1)
+    return out.reshape(hidden.shape[0], hidden.shape[1])
+
+
+def _cascade_pass(
+    model: Any,
+    state: torch.Tensor,
+    pass_index: int,
+    counters: Counters | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """One residual loop pass over the state it is handed; the loop's simple path."""
+    gates = model.loop_gates
+    assert gates is not None
+    beta = gates(state, pass_index)
+    inner = state
+    every = max(int(getattr(model.config, "loop_gqa_every", 1)), 1)
+    for block in model.blocks[model.loop_start : model.loop_end]:
+        if every > 1 and getattr(block, "is_gqa", False) and pass_index % every:
+            if counters is not None:
+                counters.count("gqa_skipped")
+            continue
+        inner = block(inner, counters)
+    write = beta if model.config.loop_contract == 1.0 else beta * model.config.loop_contract
+    return fused.residual_scale(state, inner - state, write, counters), beta
+
+
+def _cascade_report(
+    model: Any,
+    full: torch.Tensor,
+    pass_index: int,
+    on_pass: Any,
+) -> None:
+    """Hand the full-window state to the per-pass loss and its logger."""
+    if on_pass is not None:
+        on_pass(pass_index, full)
+    if (
+        model.config.loop_loss_weight or model.config.loop_self_distill
+    ) and torch.is_grad_enabled():
+        model.pass_states.append(full)
+
+
+def run_cascade(
+    model: Any,
+    h: torch.Tensor,
+    counters: Counters | None,
+    on_pass: Any,
+) -> torch.Tensor:
+    """Guaranteed passes for every token, then only the high-entropy minority repeats.
+
+    THE SUBSET IS GATHERED, NOT MASKED. A pass of the loop is `[b, s, d] → [b, s, d]`,
+    so the saving only materialises if the hard tokens leave the sequence axis. Each
+    row's hard tokens are gathered into one shorter sequence, padded to `kda_chunk`
+    (KDA refuses a window that does not tile its chunk; the padding sits after every
+    real token, and causal attention and the KDA carry only read backwards, so the
+    padded positions cannot change a real one). The repeated window therefore reads
+    the hard-token subsequence with compacted positions, not the full prefix: it is
+    a sparse-depth update, and BPB is the arbiter of how close it is to the dense loop.
+
+    The easy tokens keep their guaranteed-pass state, and `cascade_stopped` reports
+    how many there were. `loop_fwd` stays one count per extra pass, so the average
+    passes per token is `1 + (tokens - stopped) / tokens * (loop_passes - 1)` for the
+    default split of one.
+    """
+    config = model.config
+    split = int(config.loop_depth_cascade)
+    assert 1 <= split < model.loop_passes
+    assert model.loop_gates is not None
+    state = h
+    for pass_index in range(split - 1):
+        state, beta = _cascade_pass(model, state, pass_index, counters)
+        if counters is not None:
+            counters.count("loop_fwd")
+            if beta.requires_grad:
+                beta.register_hook(lambda grad, c=counters: c.count("loop_bwd") or grad)
+        _cascade_report(model, state, pass_index, on_pass)
+    entropy = token_entropy(model, state)
+    threshold = torch.quantile(entropy.reshape(-1).float(), float(config.cascade_easy_frac))
+    easy = entropy <= threshold
+    stopped = int(easy.sum())
+    if counters is not None:
+        counters.count("cascade_stopped", stopped)
+    hard = ~easy
+    rows = [hard[row].nonzero(as_tuple=True)[0] for row in range(h.shape[0])]
+    if not any(row.numel() for row in rows):
+        return state
+    base = state
+    tile = (
+        max(int(config.kda_chunk), 1)
+        if any(
+            isinstance(getattr(block, "attn", None), KDA)
+            for block in model.blocks[model.loop_start : model.loop_end]
+        )
+        else 1
+    )
+    subs: list[torch.Tensor | None] = []
+    for row_index, row in enumerate(rows):
+        count = int(row.numel())
+        if count == 0:
+            subs.append(None)
+            continue
+        sub = base[row_index : row_index + 1].index_select(1, row)
+        pad = (-count) % tile
+        subs.append(torch.nn.functional.pad(sub, (0, 0, 0, pad)) if pad else sub)
+    for pass_index in range(split - 1, model.loop_passes - 1):
+        beta = None
+        for row_index, _row in enumerate(rows):
+            sub = subs[row_index]
+            if sub is None:
+                continue
+            sub, beta = _cascade_pass(model, sub, pass_index, counters)
+            subs[row_index] = sub
+        if counters is not None:
+            counters.count("loop_fwd")
+            if beta is not None and beta.requires_grad:
+                beta.register_hook(lambda grad, c=counters: c.count("loop_bwd") or grad)
+        full = base.clone()
+        for row_index, row in enumerate(rows):
+            sub = subs[row_index]
+            if sub is not None:
+                full[row_index, row] = sub[0, : int(row.numel())]
+        state = full
+        _cascade_report(model, full, pass_index, on_pass)
+    return state
 
 
 def pass_map(model: Any, hidden: torch.Tensor) -> torch.Tensor:

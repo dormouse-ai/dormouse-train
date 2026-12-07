@@ -62,6 +62,9 @@ _RESUME_KEYS = (
     #: saw, with no error. Reproduced: seed 7 -> 99 was accepted and carried on.
     ("train", "seed"),
     ("train", "schedule"),
+    #: The packed window changes how many tokens a step reads; resuming across it would
+    #: restart the budget with a different denominator.
+    ("train", "pack_docs"),
     ("train", "warmup"),
     ("train", "min_lr_ratio"),
     ("train", "grad_clip"),
@@ -90,6 +93,15 @@ _RESUME_KEYS = (
     ("model", "slot_corpus_write"),
     ("model", "slot_copy_weight"),
     ("model", "slot_copy_sample"),
+    #: The addressed FFN is an address space and a table shape; resuming across a
+    #: change would gather rows the run never trained.
+    ("model", "memory_ffn_rows"),
+    ("model", "memory_ffn_shards"),
+    ("model", "memory_ffn_act_before"),
+    #: The merge shortens the block input and changes the mask; a resume across a
+    #: different ratio or window is a different architecture.
+    ("model", "token_merge_ratio"),
+    ("model", "token_merge_window"),
 )
 
 
@@ -163,7 +175,12 @@ class Trainer:
         """Absolute number of steps this run ends at: override, else tokens / step."""
         if self.steps is not None:
             return self.steps
-        per_step = self.config.train.batch * self.config.model.seq_len * self.config.train.accum
+        per_step = (
+            self.config.train.batch
+            * self.config.model.seq_len
+            * self.config.train.pack_docs
+            * self.config.train.accum
+        )
         return self.config.train.tokens // per_step
 
     def run(self) -> None:
@@ -204,6 +221,15 @@ class Trainer:
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
             model.load_state_dict(load(initial).model)
+        if config.train.grad_checkpoint:
+            #: A checkpointed block rebuilds its forward graph in the backward. A cached
+            #: ternary code is a tensor the first forward built and the recompute would
+            #: reuse, so the two graphs save different tensors and torch's checkpoint
+            #: refuses the frame (83 vs 74 on the 100M stack). The cache is for scan
+            #: slices and a captured step, neither of which is this path.
+            from ..model.quant import set_code_cache
+
+            set_code_cache(False)
         if config.train.cuda_graph:
             optimizer: torch.optim.Optimizer = _graph_optimizer(
                 model, lr=config.train.lr, device=self.device
@@ -403,6 +429,7 @@ class Trainer:
             corpus=corpus,
             batch=config.train.batch,
             seq_len=config.model.seq_len,
+            pack_docs=config.train.pack_docs,
             steps=total,
             start_step=start,
             device=str(self.device),
@@ -420,7 +447,7 @@ class Trainer:
                 model,
                 optimizer,
                 batch=config.train.batch,
-                seq_len=config.model.seq_len,
+                seq_len=config.model.seq_len * config.train.pack_docs,
                 clip=config.train.grad_clip,
                 device=self.device,
                 counters=counters,
@@ -476,15 +503,16 @@ class Trainer:
             masks: list[torch.Tensor] = []
             for micro in range(config.train.accum):
                 window = step * config.train.accum + micro
+                #: One packed window holds `pack_docs` documents laid end to end; the
+                #: model cuts it at `seq_len`, so the loader reads the wider span.
+                span = config.model.seq_len * config.train.pack_docs
                 if isinstance(train_bin, SFTBin):
                     mx, my, mm = train_bin.batch_masked(
-                        window, config.train.batch, config.model.seq_len, config.train.seed
+                        window, config.train.batch, span, config.train.seed
                     )
                     masks.append(mm)
                 else:
-                    mx, my = train_bin.batch(
-                        window, config.train.batch, config.model.seq_len, config.train.seed
-                    )
+                    mx, my = train_bin.batch(window, config.train.batch, span, config.train.seed)
                 xs.append(mx)
                 ys.append(my)
             x = xs[0] if config.train.accum == 1 else torch.stack(xs)
@@ -493,6 +521,9 @@ class Trainer:
                 None if not masks else (masks[0] if config.train.accum == 1 else torch.stack(masks))
             )
             slot_before = counters.snapshot() if config.model.slot_bits else {}
+            cascade_before = counters.counts.get("cascade_stopped", 0)
+            cascade_passes_before = counters.counts.get("cascade_passes", 0)
+            cascade_easy_before = counters.counts.get("cascade_windows_easy", 0)
             if graph is not None:
                 result = graph.step(x, y, lr=lr)
             else:
@@ -531,9 +562,37 @@ class Trainer:
                 slot_read=slot_read or None,
                 slot_hit=slot_hit or None,
                 slot_copy=slot_copy or None,
+                cascade_stopped=(
+                    counters.counts.get("cascade_stopped", 0) - cascade_before
+                    if config.model.loop_depth_cascade
+                    else None
+                ),
+                cascade_passes=(
+                    counters.counts.get("cascade_passes", 0) - cascade_passes_before
+                    if config.model.cascade_entropy_threshold
+                    else None
+                ),
+                cascade_easy=(
+                    counters.counts.get("cascade_windows_easy", 0) - cascade_easy_before
+                    if config.model.cascade_entropy_threshold
+                    else None
+                ),
+                cascade_entropy=(
+                    round(model.last_cascade_entropy, 4)
+                    if config.model.cascade_entropy_threshold
+                    and model.last_cascade_entropy is not None
+                    else None
+                ),
+                loop_passes=(model.loop_passes if config.model.loop_depth_sampling else None),
+                merge_rate=(
+                    round(model.last_merge_rate, 4) if config.model.token_merge_ratio else None
+                ),
             )
             done = step + 1
             if done % config.train.eval_every == 0 or done == total:
+                if config.model.loop_depth_sampling:
+                    #: Eval reports the full budget, not the last step's sampled depth.
+                    model.loop_passes = max_passes
                 loss = heldout_loss(
                     model,
                     heldout_bin,
@@ -547,11 +606,23 @@ class Trainer:
                     journal.write("alpha_clamped", step=done)
                     reset_alpha_clamped(model)
 
+                memory = None
+                if config.model.memory_ffn_rows:
+                    #: Cumulative over the run: the collapse question is about what the
+                    #: trained model has been selecting, not one eval batch.
+                    from ..model.memory_ffn import usage_stats
+
+                    tables = [
+                        block.mlp.usage for block in model.blocks if hasattr(block.mlp, "usage")
+                    ]
+                    pooled = sum(tables[1:], tables[0])
+                    memory = usage_stats(pooled)
                 journal.write(
                     "eval",
                     step=step,
                     loss=round(loss, 6),
                     bpb=round(bpb(loss, self.heldout_bytes), 6),
+                    memory=memory,
                 )
             if (
                 config.model.loop_lipschitz

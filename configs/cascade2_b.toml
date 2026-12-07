@@ -1,0 +1,62 @@
+# Cascade restructure, arm S2: one entropy decision per window.
+# After pass 1 the mean per-token entropy over the 2048-token window is compared
+# with `cascade_entropy_threshold`; below it the loop stops at 2 passes, above it
+# runs all 8. No position is gathered. The threshold is the median measured on a
+# pilot probe of the warm-start checkpoint (configs/cascade2_pilot.py).
+[model]
+embed_rank = 128
+loop_no_skip = false
+loop_form = "residual"
+hi_precision_blocks = 1
+loop_loss_late_boost = 0.0
+loop_stagger = false
+loop_scan = false
+loop_gqa_every = 2
+loop_scan_halo = 32
+loop_stagger_ramp = 0.3
+loop_agree_stop = 1.0
+loop_loss_weight = 0.5
+loop_spectral = 0.9
+delta_experts = 32
+delta_rank = 32
+weight_qat = "ternary_native"
+ffn_tsct_rank = 256
+layers = 3
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+loop_passes = 8
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_log_pass_loss = false
+#: Calibrated below from the pilot entropy probe.
+cascade_entropy_threshold = 5.07735
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 1
+lr = 1.0e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/cascade2/b"
+eval_batches = 8
+eval_every = 2000
+ckpt_every = 500
+grad_clip = 1.0
+bytes_per_token = 3.7911
+grad_checkpoint = true
+cuda_graph = false

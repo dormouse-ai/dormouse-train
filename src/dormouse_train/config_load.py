@@ -128,6 +128,17 @@ def load_config(path: str | Path) -> Config:
             embed_rank=(_int(model, "model", "embed_rank") if "embed_rank" in model else 0),
             rope=_bool(model, "model", "rope") if "rope" in model else True,
             ffn_act=_str(model, "model", "ffn_act") if "ffn_act" in model else "swiglu",
+            memory_ffn_rows=(
+                _int(model, "model", "memory_ffn_rows") if "memory_ffn_rows" in model else 0
+            ),
+            memory_ffn_shards=(
+                _int(model, "model", "memory_ffn_shards") if "memory_ffn_shards" in model else 8
+            ),
+            memory_ffn_act_before=(
+                _bool(model, "model", "memory_ffn_act_before")
+                if "memory_ffn_act_before" in model
+                else False
+            ),
             loop_passes=(_int(model, "model", "loop_passes") if "loop_passes" in model else 1),
             loop_no_skip=(
                 _bool(model, "model", "loop_no_skip") if "loop_no_skip" in model else False
@@ -207,6 +218,14 @@ def load_config(path: str | Path) -> Config:
             slot_copy_sample=(
                 _int(model, "model", "slot_copy_sample") if "slot_copy_sample" in model else 64
             ),
+            slot_scheme=(
+                _str(model, "model", "slot_scheme") if "slot_scheme" in model else "product"
+            ),
+            slot_n_attr=(_int(model, "model", "slot_n_attr") if "slot_n_attr" in model else 0),
+            slot_attr_base=(
+                _int(model, "model", "slot_attr_base") if "slot_attr_base" in model else 0
+            ),
+            slot_marker=(_int(model, "model", "slot_marker") if "slot_marker" in model else -1),
             loop_halt_head=(
                 _bool(model, "model", "loop_halt_head") if "loop_halt_head" in model else False
             ),
@@ -232,6 +251,11 @@ def load_config(path: str | Path) -> Config:
                 _float(model, "model", "cascade_easy_frac")
                 if "cascade_easy_frac" in model
                 else 0.85
+            ),
+            cascade_entropy_threshold=(
+                _float(model, "model", "cascade_entropy_threshold")
+                if "cascade_entropy_threshold" in model
+                else 0.0
             ),
             loop_loss_norm=_bool(model, "model", "loop_loss_norm")
             if "loop_loss_norm" in model
@@ -304,6 +328,12 @@ def load_config(path: str | Path) -> Config:
             delta_balance=(
                 _float(model, "model", "delta_balance") if "delta_balance" in model else 0.01
             ),
+            token_merge_ratio=(
+                _float(model, "model", "token_merge_ratio") if "token_merge_ratio" in model else 0.0
+            ),
+            token_merge_window=(
+                _int(model, "model", "token_merge_window") if "token_merge_window" in model else 64
+            ),
         ),
         data=DataConfig(
             train=_path(data, "data", "train"),
@@ -343,6 +373,7 @@ def load_config(path: str | Path) -> Config:
                 _bool(train, "train", "torch_compile") if "torch_compile" in train else False
             ),
             cuda_graph=_bool(train, "train", "cuda_graph") if "cuda_graph" in train else False,
+            pack_docs=_int(train, "train", "pack_docs") if "pack_docs" in train else 1,
         ),
         antihalluc=AntiHallucConfig(
             eval=_flag(anti, "eval", False),

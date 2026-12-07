@@ -83,3 +83,43 @@ def test_storage_is_ternary() -> None:
     codes = model.slots.codes[used]  # type: ignore[union-attr]
     assert codes.numel() > 0
     assert set(torch.unique(codes).tolist()) <= {-1, 0, 1}
+
+
+def test_two_level_key_names_the_exact_row() -> None:
+    """Entity 0 / attribute 0 is a real key, and only the marker reads it."""
+    torch.manual_seed(4)
+    model = DormouseModel(
+        _config(
+            slot_scheme="two_level",
+            slot_n_attr=4,
+            slot_attr_base=32,
+            slot_marker=511,
+        )
+    )
+    slots = model.slots
+    assert slots is not None
+    entity = torch.tensor([0, 10])
+    attribute = torch.tensor([0, 3])
+    values = model.embed(torch.tensor([100, 200])).detach()
+    report = slots.write_keys(entity, attribute, values, token_ids=torch.tensor([100, 200]))
+    assert report.unique == 2
+    x = torch.tensor([[0, 32, 511, 7], [10, 35, 511, 8]])
+    value, hit, token = slots.lookup(x, model.embed)
+    #: The header names the row for the whole document; only `read` gates on the
+    #: marker. Every position resolves to the same fact.
+    assert hit.all()
+    assert token[:, 2].tolist() == [100, 200]
+    index = 10 * 4 + 3
+    assert torch.equal(value[1, 2], slots.codes[index].float() * slots.scales[index].float())
+    assert torch.equal(value[0, 2], slots.codes[0].float() * slots.scales[0].float())
+    #: A different attribute of the same entity is a different row; the same key
+    #: overwrites instead of probing.
+    assert not torch.equal(slots.keys[0], slots.keys[10 * 4 + 3])
+    slots.write_keys(entity[:1], attribute[:1], values[:1], token_ids=torch.tensor([101]))
+    assert slots.tokens[0] == 101
+    counters = Counters()
+    model.eval()
+    with torch.no_grad():
+        model(x, counters=counters)
+    assert counters.counts["slot_read"] == 2
+    assert counters.counts["slot_hit"] == 2

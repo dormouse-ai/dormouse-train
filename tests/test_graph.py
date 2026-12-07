@@ -241,6 +241,24 @@ def test_capture_refuses_the_sleep_arm() -> None:
         _refuse(model)
 
 
+def test_capture_refuses_the_token_gather_cascade() -> None:
+    """A gathered hard-token subsequence is a shape chosen on the device."""
+    torch.manual_seed(20)
+    config = dataclasses.replace(HYBRID, loop_passes=3, loop_depth_cascade=1)
+    model = DormouseModel(config)
+    with pytest.raises(LoudError, match="loop_depth_cascade"):
+        _refuse(model)
+
+
+def test_capture_refuses_the_window_cascade() -> None:
+    """The window cascade reads the mean entropy and branches on it on the host."""
+    torch.manual_seed(21)
+    config = dataclasses.replace(HYBRID, loop_passes=3, cascade_entropy_threshold=0.5)
+    model = DormouseModel(config)
+    with pytest.raises(LoudError, match="cascade_entropy_threshold"):
+        _refuse(model)
+
+
 def test_capture_refuses_a_device_without_cuda() -> None:
     torch.manual_seed(15)
     model = DormouseModel(SMALL)

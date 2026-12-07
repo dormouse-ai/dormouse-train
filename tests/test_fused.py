@@ -278,6 +278,58 @@ def test_the_kernel_matches_eager_with_a_mixed_dtype_delta() -> None:
     assert counters.counts[kernels.FUSED_NORM_BWD] == rows
 
 
+def run_norm(
+    x: torch.Tensor, weight: torch.Tensor, strict: bool, counters: Counters
+) -> tuple[torch.Tensor, ...]:
+    """Forward and the two adjoints of the pre-norm, returned detached."""
+    tx = x.detach().clone().requires_grad_(True)
+    tw = weight.detach().clone().requires_grad_(True)
+    fused.set_fused(strict)
+    normed = fused.norm(tx, tw, 1e-6, counters)
+    normed.float().square().sum().backward()
+    assert tx.grad is not None and tw.grad is not None
+    return normed.detach(), tx.grad, tw.grad
+
+
+def test_eager_norm_matches_the_formula() -> None:
+    torch.manual_seed(5)
+    fused.set_fused(False)
+    x = torch.randn(2, 4, 8)
+    weight = torch.randn(8)
+    got = fused.norm(x, weight, 1e-6)
+    xf = x.to(torch.float32)
+    want = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + 1e-6) * weight
+    assert torch.allclose(got, want, atol=ATOL)
+
+
+@pytest.mark.gpu
+def test_the_norm_kernel_matches_eager_in_fp32_and_bf16() -> None:
+    """One launch replaces the pre-norm's eager chain; same value, same adjoints.
+
+    A block applies this norm twice, so a pre-norm that disagreed with the reference
+    by 1e-2 would put the residual stream on a different trajectory by layer three.
+    """
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA device")
+    kernels = pytest.importorskip("dormouse_kernels.fused")
+    if not kernels.available():
+        pytest.skip("Triton is not installed")
+    device = torch.device("cuda")
+    for dtype, atol in ((torch.float32, 1e-5), (torch.bfloat16, 2e-2)):
+        torch.manual_seed(4)
+        x = torch.randn(4, 8, 16, device=device, dtype=dtype)
+        weight = torch.randn(16, device=device, dtype=dtype)
+        want = run_norm(x, weight, False, Counters())
+        counters = Counters()
+        got = run_norm(x, weight, True, counters)
+        for a, b in zip(got, want, strict=True):
+            assert torch.allclose(a, b, atol=atol)
+        rows = x.numel() // x.shape[-1]
+        assert counters.counts[kernels.FUSED_NORM_FWD] == rows
+        assert counters.counts[kernels.FUSED_NORM_BWD] == rows
+        assert counters.counts[fused.EAGER_COUNTER] == 0
+
+
 @pytest.mark.gpu
 def test_the_kernel_matches_eager_in_fp32_and_fp16() -> None:
     if not torch.cuda.is_available():
