@@ -5,6 +5,13 @@ spectral radius is below one. The bound cannot be a learned gate (it grows by th
 inverse factor), so after every optimizer step each 2-D weight in the looped blocks
 is rescaled until its largest singular value is at most `target`.
 
+THE ATTENTION PROJECTIONS ARE NOT BOUNDED. A cap on `q`,`k`,`v`,`o` caps how far the
+softmax can move from uniform, which is the one thing attention exists to do: the
+first 500-step production checkpoint held attention at entropy 5.534 against a
+uniform 5.545, and swapping half the prompt moved the loss by 0.0 nats. The bound
+keeps the FFN factors (the loop's write) and every other block matrix — the KDA
+decay, beta and output gate included; only the read/write projections are free.
+
 The per-matrix loop synchronised 8 times per matrix: 52.5 ms of a 197 ms step at 22
 matrices. `SpectrumBound` runs them as one zero-padded batch, which leaves every
 singular value unchanged.
@@ -51,20 +58,16 @@ class SpectrumBound:
         """Keep the matrices to normalise and the per-matrix cap they must respect."""
         if not (0.0 < target <= 1.0):
             raise ValueError(f"spectral target must be in (0, 1], got {target}")
+        collected = [module for block in blocks for module in _bound_modules(block)]
         self.modules: list[nn.Linear] = [
             module
-            for block in blocks
-            for module in block.modules()
+            for module in collected
             if isinstance(module, nn.Linear) and module.weight.dim() == 2
         ]
         #: A factor pair is one projection: capping each factor's read at `target` bounds
         #: the product by `target²`, so the looped FFN contracts too.
         self.factors: list[tuple[Any, str]] = [
-            (module, slot)
-            for block in blocks
-            for module in block.modules()
-            if _factor_module(module)
-            for slot in ("u", "v")
+            (module, slot) for module in collected if _factor_module(module) for slot in ("u", "v")
         ]
         if not self.modules and not self.factors:
             raise ValueError("no linear layers in the looped blocks to bound")
@@ -164,6 +167,39 @@ class SpectrumBound:
                     self._rescale(module, member_slot, member_scale)
                 touched += int(hot.sum())
         return touched
+
+
+def _bound_modules(block: Any) -> list[Any]:
+    """Every submodule of `block` except the attention read/write projections.
+
+    A cap on q/k/v/o is what kept the softmax uniform: the measured entropy held at
+    5.534 against 5.545 for a uniform distribution, and a prompt swap moved the loss
+    by 0.0 nats. Those four stay free; the decay, beta and gate matrices of the block
+    stay inside the bound, as do the FFN factors.
+    """
+    return [
+        module
+        for name, module in block.named_modules()
+        if name.rsplit(".", 1)[-1] not in _ATTENTION_READS
+    ]
+
+
+#: Leaf names of the attention read and write projections, GQA and KDA alike.
+_ATTENTION_READS = frozenset(
+    {
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "q_lat",
+        "q_up",
+        "kv_lat",
+        "kv_up",
+        "qkv",
+        "proj",
+        "r_proj",
+    }
+)
 
 
 def _factor_module(module: nn.Module) -> bool:
