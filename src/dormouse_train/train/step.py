@@ -26,7 +26,7 @@ import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 
-from ..model import hbit, lowbit_mm
+from ..model import hbit, lowbit_mm, quant
 from ..model.model import DormouseModel
 from ..model.quant import take_ste_backward
 from ..optim.eightbit import take_8bit_steps
@@ -107,7 +107,9 @@ def train_step(
     optimizer.zero_grad(set_to_none=True)
     #: One repack of every low-bit weight per step, so a captured graph records the
     #: packing kernels once instead of once per projection call.
-    lowbit_mm.prepare(model)
+    built = quant.prepare(model) + lowbit_mm.prepare(model)
+    if counters is not None:
+        counters.count("code_builds", built)
     loss_sum = torch.zeros((), device=device)
     for micro in range(accum):
         with torch.autocast(
@@ -146,6 +148,8 @@ def train_step(
         #: thing in the step that can bound one parameter's overflow: it zeroes what it
         #: cannot cap, so the guard below sees a usable step instead of skipping one.
         param_clip()
+        if counters is not None:
+            counters.count("param_clip")
     if sync_checks:
         finite = bool(torch.isfinite(loss_sum))
         if finite:

@@ -120,6 +120,15 @@ def load_config(path: str | Path) -> Config:
             vocab=_int(model, "model", "vocab"),
             seq_len=_int(model, "model", "seq_len"),
             weight_qat=(_str(model, "model", "weight_qat") if "weight_qat" in model else "none"),
+            lowbit_mode=(
+                _str(model, "model", "lowbit_mode") if "lowbit_mode" in model else "nvfp4"
+            ),
+            #: A config that omits the key keeps the old bf16 store: four-bit storage
+            #: needs a checkpointed segment, and most existing files train without one.
+            #: `configs/production.toml` sets fp4 explicitly.
+            activation_store=(
+                _str(model, "model", "activation_store") if "activation_store" in model else "bf16"
+            ),
             hbit_bits=(_int(model, "model", "hbit_bits") if "hbit_bits" in model else 0),
             ffn_tsct_rank=(
                 _int(model, "model", "ffn_tsct_rank") if "ffn_tsct_rank" in model else 0
@@ -373,8 +382,22 @@ def load_config(path: str | Path) -> Config:
             torch_compile=(
                 _bool(train, "train", "torch_compile") if "torch_compile" in train else False
             ),
+            #: A file that predates the defaults keeps its old run shape; the production
+            #: config names both explicitly, and the dataclass carries the new default.
             cuda_graph=_bool(train, "train", "cuda_graph") if "cuda_graph" in train else False,
             pack_docs=_int(train, "train", "pack_docs") if "pack_docs" in train else 1,
+            param_clip=(_float(train, "train", "param_clip") if "param_clip" in train else 4.0),
+            param_clip_decay=(
+                _float(train, "train", "param_clip_decay") if "param_clip_decay" in train else 0.99
+            ),
+            weight_average=(
+                _float(train, "train", "weight_average") if "weight_average" in train else 0.995
+            ),
+            weight_average_start=(
+                _float(train, "train", "weight_average_start")
+                if "weight_average_start" in train
+                else 0.5
+            ),
         ),
         antihalluc=AntiHallucConfig(
             eval=_flag(anti, "eval", False),

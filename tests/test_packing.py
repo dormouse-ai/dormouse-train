@@ -202,6 +202,7 @@ def test_the_trainer_reads_a_packed_window(tmp_path: Path) -> None:
             grad_clip=1.0,
             bytes_per_token=4.0,
             grad_checkpoint=False,
+            cuda_graph=False,
             pack_docs=DOCS,
         ),
     )

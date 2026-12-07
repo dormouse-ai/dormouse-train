@@ -71,6 +71,8 @@ def tiny_config(
             grad_clip=1.0,
             bytes_per_token=4.0,
             grad_checkpoint=True,
+            cuda_graph=False,
+            pack_docs=1,
             init_from=init_from,
             optimizer=optimizer,
         ),
@@ -212,6 +214,8 @@ def sft_config(
             grad_clip=1.0,
             bytes_per_token=4.0,
             grad_checkpoint=True,
+            cuda_graph=False,
+            pack_docs=1,
             init_from=init_from,
         ),
     )

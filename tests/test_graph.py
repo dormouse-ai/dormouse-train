@@ -314,6 +314,10 @@ def _tiny_config(tmp_path: Path, config: ModelConfig = SMALL, **overrides: objec
         grad_clip=1.0,
         bytes_per_token=4.0,
         grad_checkpoint=True,
+        #: The refusals and the eager trajectory are CPU tests; the GPU tests turn
+        #: the graph on explicitly. The default is on for production, not for this helper.
+        cuda_graph=False,
+        pack_docs=1,
     )
     settings.update(overrides)
     return Config(

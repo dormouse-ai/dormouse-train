@@ -50,6 +50,8 @@ class Checkpoint:
     config: dict[str, Any]
     model: dict[str, Any]
     optimizer: dict[str, Any]
+    #: The exponential weight average when the run kept one; None on an older file.
+    model_avg: dict[str, Any] | None = None
     param_names: list[str] | None = None
     #: The token stream the run was reading: its length and a digest of its first and last
     #: megabyte. A rebuild in place keeps the path and changes every window, so a path is not
@@ -82,6 +84,7 @@ def save(
     step: int,
     config: Config,
     corpus: dict[str, Any] | None = None,
+    average: dict[str, Any] | None = None,
 ) -> Path:
     """Write `ckpt.pt`, creating its directory; return the path written."""
     target = Path(path)
@@ -93,6 +96,9 @@ def save(
         "step": step,
         "config": _plain(dataclasses.asdict(config)),
         "model": model.state_dict(),
+        #: Kept beside the newest weights so eval and a later save can use the average,
+        #: and so a resume does not restart it from the reloaded step.
+        **({"model_average": average} if average is not None else {}),
         "optimizer": optimizer.state_dict(),
         #: Adam indexes moments by position. Record which parameter each slot belongs to,
         #: so a later change in construction order is repaired by name, not guessed.
@@ -199,6 +205,7 @@ def load(path: str | Path) -> Checkpoint:
         corpus=raw.get("corpus"),
         config=cast(dict[str, Any], raw["config"]),
         model=cast(dict[str, Any], raw["model"]),
+        model_avg=cast(dict[str, Any] | None, raw.get("model_average")),
         optimizer=cast(dict[str, Any], raw["optimizer"]),
     )
 

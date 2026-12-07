@@ -22,7 +22,6 @@ from .loss import chunked_loss, chunked_slice_loss
 
 
 class LossMixin:
-
     #: The attributes the objective uses. Declared so mypy can type the mixin without the
     #: model importing it, which would be circular. They are assigned by DormouseModel.
     config: Any
@@ -43,6 +42,7 @@ class LossMixin:
 
     def _hidden(self, *args: Any, **kwargs: Any) -> torch.Tensor:
         raise NotImplementedError
+
     def loss(
         self,
         x: torch.Tensor,

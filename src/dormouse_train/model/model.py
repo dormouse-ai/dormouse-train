@@ -105,6 +105,9 @@ class DormouseModel(LossMixin, nn.Module):
         self.adaptive_threshold = float(config.adaptive_threshold)
         self.log_pass_loss = bool(config.loop_log_pass_loss)
         self.last_pass_losses: list[float] = []  # per-pass, for logs and halting
+        #: Set when the full-loop segment stored four-bit activations; the counter is a
+        #: python side effect a CUDA graph replay cannot run, so GraphStep reads this.
+        self.fp4_store_used = False
         self.loop_start = round(config.loop_start_frac * config.layers)
         self.loop_end = max(self.loop_start + 1, round(config.loop_end_frac * config.layers))
         self.loop_start = min(self.loop_start, config.layers - 1)
@@ -405,7 +408,7 @@ class DormouseModel(LossMixin, nn.Module):
         merge_positions = None if merge_state is None else merge_state.keep_index
         if self._full_loop_requested() and torch.is_grad_enabled():
             self._require_full_loop(state)
-            h = self._full_loop(h, counters, mode=os.environ["DORMOUSE_LOOP_CHECKPOINT"].lower())
+            h = self._full_loop(h, counters, mode=self._store_mode())
             if merge_state is not None and self.token_merge is not None:
                 h = self.token_merge.unmerge(h, merge_state)
             return self._merge_docs(self._finish(h, flat, counters, embedded), batch, docs)
@@ -499,11 +502,24 @@ class DormouseModel(LossMixin, nn.Module):
         """`[batch*docs, seq, d]` back to the flat `[batch, docs*seq, d]` window."""
         return h if docs <= 1 else h.reshape(batch, -1, h.shape[-1])
 
+    def _store_mode(self) -> str:
+        """The checkpointed segment's storage: the config first, the env as an override.
+
+        `activation_store` is the production switch. The environment variable stays so
+        the old per-pass checkpoint arm still runs; `bf16` means "the config did not ask
+        for a store", and only then does the variable choose one.
+        """
+        mode: str = self.config.activation_store
+        if mode != "bf16":
+            return mode
+        return os.environ.get("DORMOUSE_LOOP_CHECKPOINT", "").lower() or "off"
+
     def _full_loop_requested(self) -> bool:
         """Whether the loop should be one checkpointed segment, not per-block checkpoints."""
-        mode = os.environ.get("DORMOUSE_LOOP_CHECKPOINT", "").lower()
         return bool(
-            self.grad_checkpoint and self.loop_passes > 1 and mode in ("full", "fp8", "fp4")
+            self.grad_checkpoint
+            and self.loop_passes > 1
+            and self._store_mode() in ("full", "fp8", "fp4")
         )
 
     def _require_full_loop(self, state: list[torch.Tensor | None] | None) -> None:
@@ -588,6 +604,9 @@ class DormouseModel(LossMixin, nn.Module):
 
         if mode == "fp4":
             out = actstore.fp4_checkpoint(segment, h)
+            self.fp4_store_used = True
+            if counters is not None:
+                counters.count("fp4_act_store")
         elif mode == "fp8":
             saved = h.to(torch.float8_e4m3fn)
             out = checkpoint(segment, saved, use_reentrant=False)

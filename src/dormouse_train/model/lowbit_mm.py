@@ -53,10 +53,16 @@ _STATS: dict[str, int] = {}
 
 
 def set_mode(value: str) -> None:
-    """Choose the forward's arithmetic; `off` is the dense bf16 read."""
+    """Choose the forward's arithmetic; `off` is the dense bf16 read.
+
+    `nvfp4` is the config's name for the e2m1 path; `fp4` is accepted because the
+    measured reports and the early tooling use it.
+    """
     global _MODE
+    if value == "nvfp4":
+        value = "fp4"
     if value not in ("off", "int8", "fp8", "fp4"):
-        raise ValueError(f"low-bit mm mode {value!r} is not off/int8/fp8/fp4")
+        raise ValueError(f"low-bit mm mode {value!r} is not off/nvfp4/int8/fp8")
     _MODE = value
 
 
@@ -79,6 +85,13 @@ def set_stats(enabled_flag: bool) -> None:
 def stats() -> dict[str, int]:
     """Calls per path since the last reset: the proof that the branch ran."""
     return dict(_STATS)
+
+
+def take_stats() -> dict[str, int]:
+    """Return the counters and clear them, so a caller counts each step once."""
+    out = dict(_STATS)
+    _STATS.clear()
+    return out
 
 
 def _bump(key: str) -> None:
@@ -207,6 +220,7 @@ def _quantised(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
     if entry is not None and entry[0]() is x and entry[1] == x._version and entry[2] == kind:
         return entry[3], entry[4]
     codes, scales = quantise(x.reshape(-1, x.shape[-1]), kind)
+    _bump(f"quantise_{kind}")
     _PACKS[key] = (
         weakref.ref(x, lambda _ref, k=key: _PACKS.pop(k, None)),
         x._version,
@@ -312,10 +326,9 @@ def prepare(model: Any) -> int:
     per-call path a cache hit. Eager runs already cache per weight version, so this
     returns without doing anything there.
     """
-    from . import quant
 
     clear_quantised()
-    if not enabled() or quant._code_cache:
+    if not enabled():
         return 0
     built = 0
     for module in model.modules():
@@ -357,6 +370,8 @@ class _LowBitLinear(torch.autograd.Function):
     ) -> torch.Tensor:
         """Run the projection through the tensor core at `kind`'s width."""
         out = _matmul(x, packed, scale, weight_scale, kind, code.shape[0])
+        _bump("calls")
+        _STATS["flops"] = _STATS.get("flops", 0) + 2 * x.numel() * code.shape[0]
         ctx.save_for_backward(x, code, scale)
         ctx.kind = kind
         ctx.transpose = transpose

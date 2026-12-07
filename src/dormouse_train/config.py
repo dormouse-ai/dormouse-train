@@ -52,6 +52,15 @@ class ModelConfig:
     #: `none` is the dense fp32 arm; `ternary_native` reads `scale·{-1,0,+1}` from
     #: step 0, with the fp32 weights kept as the optimizer's shadow.
     weight_qat: str = "none"
+    #: Arithmetic for the ternary projections' forward GEMM: `nvfp4` is the measured
+    #: path, `off` is the dense bf16 read. At 17.8M it costs +0.0118 BPB over 200 steps
+    #: at parity tokens/s; the GEMM itself is 6.4x bf16 at throughput shapes, so the
+    #: same default pays at 1B active where GEMM is the step.
+    lowbit_mode: str = "nvfp4"
+    #: What a checkpointed segment stores: `bf16`, `fp8` or `fp4`. `fp4` is the E2M1
+    #: grid with a bf16 scale per 32 values; it needs the per-parameter clip to survive
+    #: the KDA spikes (200 finite steps at 0 BPB, 4.05 GiB against bf16's 5.13).
+    activation_store: str = "fp4"
     #: `>0` stores each FFN projection as the factor pair `u·v` of that rank.
     ffn_tsct_rank: int = 0
     #: Width of the FFN factor read: `2` is ternary, `4` is per-row INT4 absmean.
@@ -310,12 +319,27 @@ class TrainConfig:
     omega: float = 4.0
     #: `torch.compile(model.loss)`, the whole forward and backward.
     torch_compile: bool = False
-    #: Record one step as a CUDA graph and replay it; AdamW only.
-    cuda_graph: bool = False
+    #: Record one step as a CUDA graph and replay it; AdamW only. Measured 4.8-12x
+    #: over the eager step on this card.
+    cuda_graph: bool = True
     #: Documents packed end to end into one window: a step reads `pack_docs * seq_len`
     #: tokens per batch row, and every layer treats each document as its own sequence.
-    #: `1` is the unpacked path, bit for bit.
-    pack_docs: int = 1
+    #: `1` is the unpacked path, bit for bit. Measured 5.8x tokens/s at 8 documents.
+    pack_docs: int = 8
+    #: Cap each parameter's gradient at this multiple of its own decaying maximum;
+    #: `0` turns the cap off. Measured 0 BPB and a 5.13 -> 4.05 GiB peak, and it is
+    #: what keeps the KDA spikes from poisoning the four-bit activation path.
+    param_clip: float = 4.0
+    #: One-pole decay of the per-parameter maximum; a spike moves the reference by at
+    #: most `1 - decay` of the ceiling, so it cannot disarm the next clip.
+    param_clip_decay: float = 0.99
+    #: Exponential weight average used at eval and save: `0` disables it, otherwise
+    #: the per-step decay. The measured exp-8 recipe is -0.0183 BPB against the newest
+    #: checkpoint after re-encoding, and costs one pass over the weights.
+    weight_average: float = 0.995
+    #: Fraction of the run before the average starts; early weights are not noise
+    #: around the answer, they are the wrong answer.
+    weight_average_start: float = 0.5
 
 
 @dataclass(frozen=True)

@@ -60,8 +60,9 @@ import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 
-from ..model import fused, quant
+from ..model import fused, lowbit_mm, quant
 from ..model.model import DormouseModel
+from .gradclip import PerParamClip
 from .step import StepResult
 
 __all__ = ["GraphStep"]
@@ -163,6 +164,7 @@ class GraphStep:
         device: torch.device,
         counters: Counters | None = None,
         hooks: Any = None,
+        param_clip: PerParamClip | None = None,
     ) -> None:
         """Warm up, capture, and put the model and optimizer back where they were."""
         lr = optimizer.param_groups[0]["lr"]
@@ -201,10 +203,18 @@ class GraphStep:
         #: A context-manager factory wrapped around the forward and backward: the
         #: saved-tensor store is entered here, so a replay re-packs its own graph.
         self.hooks = hooks or contextlib.nullcontext
+        self.param_clip = param_clip
         #: The STE count is a python side effect of backward, which a replay does not
         #: run; one capture body measures the exact number a replay performs, so the
         #: report stays honest without pretending the replay incremented anything.
         self.ste_per_replay = 0
+        #: One capture body's low-bit counters: a replay runs the kernels but not the
+        #: Python that increments them, so this is what each replay is credited with.
+        self.lowbit_per_replay: dict[str, int] = {}
+        self.lowbit_totals: dict[str, int] = {}
+        self._code_builds = 0
+        self.codes_per_replay = 0
+        self._fp4_store = False
         if counters is not None:
             counters.enable(
                 "cuda_graph",
@@ -242,9 +252,13 @@ class GraphStep:
         #: One code per weight per replay: the weights do not move between the forward and
         #: the backward, so every later use in this step is the same tensor. Building them
         #: here puts the code kernels in the graph once instead of once per projection.
-        quant.prepare(self.model)
+        self._code_builds = quant.prepare(self.model)
+        #: The low-bit codes are weight-sized and the optimizer moves the weights on
+        #: every replay, so the packing kernels have to sit inside the graph too.
+        self._code_builds += lowbit_mm.prepare(self.model)
         with torch.autocast(device_type="cuda", dtype=torch.bfloat16), self.hooks():
             loss = self.model.loss(self.x, self.y)
+        self._fp4_store = self.model.fp4_store_used
         loss.backward()  # type: ignore[no-untyped-call]
         #: The replay cannot branch on the loss, so the guard is arithmetic: every
         #: gradient is made finite and then scaled by 1 or 0. `0 * nan` would still be
@@ -259,6 +273,8 @@ class GraphStep:
         for grad in grads:
             torch.nan_to_num_(grad, nan=0.0, posinf=0.0, neginf=0.0)
             grad.mul_(finite)
+        if self.param_clip is not None:
+            self.param_clip()
         norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.clip)
         self.loss.copy_(loss.detach())
         self.norm.copy_(norm.detach())
@@ -267,6 +283,18 @@ class GraphStep:
     def _capture(self) -> None:  # pragma: no cover - needs a CUDA card
         """Run the step on a side stream, record it, then undo the run's side effects."""
         weights = _to_host(self.model.state_dict())
+        clip_state = (
+            _to_host(
+                {
+                    "average": self.param_clip.average,
+                    "scaled": self.param_clip.scaled,
+                    "calls": self.param_clip.calls,
+                    "worst": self.param_clip.worst,
+                }
+            )
+            if self.param_clip is not None
+            else None
+        )
         params = [p for group in self.optimizer.param_groups for p in group["params"]]
         moments = {
             index: _to_host(self.optimizer.state[param])
@@ -289,12 +317,35 @@ class GraphStep:
         torch.cuda.current_stream(self.device).wait_stream(stream)
         torch.cuda.synchronize(self.device)
         take_ste_backward()  # reset: the warmups above ran the same body
+        lowbit_mm.set_stats(lowbit_mm.enabled())
         with torch.cuda.graph(self.graph):
             self._body()
         self.ste_per_replay = take_ste_backward()
+        self.codes_per_replay = self._code_builds
+        self.lowbit_per_replay = {
+            key: value for key, value in lowbit_mm.take_stats().items() if key != "on"
+        }
         set_code_cache(True)
         with torch.no_grad():
             _restore_in_place(self.model.state_dict(), weights)
+        if clip_state is not None and self.param_clip is not None:
+            _restore_in_place(
+                {
+                    "scaled": self.param_clip.scaled,
+                    "calls": self.param_clip.calls,
+                    "worst": self.param_clip.worst,
+                },
+                {key: clip_state[key] for key in ("scaled", "calls", "worst")},
+            )
+            for index, saved in enumerate(clip_state["average"]):
+                if saved is None:
+                    self.param_clip.average[index] = None
+                else:
+                    average = self.param_clip.average[index]
+                    if average is None:
+                        self.param_clip.average[index] = saved.clone()
+                    else:
+                        average.copy_(saved)
         if moments:
             for index, param in enumerate(params):
                 if index in moments:
@@ -345,6 +396,15 @@ class GraphStep:
                 counters.count("nan_guard")
             if self.ste_per_replay:
                 counters.count("ternary_ste_bwd", self.ste_per_replay)
+            if self.param_clip is not None:
+                counters.count("param_clip")
+            if self.codes_per_replay:
+                counters.count("code_builds", self.codes_per_replay)
+            if self._fp4_store:
+                counters.count("fp4_act_store")
+            for key, value in self.lowbit_per_replay.items():
+                counters.count(f"lowbit_{key}", value)
+                self.lowbit_totals[key] = self.lowbit_totals.get(key, 0) + value
             if fused.available():
                 counters.count(fused.kernel_counter() or fused.EAGER_COUNTER)
         return StepResult(

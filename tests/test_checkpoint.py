@@ -53,6 +53,8 @@ def tiny_config(tmp_path: Path) -> Config:
             grad_clip=1.0,
             bytes_per_token=4.0,
             grad_checkpoint=False,
+            cuda_graph=False,
+            pack_docs=1,
         ),
     )
 

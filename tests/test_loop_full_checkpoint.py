@@ -28,6 +28,7 @@ SMALL = dict(
     attn_pattern=("kda", "kda", "gqa"),
     kda_chunk=32,
     weight_qat="dense",
+    activation_store="bf16",
     loop_passes=4,
     loop_start_frac=0.0,
     loop_end_frac=1.0,

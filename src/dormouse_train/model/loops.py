@@ -443,6 +443,11 @@ def _cascade_report(
         model.pass_states.append(full)
 
 
+def _tick(grad: torch.Tensor, counters: Counters) -> torch.Tensor:
+    counters.count("loop_bwd")
+    return grad
+
+
 def run_cascade(
     model: Any,
     h: torch.Tensor,
@@ -470,16 +475,13 @@ def run_cascade(
     assert 1 <= split < model.loop_passes
     assert model.loop_gates is not None
     state = h
-    beta: torch.Tensor | None
     for pass_index in range(split - 1):
         state, beta = _cascade_pass(model, state, pass_index, counters)
         if counters is not None:
             counters.count("loop_fwd")
             if beta.requires_grad:
-                # torch leaves Tensor.register_hook untyped in its stubs.
-                beta.register_hook(  # type: ignore[no-untyped-call]
-                    lambda grad, c=counters: c.count("loop_bwd") or grad
-                )
+                # torch types no `Tensor.register_hook`.
+                beta.register_hook(lambda g: _tick(g, counters))  # type: ignore[no-untyped-call]
         _cascade_report(model, state, pass_index, on_pass)
     entropy = token_entropy(model, state)
     threshold = torch.quantile(entropy.reshape(-1).float(), float(config.cascade_easy_frac))
@@ -510,20 +512,18 @@ def run_cascade(
         pad = (-count) % tile
         subs.append(torch.nn.functional.pad(sub, (0, 0, 0, pad)) if pad else sub)
     for pass_index in range(split - 1, model.loop_passes - 1):
-        beta = None
+        pass_beta: torch.Tensor | None = None
         for row_index, _row in enumerate(rows):
             piece = subs[row_index]
             if piece is None:
                 continue
-            piece, beta = _cascade_pass(model, piece, pass_index, counters)
+            piece, pass_beta = _cascade_pass(model, piece, pass_index, counters)
             subs[row_index] = piece
         if counters is not None:
             counters.count("loop_fwd")
-            if beta is not None and beta.requires_grad:
-                # torch leaves Tensor.register_hook untyped in its stubs.
-                beta.register_hook(  # type: ignore[no-untyped-call]
-                    lambda grad, c=counters: c.count("loop_bwd") or grad
-                )
+            if pass_beta is not None and pass_beta.requires_grad:
+                # torch types no `Tensor.register_hook`.
+                pass_beta.register_hook(lambda g: _tick(g, counters))  # type: ignore[no-untyped-call]
         full = base.clone()
         for row_index, row in enumerate(rows):
             piece = subs[row_index]

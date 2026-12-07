@@ -21,6 +21,39 @@ def validate(config: Config) -> None:
         raise ValueError(f"train.batch must be > 0, got {train.batch}")
     if train.accum <= 0:
         raise ValueError(f"train.accum must be > 0, got {train.accum}")
+    if model.lowbit_mode not in ("off", "nvfp4", "fp4", "int8", "fp8"):
+        raise ValueError(
+            f"model.lowbit_mode={model.lowbit_mode!r} is not off/nvfp4/int8/fp8: a mode "
+            "with no kernel would run the dense read under a low-bit name"
+        )
+    if model.activation_store not in ("bf16", "fp8", "fp4"):
+        raise ValueError(f"model.activation_store={model.activation_store!r} is not bf16/fp8/fp4")
+    if train.param_clip < 0.0:
+        raise ValueError(f"train.param_clip must be >= 0, got {train.param_clip}")
+    if not 0.0 <= train.param_clip_decay < 1.0:
+        raise ValueError(
+            f"train.param_clip_decay={train.param_clip_decay} is not in [0, 1): the "
+            "average would either never move or chase the spike it is meant to survive"
+        )
+    if not 0.0 <= train.weight_average < 1.0:
+        raise ValueError(
+            f"train.weight_average={train.weight_average} is not in [0, 1): 0 disables "
+            "the average, a value close to one keeps a long tail"
+        )
+    if not 0.0 <= train.weight_average_start <= 1.0:
+        raise ValueError(
+            f"train.weight_average_start={train.weight_average_start} is not in [0, 1]"
+        )
+    if train.weight_average and train.weight_average_start >= 1.0:
+        raise ValueError(
+            "train.weight_average is on but weight_average_start=1.0 starts after the "
+            "last step: no averaged checkpoint would ever exist"
+        )
+    if model.activation_store != "bf16" and not train.grad_checkpoint:
+        raise ValueError(
+            f"model.activation_store={model.activation_store!r} needs "
+            "train.grad_checkpoint=true: there is no checkpointed segment to store"
+        )
     if train.pack_docs < 1:
         raise ValueError(f"train.pack_docs must be >= 1, got {train.pack_docs}")
     if train.pack_docs > 1:

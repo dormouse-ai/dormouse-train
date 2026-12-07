@@ -31,7 +31,7 @@ from ..config import Config
 from ..data.bin import TokenBin
 from ..data.sft import SFTBin
 from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
-from ..model import fused
+from ..model import fused, lowbit_mm
 from ..model.block import Block
 from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
@@ -44,6 +44,8 @@ from .checkpoint import (
     save,
     truncate_journal,
 )
+from .ema import WeightAverage
+from .gradclip import PerParamClip
 from .graph import GraphStep
 from .schedule import lr_at
 from .steering import HallucinationSteering
@@ -87,6 +89,14 @@ _RESUME_KEYS = (
     ("model", "loop_streams"),
     ("model", "loop_form"),
     ("model", "weight_qat"),
+    #: The arithmetic and the activation store change the function and the memory, not
+    #: only the speed; resuming across them would mix two runs under one journal.
+    ("model", "lowbit_mode"),
+    ("model", "activation_store"),
+    ("train", "param_clip"),
+    ("train", "param_clip_decay"),
+    ("train", "weight_average"),
+    ("train", "weight_average_start"),
     #: A slot checkpoint is a different address space; resuming across a change would
     #: read slots the run never wrote.
     ("model", "slot_bits"),
@@ -172,6 +182,12 @@ class Trainer:
         self.steps = steps
         self.resume = resume
         self.init_from = init_from
+        #: Filled by `build()`; `run` is the caller that also steps them.
+        self.model: DormouseModel | None = None
+        self.optimizer: torch.optim.Optimizer | None = None
+        self.clip: PerParamClip | None = None
+        self.average: WeightAverage | None = None
+        self.initial: Path | None = None
 
     def step_budget(self) -> int:
         """Absolute number of steps this run ends at: override, else tokens / step."""
@@ -184,6 +200,74 @@ class Trainer:
             * self.config.train.accum
         )
         return self.config.train.tokens // per_step
+
+    def build(
+        self, total: int
+    ) -> tuple[
+        DormouseModel, torch.optim.Optimizer, PerParamClip | None, WeightAverage | None, str
+    ]:
+        """Build the model, optimizer, gradient cap and weight average for this run.
+
+        `run` calls this once; a test can call it without stepping the trainer, which is
+        how the activation test reads the objects that will actually train rather than
+        the config that asked for them.
+        """
+        config = self.config
+        #: The arithmetic is a process global the model reads at every projection; set it
+        #: before the first forward so the captured step records the branch that runs.
+        lowbit_mm.set_mode(config.model.lowbit_mode)
+        lowbit_mm.set_stats(lowbit_mm.enabled())
+        torch.manual_seed(config.train.seed)
+        model = DormouseModel(
+            config.model,
+            grad_checkpoint=config.train.grad_checkpoint,
+        ).to(self.device)
+        initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
+        if initial is not None:
+            model.load_state_dict(load(initial).model)
+        if config.train.grad_checkpoint:
+            #: A checkpointed block rebuilds its forward graph in the backward. A cached
+            #: ternary code is a tensor the first forward built and the recompute would
+            #: reuse, so the two graphs save different tensors and torch's checkpoint
+            #: refuses the frame (83 vs 74 on the 100M stack). The cache is for scan
+            #: slices and a captured step, neither of which is this path.
+            from ..model.quant import set_code_cache
+
+            set_code_cache(False)
+        optimizer: torch.optim.Optimizer
+        if config.train.cuda_graph:
+            optimizer = _graph_optimizer(model, lr=config.train.lr, device=self.device)
+        else:
+            if config.train.optimizer == "adamw8bit":
+                from ..optim.eightbit import reset_8bit_steps
+
+                #: A second run in one process must not inherit the first one's count.
+                reset_8bit_steps()
+            optimizer = build_optimizer(model, config, total)
+        clip = (
+            PerParamClip(
+                model.parameters(),
+                multiple=config.train.param_clip,
+                decay=config.train.param_clip_decay,
+            )
+            if config.train.param_clip > 0.0
+            else None
+        )
+        average = (
+            WeightAverage(
+                model,
+                decay=config.train.weight_average,
+                start=config.train.weight_average_start,
+            )
+            if config.train.weight_average > 0.0
+            else None
+        )
+        self.model = model
+        self.optimizer = optimizer
+        self.clip = clip
+        self.average = average
+        self.initial = initial
+        return model, optimizer, clip, average, type(optimizer).__name__
 
     def run(self) -> None:
         """Train until the budget, evaluating and checkpointing on the config's cadence."""
@@ -215,35 +299,8 @@ class Trainer:
                 f"cuda_graph captures one micro-batch, got accum={config.train.accum}",
                 "run the graph arm with accum=1 or train without cuda_graph",
             )
-        torch.manual_seed(config.train.seed)
-        model = DormouseModel(
-            config.model,
-            grad_checkpoint=config.train.grad_checkpoint,
-        ).to(self.device)
-        initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
-        if initial is not None:
-            model.load_state_dict(load(initial).model)
-        if config.train.grad_checkpoint:
-            #: A checkpointed block rebuilds its forward graph in the backward. A cached
-            #: ternary code is a tensor the first forward built and the recompute would
-            #: reuse, so the two graphs save different tensors and torch's checkpoint
-            #: refuses the frame (83 vs 74 on the 100M stack). The cache is for scan
-            #: slices and a captured step, neither of which is this path.
-            from ..model.quant import set_code_cache
-
-            set_code_cache(False)
-        if config.train.cuda_graph:
-            optimizer: torch.optim.Optimizer = _graph_optimizer(
-                model, lr=config.train.lr, device=self.device
-            )
-        else:
-            if config.train.optimizer == "adamw8bit":
-                from ..optim.eightbit import reset_8bit_steps
-
-                #: A second run in one process must not inherit the first one's count.
-                reset_8bit_steps()
-            optimizer = build_optimizer(model, config, total)
-        engine = type(optimizer).__name__
+        model, optimizer, clip, average, engine = self.build(total)
+        initial = self.initial
 
         max_passes = model.loop_passes
         start = 0
@@ -287,6 +344,8 @@ class Trainer:
                     "new run in another directory",
                 )
             model.load_state_dict(checkpoint.model)
+            if average is not None and checkpoint.model_avg is not None:
+                average.load_state(checkpoint.model_avg)
             if self.reset_optimizer:
                 #: Escape hatch for a checkpoint whose moment order cannot be trusted:
                 #: AdamW's second moment re-converges within about 1000 steps.
@@ -382,6 +441,36 @@ class Trainer:
                 counter="ckpt_blocks",
                 why="each block is recomputed in the backward",
             )
+        if clip is not None:
+            counters.enable(
+                "param_clip",
+                counter="param_clip",
+                why="every step caps each parameter against its own recent maximum",
+            )
+        if lowbit_mm.enabled() and config.model.weight_qat in ("ternary_native", "int4_native"):
+            counters.enable(
+                "lowbit",
+                counter="lowbit_calls",
+                why="the config names nvfp4 for the ternary projections' forward GEMM",
+            )
+        if config.model.weight_qat in ("ternary_native", "int4_native") and (
+            config.train.cuda_graph or lowbit_mm.enabled() or not config.train.grad_checkpoint
+        ):
+            counters.enable(
+                "code_cache",
+                counter="code_builds",
+                why="one code build per weight per step, not one per projection call",
+            )
+        if (
+            config.model.activation_store != "bf16"
+            and config.train.grad_checkpoint
+            and config.model.loop_passes > 1
+        ):
+            counters.enable(
+                "activation_store",
+                counter="fp4_act_store",
+                why="the checkpointed loop segment stores four-bit activations",
+            )
         if config.model.sleep_chunks > 1:
             counters.enable(
                 "sleep",
@@ -437,6 +526,10 @@ class Trainer:
             device=str(self.device),
             optimizer=config.train.optimizer,
             optimizer_engine=engine,
+            lowbit_mode=config.model.lowbit_mode,
+            activation_store=config.model.activation_store,
+            param_clip=config.train.param_clip,
+            weight_average=config.train.weight_average,
             grad_checkpoint=config.train.grad_checkpoint,
             torch_compile=config.train.torch_compile,
             cuda_graph=config.train.cuda_graph,
@@ -453,6 +546,7 @@ class Trainer:
                 clip=config.train.grad_clip,
                 device=self.device,
                 counters=counters,
+                param_clip=clip,
             )
 
         sft = config.data.kind == "sft"
@@ -473,6 +567,8 @@ class Trainer:
         else:
             train_bin = TokenBin(config.data.train, config.data.dtype)
             heldout_bin = TokenBin(config.data.heldout, config.data.dtype)
+        lowbit_total: dict[str, int] = {}
+        tokens_seen = 0
         for step in range(start, total):
             if config.model.loop_depth_sampling:
                 #: Every step sees a different budget, so no single pass count is special
@@ -537,7 +633,31 @@ class Trainer:
                     clip=config.train.grad_clip,
                     mask=None if mask is None else mask.to(self.device),
                     counters=counters,
+                    param_clip=clip,
                 )
+            step_lowbit: dict[str, int] = {}
+            if graph is None:
+                #: The eager step reports its own forward calls; the graph reports the
+                #: capture body's counts once per replay, inside `GraphStep.step`.
+                for key, value in lowbit_mm.take_stats().items():
+                    if key == "on":
+                        continue
+                    step_lowbit[key] = value
+                    lowbit_total[key] = lowbit_total.get(key, 0) + value
+                    counters.count(f"lowbit_{key}", value)
+            else:
+                step_lowbit = dict(graph.lowbit_per_replay)
+                lowbit_total = dict(graph.lowbit_totals)
+            if average is not None:
+                updated = average.update(model, progress=(step + 1) / total)
+                if updated:
+                    if "weight_average" not in counters.enabled:
+                        counters.enable(
+                            "weight_average",
+                            counter="weight_avg_updates",
+                            why="the exponential average must take every step after its start",
+                        )
+                    counters.count("weight_avg_updates")
             if bound is not None:
                 bound.step()
             if config.model.slot_corpus_write:
@@ -551,6 +671,7 @@ class Trainer:
             slot_read = slot_after.get("slot_read", 0) - slot_before.get("slot_read", 0)
             slot_copy = slot_after.get("slot_copy", 0) - slot_before.get("slot_copy", 0)
             step_s = time.perf_counter() - began
+            tokens_seen += result.tokens
             journal.write(
                 "step",
                 step=step,
@@ -560,6 +681,11 @@ class Trainer:
                 step_s=round(step_s, 4),
                 tok_s=round(result.tokens / step_s, 1),
                 tokens=result.tokens,
+                lowbit_calls=step_lowbit.get("calls", 0) or None,
+                lowbit_quantise=sum(
+                    value for key, value in step_lowbit.items() if key.startswith("quantise_")
+                )
+                or None,
                 loop_pass_loss=model.last_pass_losses or None,
                 slot_read=slot_read or None,
                 slot_hit=slot_hit or None,
@@ -604,6 +730,25 @@ class Trainer:
                     seed=config.train.seed,
                     device=self.device,
                 )
+                #: The average is the checkpoint the save writes, so eval scores the same
+                #: weights: the live weights are put back immediately after.
+                average_bpb = None
+                if average is not None and average.updates:
+                    live = {
+                        name: value.detach().clone() for name, value in model.state_dict().items()
+                    }
+                    average.copy_to(model)
+                    average_loss = heldout_loss(
+                        model,
+                        heldout_bin,
+                        batches=config.train.eval_batches,
+                        batch=config.train.batch,
+                        seq_len=config.model.seq_len,
+                        seed=config.train.seed,
+                        device=self.device,
+                    )
+                    model.load_state_dict(live)
+                    average_bpb = round(bpb(average_loss, self.heldout_bytes), 6)
                 if bool(alpha_clamped(model)):
                     journal.write("alpha_clamped", step=done)
                     reset_alpha_clamped(model)
@@ -621,11 +766,40 @@ class Trainer:
                     ]
                     pooled = sum(tables[1:], tables[0])
                     memory = usage_stats(pooled)
+                #: The projection share of the step. The numerator is the low-bit calls'
+                #: own forward FLOPs; a checkpointed segment runs its forward twice (the
+                #: replay is the second), so the raw count is halved before dividing by
+                #: the body's six FLOPs per parameter per token per pass.
+                body = sum(
+                    parameter.numel()
+                    for name, parameter in model.named_parameters()
+                    if name.startswith("blocks")
+                )
+                replay = 2.0 if config.train.grad_checkpoint else 1.0
+                gemm_share = (
+                    lowbit_total.get("flops", 0)
+                    / replay
+                    / (6.0 * body * tokens_seen * config.model.loop_factor)
+                    if tokens_seen and body
+                    else 0.0
+                )
                 journal.write(
                     "eval",
                     step=step,
                     loss=round(loss, 6),
                     bpb=round(bpb(loss, self.heldout_bytes), 6),
+                    bpb_avg=average_bpb,
+                    weight_avg_updates=(average.updates if average is not None else None),
+                    lowbit_gemm_share=round(gemm_share, 4),
+                    lowbit_calls=lowbit_total.get("calls", 0),
+                    lowbit_quantise=sum(
+                        value for key, value in lowbit_total.items() if key.startswith("quantise_")
+                    ),
+                    param_clip_scaled=(int(clip.scaled) if clip is not None else None),
+                    param_clip_worst=(float(clip.worst) if clip is not None else None),
+                    activation_store=config.model.activation_store,
+                    fp4_act_store=counters.counts.get("fp4_act_store", 0),
+                    counters=counters.snapshot(),
                     memory=memory,
                 )
             if (
@@ -645,5 +819,28 @@ class Trainer:
                     step=done,
                     config=config,
                     corpus=corpus,
+                    average=(average.state() if average is not None and average.updates else None),
                 )
-        journal.write("end", step=total)
+        body = sum(
+            parameter.numel()
+            for name, parameter in model.named_parameters()
+            if name.startswith("blocks")
+        )
+        replay = 2.0 if config.train.grad_checkpoint else 1.0
+        journal.write(
+            "end",
+            step=total,
+            lowbit_gemm_share=round(
+                lowbit_total.get("flops", 0)
+                / replay
+                / (6.0 * body * tokens_seen * config.model.loop_factor)
+                if tokens_seen and body
+                else 0.0,
+                4,
+            ),
+            lowbit_calls=lowbit_total.get("calls", 0),
+            lowbit_quantise=sum(
+                value for key, value in lowbit_total.items() if key.startswith("quantise_")
+            ),
+            param_clip_scaled=(int(clip.scaled) if clip is not None else None),
+        )
