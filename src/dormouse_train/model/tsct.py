@@ -25,9 +25,9 @@ import torch
 from dormouse_core.errors import LoudError
 from torch import nn
 
-from . import packed
+from . import lowbit_mm, packed
 from .hbit import quantize_int4
-from .quant import cached_read, cached_ternarized, scale_for_rms
+from .quant import _register, cached_read, cached_ternarized, scale_for_rms
 
 __all__ = ["FactorLinear", "NativeFactorLinear", "factor_std", "project"]
 
@@ -120,6 +120,8 @@ class NativeFactorLinear(FactorLinear):
             with torch.no_grad():
                 self.scale_u = nn.Parameter(scale_for_rms(self.u))
                 self.scale_v = nn.Parameter(scale_for_rms(self.v))
+            _register(self, "u", self.u, self.scale_u)
+            _register(self, "v", self.v, self.scale_v)
 
     def u_code(self) -> torch.Tensor:
         """Return the only `u` value a forward may read at this bit width."""
@@ -150,6 +152,14 @@ class NativeFactorLinear(FactorLinear):
             return packed.ternary_matmul(
                 half, packed.transposed_codes(self, "v", self.v), self.scale_v
             )
+        if lowbit_mm.enabled() and self.bits == 2:
+            low = lowbit_mm.ternary_linear(self, x, self.u, self.scale_u, slot="u", transpose=True)
+            if low is not None:
+                low = lowbit_mm.ternary_linear(
+                    self, low, self.v, self.scale_v, slot="v", transpose=True
+                )
+            if low is not None:
+                return low
         return (x @ self.u_code()) @ self.v_code()
 
 
@@ -190,5 +200,7 @@ def native_ternarize(model: nn.Module, *, bits: int = 2) -> int:
                 with torch.no_grad():
                     module.scale_u = nn.Parameter(scale_for_rms(module.u))
                     module.scale_v = nn.Parameter(scale_for_rms(module.v))
+                _register(module, "u", module.u, module.scale_u)
+                _register(module, "v", module.v, module.scale_v)
             swapped += 1
     return swapped

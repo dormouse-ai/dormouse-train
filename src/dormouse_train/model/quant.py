@@ -31,13 +31,14 @@ import torch
 from torch import nn
 from torch.nn import functional
 
-from . import packed, scalars
+from . import lowbit_mm, packed, scalars
 
 __all__ = [
     "NativeTernaryLinear",
     "cached_ternarized",
     "native_ternarize",
     "note_ste_backward",
+    "prepare",
     "scale_for_rms",
     "set_code_cache",
     "take_ste_backward",
@@ -164,7 +165,7 @@ def set_code_cache(enabled: bool) -> None:
 
 
 def cached_read(
-    module: nn.Module, slot: str, deps: tuple[torch.Tensor, ...], build: Any
+    module: nn.Module, slot: str, deps: tuple[torch.Tensor, ...], build: Any, force: bool = False
 ) -> torch.Tensor:
     """Return `build()` once per weight version and hand the same tensor back after.
 
@@ -175,10 +176,12 @@ def cached_read(
     `_version` on every update, and a new tensor object forces a rebuild even if the
     version matches, so nothing stale survives a step.
     """
-    if not _code_cache:
+    if not _code_cache and not force:
         return cast(torch.Tensor, build())
     cache = cast(dict[str, tuple[Any, ...]], module.__dict__.setdefault("_reads", {}))
     entry = cache.get(slot)
+    if force:
+        entry = None
     stamps = tuple(tensor._version for tensor in deps)
     if entry is not None and entry[0] is deps[0] and entry[1] == stamps:
         return cast(torch.Tensor, entry[2])
@@ -203,6 +206,7 @@ def cached_ternarized(
         dict[str, tuple[torch.Tensor, int, str, torch.Tensor]],
         module.__dict__.setdefault("_codes", {}),
     )
+    _register(module, slot, shadow, scale)
     entry = cache.get(slot)
     if (
         entry is not None
@@ -218,6 +222,35 @@ def cached_ternarized(
         return cast("torch.Tensor", _TernarySTE.apply(shadow, scale, code))
     #: Inferring: the read itself is reusable, so the multiply runs once per version.
     return cached_read(module, slot + "/read", (shadow, scale), lambda: scale * code)
+
+
+def _register(module: nn.Module, slot: str, shadow: torch.Tensor, scale: torch.Tensor) -> None:
+    """Remember which tensors `prepare` must re-code, so a step does not discover them."""
+    module.__dict__.setdefault("_code_slots", {})[slot] = (shadow, scale)
+
+
+def prepare(model: nn.Module) -> int:
+    """Re-code every ternary weight once, before the step's projections read it.
+
+    A CUDA graph replays kernels, so the Python cache `cached_ternarized` keeps cannot
+    follow a replay's optimizer update: the graph has to contain the code kernels, one
+    per weight. This runs them at the top of the captured step, from the weights the
+    previous replay left, and every later use inside the same step is a cache hit. In
+    eager training the cache already keys on the weight's version, so the rebuild is
+    the one the first use would have paid; the count is returned for the report.
+    """
+    if not _code_cache:
+        return 0
+    built = 0
+    for module in model.modules():
+        for slot, (shadow, _scale) in getattr(module, "_code_slots", {}).items():
+            cache = cast(
+                dict[str, tuple[torch.Tensor, int, str, torch.Tensor]],
+                module.__dict__.setdefault("_codes", {}),
+            )
+            cache[slot] = (shadow, shadow._version, _THRESHOLD_MODE, ternary_codes(shadow))
+            built += 1
+    return built
 
 
 def note_ste_backward() -> None:
@@ -256,6 +289,7 @@ class NativeTernaryLinear(nn.Linear):
         super().__init__(in_features, out_features, bias=bias, device=device, dtype=dtype)
         with torch.no_grad():
             self.scale = nn.Parameter(scale_for_rms(self.weight))
+        _register(self, "weight", self.weight, self.scale)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Run `nn.Linear`'s contract on the ternary code, never on the fp32 shadow."""
@@ -263,6 +297,9 @@ class NativeTernaryLinear(nn.Linear):
             return packed.ternary_matmul(
                 x, packed.ternary_codes(self, "weight", self.weight), self.scale
             )
+        low = lowbit_mm.ternary_linear(self, x, self.weight, self.scale, self.bias)
+        if low is not None:
+            return low
         code = cached_ternarized(self, "weight", self.weight, self.scale)
         return functional.linear(x, code, self.bias)
 
@@ -279,5 +316,6 @@ def native_ternarize(model: nn.Module) -> int:
             module.__class__ = NativeTernaryLinear
             with torch.no_grad():
                 module.scale = nn.Parameter(scale_for_rms(module.weight))
+            _register(module, "weight", module.weight, module.scale)
             swapped += 1
     return swapped

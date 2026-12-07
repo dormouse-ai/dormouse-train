@@ -31,6 +31,7 @@ from dormouse_train.model.quant import (
     NativeTernaryLinear,
     cached_ternarized,
     native_ternarize,
+    prepare,
     set_code_cache,
     take_ste_backward,
     ternarized,
@@ -127,6 +128,26 @@ def test_ternarized_is_the_forward_read_with_ste() -> None:
     shadow = torch.randn(4, 4)
     scale = torch.tensor(0.5)
     assert torch.allclose(ternarized(shadow, scale), 0.5 * codes(shadow))
+
+
+def test_prepare_builds_every_code_once_before_the_forward() -> None:
+    """A captured step reads one code per weight: `prepare` fills the cache uses hit."""
+    torch.manual_seed(21)
+    module = nn.Sequential(NativeTernaryLinear(8, 4), NativeTernaryLinear(4, 4))
+    set_code_cache(True)
+    assert prepare(module) == 2
+    first = module[0].__dict__["_codes"]["weight"][3]
+    assert torch.equal(first, ternary_codes(module[0].weight))
+    #: A second prepare is the next replay's rebuild, not a no-op: the graph records it.
+    assert prepare(module) == 2
+    second = module[0].__dict__["_codes"]["weight"][3]
+    assert second is not first
+    #: A use between prepares must hand back the prepared tensor, not build another.
+    cached_ternarized(module[0], "weight", module[0].weight, module[0].scale)
+    assert module[0].__dict__["_codes"]["weight"][3] is second
+    set_code_cache(False)
+    assert prepare(module) == 0
+    set_code_cache(True)
 
 
 def test_the_cached_code_is_one_per_weight_and_recodes_after_a_step() -> None:

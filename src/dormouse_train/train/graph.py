@@ -52,6 +52,7 @@ with a graph would otherwise raise `MissingReport` on the first step.
 
 from __future__ import annotations
 
+import contextlib
 import math
 from typing import Any
 
@@ -59,7 +60,7 @@ import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 
-from ..model import fused
+from ..model import fused, quant
 from ..model.model import DormouseModel
 from .step import StepResult
 
@@ -161,6 +162,7 @@ class GraphStep:
         clip: float,
         device: torch.device,
         counters: Counters | None = None,
+        hooks: Any = None,
     ) -> None:
         """Warm up, capture, and put the model and optimizer back where they were."""
         lr = optimizer.param_groups[0]["lr"]
@@ -196,6 +198,9 @@ class GraphStep:
         self.lr_tensor = lr
         self.device = device
         self.counters = counters
+        #: A context-manager factory wrapped around the forward and backward: the
+        #: saved-tensor store is entered here, so a replay re-packs its own graph.
+        self.hooks = hooks or contextlib.nullcontext
         #: The STE count is a python side effect of backward, which a replay does not
         #: run; one capture body measures the exact number a replay performs, so the
         #: report stays honest without pretending the replay incremented anything.
@@ -234,7 +239,11 @@ class GraphStep:
         self.x.copy_(self.host_x, non_blocking=True)
         self.y.copy_(self.host_y, non_blocking=True)
         self.optimizer.zero_grad(set_to_none=True)
-        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+        #: One code per weight per replay: the weights do not move between the forward and
+        #: the backward, so every later use in this step is the same tensor. Building them
+        #: here puts the code kernels in the graph once instead of once per projection.
+        quant.prepare(self.model)
+        with torch.autocast(device_type="cuda", dtype=torch.bfloat16), self.hooks():
             loss = self.model.loss(self.x, self.y)
         loss.backward()  # type: ignore[no-untyped-call]
         #: The replay cannot branch on the loss, so the guard is arithmetic: every
@@ -267,11 +276,11 @@ class GraphStep:
         self.model.train()
         from ..model.quant import set_code_cache, take_ste_backward
 
-        #: A graph replays kernels, not Python: a cached code would be frozen into the
-        #: capture and never follow the optimizer step the same graph replays. Warmup and
-        #: capture therefore run with the cache off, which records the code kernels and
-        #: keeps every replay's codes derived from that replay's weights.
-        set_code_cache(False)
+        #: A graph replays kernels, not Python: the code cache's tensor is frozen into the
+        #: capture unless the code kernels are recorded there. `_body` calls
+        #: `quant.prepare`, which rebuilds every code at the top of the captured step and
+        #: leaves the per-use reads as cache hits, so a replay re-codes once per weight.
+        set_code_cache(True)
         stream = torch.cuda.Stream(device=self.device)  # type: ignore[no-untyped-call]
         stream.wait_stream(torch.cuda.current_stream(self.device))
         with torch.cuda.stream(stream):

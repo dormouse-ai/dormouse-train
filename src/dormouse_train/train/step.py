@@ -2,11 +2,16 @@
 
 The order is the contract:
 
-    zero_grad → forward + chunked CE → backward → global-norm clip → step
+    zero_grad → forward + chunked CE → backward → per-parameter cap → global-norm clip → step
 
 CLIP IS NOT OPTIONAL. `clip_grad_norm_` returns the norm it measured before scaling;
-that value is logged every step, so a spike is visible in `run.jsonl` and not only as
-a loss bump three steps later.
+that value is logged every step, so a spike is visible in `run.jsonl` and not only as a
+loss bump three steps later.
+
+THE PER-PARAMETER CAP IS OPTIONAL AND GOES FIRST. A global norm cannot separate one
+parameter's six-order spike from the other 101 parameters' gradients; `gradclip`
+scales each parameter against its own recent maximum, and the global norm still runs
+afterwards on what is left.
 
 BF16 AUTOCAST IS A CUDA PATH. Ampere and later run bf16 matmuls; CPU has no fast
 bf16 kernel here, so CPU runs fp32 unchanged. `enabled` carries the decision, the
@@ -21,10 +26,11 @@ import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 
-from ..model import hbit
+from ..model import hbit, lowbit_mm
 from ..model.model import DormouseModel
 from ..model.quant import take_ste_backward
 from ..optim.eightbit import take_8bit_steps
+from .gradclip import PerParamClip
 
 __all__ = ["StepResult", "train_step"]
 
@@ -65,6 +71,7 @@ def train_step(
     mask: torch.Tensor | None = None,
     counters: Counters | None = None,
     sync_checks: bool = False,
+    param_clip: PerParamClip | None = None,
 ) -> StepResult:
     """One optimizer step on `x`/`y [batch, seq] or [accum, batch, seq].
 
@@ -98,6 +105,9 @@ def train_step(
     total_mass = 0.0 if masses is None else float(masses.sum())
     model.train()
     optimizer.zero_grad(set_to_none=True)
+    #: One repack of every low-bit weight per step, so a captured graph records the
+    #: packing kernels once instead of once per projection call.
+    lowbit_mm.prepare(model)
     loss_sum = torch.zeros((), device=device)
     for micro in range(accum):
         with torch.autocast(
@@ -150,6 +160,10 @@ def train_step(
         if counters is not None:
             counters.count("nan_guard")
         return StepResult(loss=float("nan"), grad_norm=float("nan"), tokens=int(x.numel()))
+    if param_clip is not None:
+        #: Before the global norm: a capped spike cannot set the scale for the other 101
+        #: parameters. The norm logged below is the one after the cap.
+        param_clip()
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
     optimizer.step()
     tokens = int(x.numel())
