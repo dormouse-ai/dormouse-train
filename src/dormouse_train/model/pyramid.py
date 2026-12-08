@@ -6,15 +6,18 @@ of it, but a mean-pooled index would blur the one sharp peak a needle case depen
 A maximum preserves it: the coarse key of a span is the coordinate-wise maximum of its
 children, so a peak survives every level.
 
-One query descends `levels` times, taking `fanout` children at each, for
-`levels * fanout` comparisons at the coarse levels plus `fanout ** levels` at the leaf
-instead of `tokens`.
+One query walks the tree best-first: a node is expanded only while its max-pooled
+bound can still beat the k-th leaf found, so the answer is the exhaustive top-k. The
+cost is data-dependent: tens of scores on a peaked key set, a scan when the bound is
+loose.
 
     index = KeyPyramid.load(keys, levels=3, fanout=4)
     scores, positions = index.search(query, top_k=4)
 """
 
 from __future__ import annotations
+
+import heapq
 
 import torch
 from torch import nn
@@ -73,13 +76,26 @@ class KeyPyramid(nn.Module):
             raise ValueError(f"{keys.shape[0]} keys cannot be pooled into a level")
         return index
 
-    def search(self, query: torch.Tensor, top_k: int = 4) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return `top_k` leaf scores and positions for each row of `query`.
+    def search(
+        self,
+        query: torch.Tensor,
+        top_k: int = 4,
+        *,
+        stats: dict[str, int] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the exact `top_k` leaf scores and positions for each row of `query`.
 
-        Descends from the coarsest level: score every coarse key, keep `fanout` of them,
-        and score only their children at the next level down. The leaf scores are exact
-        dot products against the real keys, so a returned score is the same number an
-        exhaustive scan would give; the approximation is only in which keys are seen.
+        Best-first over the max-pool tree. A node's pooled dot product is an upper bound
+        on every leaf below it, so a node is expanded only while that bound can still
+        beat the k-th leaf already found; a leaf's bound is its exact dot product. The
+        result is therefore the same top_k an exhaustive scan gives, whatever the data.
+
+        The beam this replaced kept `fanout` candidates at every level. It dropped the
+        true branch whenever `fanout` other parents had a larger (looser) pooled bound,
+        which on dense keys is almost always: on the eight-leaf case in
+        `tests/test_reference_kernels.py` the best leaf's parent ranks fourth of four.
+        The cost is now data-dependent: tens of scores on a planted peak, a scan when
+        the bound is loose enough that no node can be pruned.
 
         The query must be non-negative, like the keys. A maximum is an exact bound on a
         dot product only when every factor is non-negative: with a signed query the
@@ -94,31 +110,47 @@ class KeyPyramid(nn.Module):
                 "needs non-negative queries and keys (use relu or abs before search)"
             )
         batch = query.shape[0]
-        top = self._levels[-1]
-        scores = query @ top.T
-        keep = min(self.fanout, scores.shape[1])
-        _, positions = scores.topk(keep, dim=-1)
-        for level in range(len(self._levels) - 2, -1, -1):
-            below = self._levels[level]
-            #: A coarse key covers `span` original keys; the level below covers
-            #: `span_below`, so it holds `span / span_below` of them under each parent.
-            span = self._spans[level]
-            span_below = self._spans[level - 1] if level > 0 else 1
-            ratio = span // span_below
-            starts = positions * ratio
-            offsets = torch.arange(ratio, device=query.device)
-            children = (starts.unsqueeze(-1) + offsets).reshape(batch, keep * ratio)
-            children = children.clamp_(0, below.shape[0] - 1)
-            gathered = below[children]
-            child_scores = torch.einsum("bd,bkd->bk", query, gathered)
-            keep = min(self.fanout, child_scores.shape[1])
-            _, picked = child_scores.topk(keep, dim=-1)
-            positions = children.gather(1, picked)
-        leaf = self._levels[0]
-        final = torch.einsum("bd,bkd->bk", query, leaf[positions])
-        count = min(top_k, final.shape[1])
-        scores, order = final.topk(count, dim=-1)
-        return scores, positions.gather(1, order)
+        leaves = self._levels[0]
+        count = min(top_k, leaves.shape[0])
+        scores = query.new_empty(batch, count)
+        positions = torch.empty(batch, count, dtype=torch.long, device=query.device)
+        comparisons = 0
+        for row in range(batch):
+            q = query[row]
+            top = self._levels[-1]
+            bound = q @ top.T
+            comparisons += int(bound.numel())
+            heap = [
+                (-float(value), len(self._levels) - 1, index)
+                for index, value in enumerate(bound.tolist())
+            ]
+            heapq.heapify(heap)
+            found = 0
+            while heap and found < count:
+                negative, level, index = heapq.heappop(heap)
+                if level == 0:
+                    scores[row, found] = -negative
+                    positions[row, found] = index
+                    found += 1
+                    continue
+                below = self._levels[level - 1]
+                span = self._spans[level - 1]
+                span_below = self._spans[level - 2] if level > 1 else 1
+                ratio = span // span_below
+                start = index * ratio
+                stop = min(start + ratio, below.shape[0])
+                if level == 1:
+                    stop = min(stop, leaves.shape[0])
+                if start >= stop:
+                    continue
+                children = torch.arange(start, stop, device=query.device)
+                child_scores = q @ below[children].T
+                comparisons += int(child_scores.numel())
+                for value, child in zip(child_scores.tolist(), children.tolist(), strict=True):
+                    heapq.heappush(heap, (-float(value), level - 1, int(child)))
+        if stats is not None:
+            stats["comparisons"] = comparisons
+        return scores, positions
 
     def budget(self, bits: int = 4) -> int:
         """Packed bytes for every level, so a claim about memory is arithmetic."""
@@ -129,9 +161,16 @@ class KeyPyramid(nn.Module):
 
 
 def _pool_max(keys: torch.Tensor, span: int) -> torch.Tensor:
-    """Coordinate-wise maximum over `span` consecutive keys, dropping the remainder."""
-    tokens = keys.shape[0] // span
+    """Coordinate-wise maximum over `span` consecutive keys, zero-padding the tail.
+
+    Padding with zero is safe because `load` rejects negative keys: a padded slot can
+    never beat a real key at the same coordinate. Dropping the tail instead would make
+    every key in it permanently unreachable from the level above.
+    """
+    tokens = -(-keys.shape[0] // span)
     if tokens < 1:
         raise ValueError(f"span={span} is longer than {keys.shape[0]} keys")
-    pooled = keys[: tokens * span].reshape(tokens, span, keys.shape[1]).amax(dim=1)
-    return pooled
+    pad = tokens * span - keys.shape[0]
+    if pad:
+        keys = torch.cat([keys, keys.new_zeros(pad, keys.shape[1])])
+    return keys.reshape(tokens, span, keys.shape[1]).amax(dim=1)

@@ -68,16 +68,44 @@ class DecodeSession:
     kernel launches, the replay is one.
     """
 
-    def __init__(self, model: DormouseModel, *, max_seq: int | None = None, batch: int = 1) -> None:
-        """Allocate one state per (pass, block); nothing is computed yet."""
+    def __init__(
+        self,
+        model: DormouseModel,
+        *,
+        max_seq: int | None = None,
+        batch: int = 1,
+        passes: int | None = None,
+    ) -> None:
+        """Allocate one state per (pass, block); nothing is computed yet.
+
+        `passes` lets a pure-form model be decoded past its trained budget: the pure map
+        is the same on every pass, so the only thing a deeper decode needs is more state
+        rows. Other forms read a per-pass gate that has no trained value there, so they
+        are refused.
+        """
         self.model = model
         config = model.config
-        if config.loop_form != "residual" or config.loop_no_skip:
+        self.pure = config.loop_form == "pure" and config.loop_no_skip
+        if config.loop_form != "residual" and not self.pure:
             raise LoudError(
-                f"decode carries the residual loop, got loop_form={config.loop_form!r} "
+                f"decode carries the residual and pure loops, got loop_form={config.loop_form!r} "
                 f"loop_no_skip={config.loop_no_skip}",
-                "benchmark the shipped chat config; the pure/krylov forms replace the "
-                "state instead of adding to it and need their own carry",
+                "benchmark the shipped chat config; the krylov form needs its own carry",
+            )
+        self.passes = int(passes or config.loop_passes)
+        omega = model.loop_omega
+        if omega is not None and self.passes - 1 > omega.numel():
+            raise LoudError(
+                f"decode passes={self.passes} needs {self.passes - 1} omega values, "
+                f"the checkpoint has {omega.numel()}",
+                "decode at or below the trained pass count, or extend the omega vector",
+            )
+        if passes is not None and self.passes > config.loop_passes and not self.pure:
+            raise LoudError(
+                f"decode passes={self.passes} > trained {config.loop_passes} on a "
+                f"{config.loop_form} loop",
+                "only the pure form has a pass-independent map; a gated form has no "
+                "trained gate for the extra passes",
             )
         if config.mod or config.mor or config.pass_attention or config.loop_pass_mix:
             raise LoudError(
@@ -105,7 +133,7 @@ class DecodeSession:
             raise LoudError(f"decode batch={batch} has no sequence", "use batch >= 1")
         device = next(model.parameters()).device
         self.states: list[list[Any]] = []
-        for _ in range(int(config.loop_passes)):
+        for _ in range(self.passes):
             row: list[Any] = []
             for block in cast(Any, model.blocks):
                 if isinstance(block.attn, KDA):
@@ -121,7 +149,6 @@ class DecodeSession:
         self.mask = torch.zeros(1, 1, 1, self.max_seq, device=device)
         self.graph: torch.cuda.CUDAGraph | None = None
         self.every = max(int(config.loop_gqa_every), 1)
-        self.passes = int(config.loop_passes)
         self.logits: torch.Tensor | None = None
 
     # ------------------------------------------------------------------ pieces
@@ -197,6 +224,15 @@ class DecodeSession:
 
     def _block_step(self, block: Any, x: torch.Tensor, st: Any) -> torch.Tensor:
         """`Block.run` for one position."""
+        if self.pure:
+            #: The skip-free map: no residual write, so the block replaces the state and
+            #: `run_loop` applies the RMSNorm between applications, exactly as training.
+            normed = block.norm1(x)
+            if isinstance(block.attn, KDA):
+                attn = self._kda_step(block.attn, normed, st)
+            else:
+                attn = self._gqa_step(block.attn, normed, st)
+            return cast(torch.Tensor, block.mlp(block.norm2(attn)) * block.pure_scale)
         normed = block.norm1(x)
         if isinstance(block.attn, KDA):
             attn = self._kda_step(block.attn, normed, st)
@@ -210,22 +246,37 @@ class DecodeSession:
         """Consume `self.token` at `self.pos`, advance every state, return the logits."""
         model = self.model
         h = model.embed(self.token)
-        for index in range(self.passes):
-            if index == 0:
-                #: The first pass writes the residual stream itself; only the extra passes
-                #: are blended by a gate.
-                for block, st in zip(model.blocks, self.states[0], strict=True):
-                    h = self._block_step(block, h, st)
-                continue
-            gates = model.loop_gates
-            assert gates is not None
-            beta = gates.score(h, index - 1).clamp(GATE_FLOOR, 1.0)
-            inner = h
-            for block, st in zip(model.blocks, self.states[index], strict=True):
-                if self.every > 1 and block.is_gqa and (index - 1) % self.every:
+        if self.pure:
+            for index in range(self.passes):
+                inner = h
+                for block, st in zip(model.blocks, self.states[index], strict=True):
+                    inner = self._block_step(block, inner, st)
+                if index and model.loop_omega is not None:
+                    #: Successive over-relaxation, the same update `run_loop` applies
+                    #: between extra passes; `omega` has one entry per extra pass.
+                    omega = model.loop_omega[index - 1].to(h.dtype)
+                    h = h + omega * (inner - h)
+                else:
+                    #: Pass 1 is the stack's traversal and is not normed; every extra
+                    #: pass ends with the same RMSNorm `run_loop` applies.
+                    h = model.norm(inner) if index and model.config.loop_pure_norm else inner
+        else:
+            for index in range(self.passes):
+                if index == 0:
+                    #: The first pass writes the residual stream itself; only the extra passes
+                    #: are blended by a gate.
+                    for block, st in zip(model.blocks, self.states[0], strict=True):
+                        h = self._block_step(block, h, st)
                     continue
-                inner = self._block_step(block, inner, st)
-            h = fused.residual_scale(h, inner - h, beta)
+                gates = model.loop_gates
+                assert gates is not None
+                beta = gates.score(h, index - 1).clamp(GATE_FLOOR, 1.0)
+                inner = h
+                for block, st in zip(model.blocks, self.states[index], strict=True):
+                    if self.every > 1 and block.is_gqa and (index - 1) % self.every:
+                        continue
+                    inner = self._block_step(block, inner, st)
+                h = fused.residual_scale(h, inner - h, beta)
         h = model._tail(h)
         model._aux = []
         logits = model.head(h)
@@ -263,28 +314,44 @@ class DecodeSession:
         model = self.model
         seq = ids.shape[1]
         h = model.embed(ids)
-        for index in range(self.passes):
-            if index == 0:
-                for block, st in zip(model.blocks, self.states[0], strict=True):
-                    h = self._block_prefill(block, h, st, seq)
+        if self.pure:
+            for index in range(self.passes):
+                inner = h
+                for block, st in zip(model.blocks, self.states[index], strict=True):
+                    inner = self._block_prefill_pure(block, inner, st, seq)
+                if index and model.loop_omega is not None:
+                    omega = model.loop_omega[index - 1].to(h.dtype)
+                    h = h + omega * (inner - h)
+                else:
+                    h = model.norm(inner) if index and model.config.loop_pure_norm else inner
                 if on_pass is not None:
                     on_pass(index, h)
-                continue
-            gates = model.loop_gates
-            assert gates is not None
-            beta = gates.score(h, index - 1).clamp(GATE_FLOOR, 1.0)
-            inner = h
-            for block, st in zip(model.blocks, self.states[index], strict=True):
-                if self.every > 1 and block.is_gqa and (index - 1) % self.every:
+        else:
+            for index in range(self.passes):
+                if index == 0:
+                    for block, st in zip(model.blocks, self.states[0], strict=True):
+                        h = self._block_prefill(block, h, st, seq)
+                    if on_pass is not None:
+                        on_pass(index, h)
                     continue
-                inner = self._block_prefill(block, inner, st, seq)
-            h = fused.residual_scale(h, inner - h, beta)
-            if on_pass is not None:
-                on_pass(index, h)
+                gates = model.loop_gates
+                assert gates is not None
+                beta = gates.score(h, index - 1).clamp(GATE_FLOOR, 1.0)
+                inner = h
+                for block, st in zip(model.blocks, self.states[index], strict=True):
+                    if self.every > 1 and block.is_gqa and (index - 1) % self.every:
+                        continue
+                    inner = self._block_prefill(block, inner, st, seq)
+                h = fused.residual_scale(h, inner - h, beta)
+                if on_pass is not None:
+                    on_pass(index, h)
         h = model._tail(h)
         model._aux = []
         logits = model.head(h)
-        self.pos.fill_(seq - 1)
+        #: The next token is written at the first free slot. Prefill has consumed
+        #: positions 0..seq-1, so `pos` is the *next* index, not the last one; keeping
+        #: it at `seq - 1` overwrote the prompt's last key with the sampled token.
+        self.pos.fill_(seq)
         self.token.copy_(logits[:, -1].argmax(-1).view(self.batch, 1))
         return cast(torch.Tensor, logits)
 
@@ -307,6 +374,20 @@ class DecodeSession:
             st.v[:, :, :seq].copy_(v)
         x, normed = fused.residual_norm(x, attn, block.norm2.weight, block.norm2.eps)
         return cast(torch.Tensor, x + block.mlp(normed))
+
+    def _block_prefill_pure(self, block: Any, x: torch.Tensor, st: Any, seq: int) -> torch.Tensor:
+        """`Block.run_pure` over the prompt: fill the carried state, no residual write."""
+        normed = block.norm1(x)
+        if isinstance(block.attn, KDA):
+            attn, state = block.attn.run(normed, None, None)
+            st.S.copy_(state)
+            st.conv.copy_(block.attn.project(normed[:, -st.conv.shape[1] :]))
+        else:
+            attn = block.attn(normed)
+            k, v = block.attn.project_kv(normed)
+            st.k[:, :, :seq].copy_(k)
+            st.v[:, :, :seq].copy_(v)
+        return cast(torch.Tensor, block.mlp(block.norm2(attn)) * block.pure_scale)
 
     # ------------------------------------------------------------------ graph
     @torch.no_grad()
