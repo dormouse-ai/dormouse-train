@@ -1,5 +1,9 @@
 """The hardware low-bit matmul: nvfp4, fp8 or int8 in the forward, bf16 in the backward.
 
+`set_backward` optionally runs either of the backward's two products four-bit too;
+`fp4_bwd` owns the two operand packs that costs, and the dense bf16 pair stays the
+default.
+
 WHY THE FORWARD IS THE TARGET. Every projection in this stack reads ternary weights, so
 `functional.linear(x, scale·code)` runs a bf16 GEMM whose weight operand carries two bits
 of information. On SM120 the tensor core can read a 4-bit operand at 4x the bf16 rate and
@@ -36,9 +40,11 @@ from typing import Any, cast
 import torch
 
 __all__ = [
+    "backward_mode",
     "enabled",
     "mode",
     "prepare",
+    "set_backward",
     "set_mode",
     "set_stats",
     "stats",
@@ -47,6 +53,10 @@ __all__ = [
 
 #: `off`, `int8`, `fp8` or `fp4`. Set once per process by the entry point that wants it.
 _MODE = "off"
+
+#: Which of the backward's two products run four-bit: `off`, `dx`, `dw` or `both`.
+#: `dx` is `g·W`, the input gradient; `dw` is `gᵀ·x`, the weight gradient.
+_BWD = "off"
 
 #: Per-mode counters, so a run can prove the path was taken instead of assumed.
 _STATS: dict[str, int] = {}
@@ -74,6 +84,29 @@ def mode() -> str:
 def enabled() -> bool:
     """Whether the low-bit forward is on at all."""
     return _MODE != "off"
+
+
+def set_backward(value: str) -> None:
+    """Choose how much of the backward runs four-bit; `off` is the dense bf16 pair."""
+    global _BWD
+    if value == "nvfp4":
+        value = "both"
+    if value not in ("off", "dx", "dw", "both"):
+        raise ValueError(f"low-bit backward {value!r} is not off/dx/dw/both")
+    _BWD = value
+
+
+def backward_mode() -> str:
+    """Which backward products are four-bit, so a caller can name the arm."""
+    return _BWD
+
+
+def _bwd_dx() -> bool:
+    return _BWD in ("dx", "both")
+
+
+def _bwd_dw() -> bool:
+    return _BWD in ("dw", "both")
 
 
 def set_stats(enabled_flag: bool) -> None:
@@ -241,7 +274,13 @@ def _module_scale(module: Any, slot: str) -> torch.Tensor:
 
 
 def _weight_scale(
-    module: Any, slot: str, shadow: torch.Tensor, scale: torch.Tensor, n: int, k: int
+    module: Any,
+    slot: str,
+    shadow: torch.Tensor,
+    scale: torch.Tensor,
+    rows: int,
+    kdim: int,
+    tag: str = "sb",
 ) -> torch.Tensor:
     """The module's learnable scale, written into the tiled `scale_b` buffer the GEMM reads.
 
@@ -253,14 +292,14 @@ def _weight_scale(
     """
     from . import quant
 
-    total = ((n + 127) // 128) * (k // 64) * 512
+    total = ((rows + 127) // 128) * (kdim // 64) * 512
 
     def build() -> torch.Tensor:
         table = torch.empty((total,), dtype=torch.float8_e4m3fn, device=shadow.device)
         _fill_scale_kernel[((total + 4095) // 4096,)](table, scale, total, BLOCK=4096)
         return table
 
-    return quant.cached_read(module, f"lowbit/sb/{slot}", (shadow, scale), build)
+    return quant.cached_read(module, f"lowbit/{tag}/{slot}", (shadow, scale), build)
 
 
 def _pow2(k: int) -> int:
@@ -343,6 +382,8 @@ def prepare(model: Any) -> int:
                 _weight_scale(
                     module, slot, shadow, _module_scale(module, slot), t.shape[0], t.shape[1]
                 )
+                if _bwd_dx() and t.shape[0] % 128 == 0 and t.shape[1] % 128 == 0:
+                    _dx_pair(module, shadow, t, slot, force=True)
             built += 1
     return built
 
@@ -354,6 +395,11 @@ class _LowBitLinear(torch.autograd.Function):
     autograd would have built for `functional.linear`, so quantisation touches the
     forward value only, and the shadow and the scale receive exactly the gradients a
     straight-through estimator defines for them.
+
+    With `_BWD` set, either product runs as a four-bit `_scaled_mm` instead: `dx` reads
+    the weight's row-pair pack (exact, ternary), `dW` quantises both of its activation
+    operands down the sequence axis. `dW`'s output is fp32, which is where the STE
+    gradient is formed; `dx` keeps the module's scalar in `scale_b`.
     """
 
     @staticmethod
@@ -367,6 +413,9 @@ class _LowBitLinear(torch.autograd.Function):
         weight_scale: torch.Tensor,
         kind: str,
         transpose: bool = False,
+        dx_pack: torch.Tensor | None = None,
+        dx_scale: torch.Tensor | None = None,
+        module: Any | None = None,
     ) -> torch.Tensor:
         """Run the projection through the tensor core at `kind`'s width."""
         out = _matmul(x, packed, scale, weight_scale, kind, code.shape[0])
@@ -375,31 +424,65 @@ class _LowBitLinear(torch.autograd.Function):
         ctx.save_for_backward(x, code, scale)
         ctx.kind = kind
         ctx.transpose = transpose
+        ctx.dx_pack = dx_pack
+        ctx.dx_scale = dx_scale
+        ctx.module = module
         _bump(kind)
+        #: `torch._scaled_mm` can hand back a view of its output buffer, and autograd
+        #: forbids a custom Function returning a view that a caller later writes in place
+        #: ("Output 0 of _LowBitLinear is a view and is being modified inplace"). The dense
+        #: branch returns a fresh product, so only the view needs a copy.
+        if out._base is not None:
+            out = out.clone()
         return out
 
     @staticmethod
     def backward(ctx: Any, grad: torch.Tensor) -> tuple[Any, ...]:
-        """The dense products: `g·W` for the input and `gᵀ·x` for the weight."""
-        from .quant import deferred, note_ste_backward
+        """`g·W` for the input and `gᵀ·x` for the weight, dense or four-bit."""
+        from . import fp4_bwd, quant
 
-        note_ste_backward()
+        quant.note_ste_backward()
         x, code, scale = ctx.saved_tensors
         k = x.shape[-1]
         n = code.shape[0]
         g = grad.reshape(-1, n)
         xf = x.reshape(-1, k)
-        dx = ((g @ code.to(g.dtype)) * scale.to(g.dtype)).reshape(x.shape)
-        dt = g.t() @ xf.to(g.dtype)
+        fp4 = ctx.kind == "fp4"
+        if fp4 and ctx.dx_pack is not None:
+            gp, gs = fp4_bwd.quantise_rows(g, ctx.module, "dx")
+            dx = torch._scaled_mm(
+                gp, ctx.dx_pack.t(), scale_a=gs, scale_b=ctx.dx_scale, out_dtype=grad.dtype
+            )
+            dx = fp4_bwd.unscale(dx, ctx.module, "dx").reshape(x.shape)
+            fp4_bwd.step(ctx.module, "dx")
+            _bump("bwd_dx_fp4")
+        else:
+            dx = ((g @ code.to(g.dtype)) * scale.to(g.dtype)).reshape(x.shape)
+            _bump("bwd_dx_dense")
+        if fp4 and _bwd_dw() and n % 128 == 0 and k % 128 == 0 and g.shape[0] % 64 == 0:
+            gc, gs = fp4_bwd.quantise_transposed(g, ctx.module, "dwA")
+            xc, xs = fp4_bwd.quantise_transposed(xf)
+            dt = torch._scaled_mm(gc, xc.t(), scale_a=gs, scale_b=xs, out_dtype=torch.float32)
+            dt = fp4_bwd.unscale(dt, ctx.module, "dwA")
+            fp4_bwd.step(ctx.module, "dwA")
+            _bump("bwd_dw_fp4")
+        else:
+            dt = g.t() @ xf.to(g.dtype)
+            _bump("bwd_dw_dense")
         #: One bf16 multiply and a fused fp32-accumulating reduction. The fp32 pair of
         #: casts this replaces was four weight-sized kernels per projection.
-        dscale = None if deferred() else torch.sum(dt * code.to(dt.dtype), dtype=torch.float32)
+        dscale = (
+            None if quant.deferred() else torch.sum(dt * code.to(dt.dtype), dtype=torch.float32)
+        )
         if ctx.transpose:
             dt = dt.t()
         return (
             dx,
             dt.to(code.dtype),
             None if dscale is None else dscale.to(scale.dtype).reshape(scale.shape),
+            None,
+            None,
+            None,
             None,
             None,
             None,
@@ -498,6 +581,25 @@ def _packed(
     return quant.cached_read(module, f"lowbit/w/{kind}/{slot}", (shadow,), build, force)
 
 
+def _dx_pair(
+    module: Any, shadow: torch.Tensor, t: torch.Tensor, slot: str, force: bool = False
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The dx weight operand and its tiled scalar, cached per weight version.
+
+    `_packed` packs the weight down K because the forward contracts over K; `dx = g·W`
+    contracts over N, so the byte holds two adjacent output rows instead. Both are
+    exact: the code is ternary and the scalar rides in `scale_b`.
+    """
+    from . import fp4_bwd, quant
+
+    pack = quant.cached_read(
+        module, f"lowbit/dx/{slot}", (shadow,), lambda: fp4_bwd.weight_pack(t), force
+    )
+    return pack, _weight_scale(
+        module, slot, shadow, _module_scale(module, slot), t.shape[1], t.shape[0], tag="sbdx"
+    )
+
+
 def ternary_linear(
     module: Any,
     x: torch.Tensor,
@@ -519,6 +621,10 @@ def ternary_linear(
     k = x.shape[-1]
     if k % 16 or shadow.shape[0] % 16 or shadow.shape[0] < 128:
         return None
+    #: The fp4 scale buffer is tiled as one 4-scale group per 64 columns; a narrower K
+    #: would allocate an empty `_scaled_mm` scale and fail inside the GEMM.
+    if kind == "fp4" and k % 64:
+        return None
     if x.dtype not in (torch.bfloat16, torch.float16):
         return None
     module.__dict__.setdefault("_lowbit_slots", {})[slot] = (shadow, transpose)
@@ -528,7 +634,22 @@ def ternary_linear(
     weight_scale = (
         _weight_scale(module, slot, shadow, scale, code.shape[0], k) if kind == "fp4" else packed
     )
+    dx_pack = dx_scale = None
+    if kind == "fp4" and _bwd_dx() and code.shape[0] % 128 == 0 and k % 128 == 0:
+        dx_pack, dx_scale = _dx_pair(module, shadow, t, slot)
     return cast(
         torch.Tensor,
-        _LowBitLinear.apply(x, shadow, scale, code, packed, weight_scale, kind, transpose),
+        _LowBitLinear.apply(
+            x,
+            shadow,
+            scale,
+            code,
+            packed,
+            weight_scale,
+            kind,
+            transpose,
+            dx_pack,
+            dx_scale,
+            module,
+        ),
     )

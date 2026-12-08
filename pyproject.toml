@@ -67,6 +67,12 @@ strict = true
 files = ["src"]
 ignore_missing_imports = true
 
+# Triton's `@jit` decorator is untyped and the kernel's pointers are deliberately `Any`:
+# the compiler infers them from the tensor that is launched.
+[[tool.mypy.overrides]]
+module = "dormouse_train.optim.eightbit_triton"
+disable_error_code = ["no-untyped-def", "untyped-decorator", "type-arg"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
