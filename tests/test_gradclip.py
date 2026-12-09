@@ -73,3 +73,21 @@ def test_a_quiet_parameter_is_left_alone() -> None:
 
     assert torch.equal(parameter.grad, torch.tensor([0.4, -0.4]))
     assert int(clip.scaled) == 0
+
+
+def test_a_zero_first_gradient_does_not_pin_the_ceiling_to_zero() -> None:
+    """A low-rank `down` factor starts with a zero gradient; it must still learn later."""
+    import torch
+
+    from dormouse_train.train.gradclip import PerParamClip
+
+    parameter = torch.nn.Parameter(torch.zeros(2))
+    parameter.grad = torch.zeros(2)
+    clip = PerParamClip([parameter], multiple=4.0, decay=0.99)
+    clip()
+    assert float(clip.average[0]) == 0.0
+
+    parameter.grad = torch.tensor([1.0, -2.0])
+    clip()
+    assert torch.equal(parameter.grad, torch.tensor([1.0, -2.0]))
+    assert float(clip.average[0]) > 0.0

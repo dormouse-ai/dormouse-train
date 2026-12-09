@@ -24,14 +24,19 @@ moves the reference by at most one percent of the ceiling per step.
 
 GPU-ONLY STATE, NO HOST READS. The averages are tensors on the parameter's device and
 every operation is elementwise or a reduction, so the clip can sit inside a captured
-CUDA graph and costs one kernel per parameter.
+CUDA graph. On CUDA the whole pass is one Triton kernel per dtype over a descriptor
+table, so the cost is the traffic and not 1,100 launches; the per-tensor loop below is
+the CPU path and the reference the kernel is checked against.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Any
 
 import torch
+
+from . import paramtail
 
 __all__ = ["PerParamClip"]
 
@@ -51,6 +56,10 @@ class PerParamClip:
     The average is a one-pole filter over the step's `min(max|g|, ceiling)`: `decay`
     close to one means a single spike barely moves the reference, which is what lets the
     next spike be caught at the same ceiling.
+
+    The reference lives in one flat buffer per dtype, so the fused kernel is one launch
+    for every bf16 parameter and one for every fp32 one. `seeded` is the device side of
+    the old `average[index] is None`: a parameter with no reference yet only measures.
     """
 
     def __init__(
@@ -69,39 +78,144 @@ class PerParamClip:
         self.decay = float(decay)
         device = self.parameters[0].device if self.parameters else torch.device("cpu")
         #: One scalar per parameter, created on the first step from that step's own
-        #: maximum. `None` means "no reference yet", which is also the only step where
-        #: nothing is clipped.
-        self.average: list[torch.Tensor | None] = [None] * len(self.parameters)
+        #: maximum. `seeded` is that state on the device, where the kernel can read it.
+        self.tables, self._slots = paramtail.dtype_tables(self.parameters, device=device)
+        for table in self.tables.values():
+            rows = len(table.slots)
+            table.ref = torch.zeros(rows, dtype=table.dtype, device=device)
+            table.seeded = torch.zeros(rows, dtype=torch.int32, device=device)
+            table.factors = torch.zeros(rows, dtype=table.dtype, device=device)
+            table.block_max = torch.zeros(
+                len(table.param_of_block), dtype=torch.float32, device=device
+            )
         #: Diagnostic counters, kept on the device so the hot path never synchronises.
         self.scaled = torch.zeros((), dtype=torch.int32, device=device)
         self.calls = torch.zeros((), dtype=torch.int32, device=device)
         #: The smallest factor the last step applied, `1` when nothing was clipped.
         self.worst = torch.ones((), dtype=torch.float32, device=device)
+        #: `worst` as a float bit pattern: the kernel's running minimum is an integer one.
+        self.worst_bits = torch.full((), paramtail.ONE_BITS, dtype=torch.int32, device=device)
+        self._grad_ptrs: list[int] | None = None
+        #: The loop path's copy of `seeded`, on the host: `bool(seeded[row])` is a device
+        #: read, and the loop has to stay capturable into a CUDA graph as the old code was.
+        self._seeded_host = [False] * len(self.parameters)
+        self._fused = (
+            device.type == "cuda"
+            and paramtail.available()
+            and all(parameter.is_contiguous() for parameter in self.parameters)
+            and all(table.code >= 0 for table in self.tables.values())
+        )
+
+    @property
+    def average(self) -> list[torch.Tensor | None]:
+        """The reference per parameter, `None` where the first step has not landed."""
+        out: list[torch.Tensor | None] = []
+        for index in range(len(self.parameters)):
+            slot = self._slots[index]
+            if slot is None:
+                out.append(None)
+                continue
+            table = self.tables[slot[0]]
+            assert table.ref is not None and table.seeded is not None
+            seeded = bool(table.seeded[slot[1]])
+            out.append(table.ref[slot[1]] if seeded else None)
+        return out
 
     def __call__(self) -> torch.Tensor:
         """Scale every gradient in place; return the smallest factor applied (1 = none)."""
         self.calls += 1
+        if self._fused and self._publish():
+            self.worst_bits.fill_(paramtail.ONE_BITS)
+            for table in self.tables.values():
+                assert table.ref is not None
+                assert table.seeded is not None
+                paramtail.clip_step(
+                    table,
+                    table.ref,
+                    table.seeded,
+                    self.scaled,
+                    self.worst_bits,
+                    self.multiple,
+                    1.0 - self.decay,
+                )
+            self.worst.copy_(self.worst_bits.view(torch.float32))
+            return self.worst
+        return self._loop()
+
+    def _publish(self) -> bool:
+        """Point the table at this step's gradients; False when they cannot be walked.
+
+        One address per parameter, compared against the last step's: autograd allocates
+        the gradients it accumulates into, so the set changes when the allocator hands
+        back different memory. A parameter with no gradient gets address zero and the
+        kernel skips it, which is the old `grad is None: continue`.
+        """
+        grads = [parameter.grad for parameter in self.parameters]
+        if any(grad is not None and not grad.is_contiguous() for grad in grads):
+            return False
+        pointers = [0 if grad is None else grad.data_ptr() for grad in grads]
+        if pointers == self._grad_ptrs:
+            return True
+        for table in self.tables.values():
+            rows = [(0, 0, 0)] * len(table.slots)
+            for row, index in enumerate(table.slots):
+                grad = grads[index]
+                if grad is not None and grad.dtype == table.dtype:
+                    rows[row] = (grad.numel(), grad.data_ptr(), 0)
+            paramtail.write_rows(table, rows)
+        self._grad_ptrs = pointers
+        return True
+
+    def _loop(self) -> torch.Tensor:
+        """The per-tensor reference path: one torch expression per parameter."""
         self.worst.fill_(1.0)
         for index, parameter in enumerate(self.parameters):
             grad = parameter.grad
             if grad is None:
                 continue
+            slot = self._slots[index]
+            assert slot is not None, "a parameter that requires grad is floating"
+            table = self.tables[slot[0]]
+            assert table.ref is not None and table.seeded is not None
+            row = slot[1]
+            reference = table.ref[row]
+            seeded = table.seeded[row]
             peak = grad.detach().abs().amax()
-            reference = self.average[index]
-            if reference is None:
-                self.average[index] = peak.clone()
+            if not self._seeded_host[index]:
+                reference.copy_(peak)
+                seeded.fill_(1)
+                self._seeded_host[index] = True
                 continue
-            ceiling = reference * self.multiple
+            #: A parameter whose first gradient is exactly zero (a low-rank factor whose
+            #: partner is still zero at step 0) would otherwise keep a zero ceiling and
+            #: multiply every later gradient by zero: the adapter's `down` stayed at its
+            #: initial draw for 500 steps for exactly this reason. Re-seed from the first
+            #: nonzero peak; the compare stays on the device so a graph can capture it.
+            empty = reference <= 0
+            ceiling = torch.where(empty, peak, reference) * self.multiple
             factor = torch.clamp(ceiling / peak.clamp_min(_EPS), max=1.0)
             self.scaled += (factor < 1.0).to(torch.int32)
-            self.worst = torch.minimum(self.worst, factor)
+            self.worst.copy_(torch.minimum(self.worst, factor))
             #: `lerp_` reads the clipped part only, so the reference cannot chase a spike.
             reference.lerp_(torch.minimum(peak, ceiling), 1.0 - self.decay)
+            reference.copy_(torch.where(empty, peak, reference))
             #: `inf * 0` is `nan`, and a `nan` element multiplies through its whole row.
             #: Clearing after the scale is what makes the cap able to bound an overflow
             #: instead of only shrinking a large but finite gradient.
             grad.mul_(factor.to(grad.dtype)).nan_to_num_(0.0)
         return self.worst
+
+    def capture(self) -> dict[str, Any]:
+        """The buffers a CUDA graph's undo has to restore, by identity."""
+        state: dict[str, Any] = {
+            "scaled": self.scaled,
+            "calls": self.calls,
+            "worst": self.worst,
+            "worst_bits": self.worst_bits,
+        }
+        for name, table in self.tables.items():
+            state[str(name)] = {"ref": table.ref, "seeded": table.seeded}
+        return state
 
     def state(self) -> dict[str, object]:
         """The averages and counters, for a checkpoint that must keep its ceilings."""
@@ -118,11 +232,23 @@ class PerParamClip:
     def load_state(self, values: dict[str, object]) -> None:
         """Restore averages written by `state()`."""
         averages = values.get("average")
-        if not isinstance(averages, list) or len(averages) != len(self.average):
+        if not isinstance(averages, list) or len(averages) != len(self.parameters):
             raise ValueError("gradient clip state does not match this model's parameters")
-        self.average = [
-            None if value is None else value.to(self.parameters[index].device)
-            for index, value in enumerate(averages)
-        ]
+        for index, value in enumerate(averages):
+            slot = self._slots[index]
+            if slot is None:
+                assert value is None, "a parameter that requires grad is floating"
+                continue
+            table = self.tables[slot[0]]
+            assert table.ref is not None and table.seeded is not None
+            if value is None:
+                table.seeded[slot[1]] = 0
+                self._seeded_host[index] = False
+            else:
+                assert isinstance(value, torch.Tensor)
+                table.ref[slot[1]].copy_(value)
+                table.seeded[slot[1]] = 1
+                self._seeded_host[index] = True
         self.scaled.fill_(_as_int(values.get("scaled")))
         self.calls.fill_(_as_int(values.get("calls")))
+        self._grad_ptrs = None
