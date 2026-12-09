@@ -148,6 +148,9 @@ class Trainer:
                     "the CPU path runs fp32; a bf16 shadow there is slower and untested",
                 )
             model = model.to(torch.bfloat16)
+        #: The store's cells are fixed addresses a captured replay writes; size them for
+        #: one window before any optimizer state or checkpoint touches the model.
+        model.prepare_keystore(config.train.batch, config.model.seq_len * config.train.pack_docs)
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
             model.load_state_dict(load(initial).model)
@@ -399,14 +402,22 @@ class Trainer:
                     group["lr"] = group.get("peak_lr", config.train.lr) * fraction
                 lr = optimizer.param_groups[0]["lr"]
             began = time.perf_counter()
+            #: One packed window holds `pack_docs` documents laid end to end; the model
+            #: cuts it at `seq_len`, so the loader reads the wider span.
+            span = config.model.seq_len * config.train.pack_docs
+            #: Ask the kernel for the NEXT step's windows before touching this one. The
+            #: read is the same data either way; only its arrival time changes, so this
+            #: cannot alter the objective and needs no parity gate.
+            if not isinstance(train_bin, SFTBin) and hasattr(train_bin, "prefetch"):
+                nxt = (step + 1) * config.train.accum
+                train_bin.prefetch(
+                    nxt, config.train.batch, span, config.train.seed
+                )
             xs: list[torch.Tensor] = []
             ys: list[torch.Tensor] = []
             masks: list[torch.Tensor] = []
             for micro in range(config.train.accum):
                 window = step * config.train.accum + micro
-                #: One packed window holds `pack_docs` documents laid end to end; the
-                #: model cuts it at `seq_len`, so the loader reads the wider span.
-                span = config.model.seq_len * config.train.pack_docs
                 if isinstance(train_bin, SFTBin):
                     mx, my, mm = train_bin.batch_masked(
                         window, config.train.batch, span, config.train.seed
