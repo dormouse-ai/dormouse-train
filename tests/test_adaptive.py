@@ -422,7 +422,7 @@ def test_a_contractive_loop_damps_every_write() -> None:
 
 
 def test_the_spectral_bound_caps_every_looped_matrix() -> None:
-    """After the projection no weight in the loop has a singular value above the cap."""
+    """After the projection no non-attention weight in the loop is above the cap."""
     from dormouse_train.config import ModelConfig
     from dormouse_train.model.model import DormouseModel
     from dormouse_train.train.spectral import SpectrumBound, spectral_norm
@@ -447,9 +447,86 @@ def test_the_spectral_bound_caps_every_looped_matrix() -> None:
     bound = SpectrumBound(model.blocks[model.loop_start : model.loop_end], target=0.9)
     touched = bound.step()
     assert touched > 0
+    assert bound.modules, "the dense FFN write has to stay in the bound"
     for module in bound.modules:
         if module.weight.shape[0] > 1:
             assert spectral_norm(module.weight) <= 0.9 + 2e-2
+
+
+def test_the_spectral_bound_leaves_the_attention_projections_alone() -> None:
+    """q/k/v/o must stay free: the cap is what flattened the softmax.
+
+    Measured on the 500-step production checkpoint: attention entropy 5.534 against a
+    uniform 5.545, and a prompt swap moved the loss by 0.0 nats. A bound on the
+    attention projections is the one thing that keeps the map uniform.
+    """
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.spectral import SpectrumBound
+
+    model = DormouseModel(
+        ModelConfig(
+            layers=2,
+            d_model=32,
+            n_heads=4,
+            n_kv_heads=2,
+            head_dim=8,
+            d_ffn=64,
+            vocab=32768,
+            seq_len=16,
+            loop_passes=2,
+        )
+    )
+    block = model.blocks[0]
+    attention = [
+        module
+        for module in block.attn.modules()
+        if isinstance(module, torch.nn.Linear) and module.weight.shape[0] > 1
+    ]
+    assert attention, "the test needs a block with attention projections"
+    with torch.no_grad():
+        for module in attention:
+            module.weight.mul_(50.0)
+        before = [module.weight.detach().clone() for module in attention]
+
+    bound = SpectrumBound([block], target=0.9)
+    for module in bound.modules:
+        assert not any(module is item for item in attention), (
+            "an attention projection was collected into the bound"
+        )
+    bound.step()
+
+    for module, original in zip(attention, before, strict=True):
+        assert torch.equal(module.weight, original), "the bound moved an attention projection"
+
+
+def test_the_spectral_bound_keeps_the_kda_decay_and_gate() -> None:
+    """Only q/k/v/o leave the bound; KDA's decay, beta and gate stay inside it."""
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.spectral import SpectrumBound
+
+    model = DormouseModel(
+        ModelConfig(
+            layers=2,
+            d_model=32,
+            n_heads=4,
+            n_kv_heads=2,
+            head_dim=8,
+            d_ffn=64,
+            vocab=32768,
+            seq_len=32,
+            attn_pattern=("kda",),
+            c_lat=16,
+            kda_chunk=16,
+            loop_passes=2,
+        )
+    )
+    block = model.blocks[0]
+    bound = SpectrumBound([block], target=0.9)
+    claimed = {name for name, module in block.attn.named_modules() if module in bound.modules}
+    assert {"a_down", "a_up", "beta", "gate"} <= claimed
+    assert not {"q_lat", "q_up", "kv_lat", "kv_up", "proj"} & claimed
 
 
 def test_the_spectral_bound_scales_the_ternary_read() -> None:
@@ -477,7 +554,7 @@ def test_the_spectral_bound_scales_the_ternary_read() -> None:
         )
     )
     block = model.blocks[0]
-    linear = next(m for m in block.modules() if isinstance(m, quant.NativeTernaryLinear))
+    linear = next(m for m in block.mlp.modules() if isinstance(m, quant.NativeTernaryLinear))
     with torch.no_grad():
         linear.weight.mul_(30.0)
         #: The shadow alone is invisible to the forward (a ternary code is scale-free);
@@ -564,6 +641,44 @@ def test_a_pure_loop_replaces_the_state() -> None:
     ids = torch.randint(0, 1000, (1, 16))
     with torch.no_grad():
         assert pure(ids, None).shape == residual(ids, None).shape
+
+
+def test_the_loop_anchor_restores_an_input_term() -> None:
+    """A damped pass must differ from the pure map and learn its convex weight."""
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    base = dict(
+        layers=4,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=8,
+        d_ffn=64,
+        vocab=32768,
+        seq_len=16,
+        loop_passes=3,
+        loop_no_skip=True,
+        loop_form="pure",
+    )
+    torch.manual_seed(0)
+    plain = DormouseModel(ModelConfig(**base)).eval()
+    torch.manual_seed(0)
+    anchored = DormouseModel(ModelConfig(**base, loop_anchor=0.1)).eval()
+    assert anchored.loop_anchor is not None
+    assert torch.allclose(torch.sigmoid(anchored.loop_anchor), torch.full((2,), 0.1), atol=1e-6)
+    plain.load_state_dict(anchored.state_dict(), strict=False)
+    ids = torch.randint(0, 1000, (1, 16))
+    with torch.no_grad():
+        assert not torch.allclose(plain(ids, None), anchored(ids, None))
+    anchored.train()
+    x = torch.randint(0, 1000, (1, 16))
+    y = torch.randint(0, 1000, (1, 16))
+    anchored.loss(x, y).backward()
+    assert anchored.loop_anchor.grad is not None
+    assert float(anchored.loop_anchor.grad.abs().sum()) > 0.0
 
 
 def test_the_residual_stop_skips_a_converged_pass() -> None:

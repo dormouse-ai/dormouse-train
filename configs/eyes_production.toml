@@ -1,0 +1,63 @@
+# production.toml, from scratch, for the eyes experiment.
+# One change against production: the spectral bound no longer collects q/k/v/o
+# (train/spectral.py), so attention is free while the FFN factors and the KDA decay,
+# beta and gate stay capped at 0.9.
+# pack_docs is 1 instead of 4: the shared card carries up to 12.8 GiB of co-tenant training
+# and a captured 4-document step peaks at 7.5 GiB. One document keeps the step under
+# 1.5 GiB; 5 000 steps still read 10.2M tokens, 2.5x the 500-step baseline.
+[model]
+embed_rank = 128
+layers = 3
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+activation_store = "fp4"
+ffn_tsct_rank = 256
+loop_passes = 6
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_no_skip = true
+loop_form = "pure"
+loop_pure_norm = true
+loop_spectral = 0.9
+delta_experts = 32
+delta_rank = 32
+loop_loss_weight = 0.0
+loop_agree_stop = 1.0
+loop_scan = false
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 1
+lr = 2.5e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/eyes"
+eval_batches = 8
+eval_every = 100
+ckpt_every = 250
+grad_clip = 1.0
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = true
+pack_docs = 1
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.995
+weight_average_start = 0.5
