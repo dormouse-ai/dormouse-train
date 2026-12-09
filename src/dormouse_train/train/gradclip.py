@@ -117,7 +117,10 @@ class PerParamClip:
                 continue
             table = self.tables[slot[0]]
             assert table.ref is not None and table.seeded is not None
-            seeded = bool(table.seeded[slot[1]])
+            #: The loop path keeps its copy on the host: a captured graph cannot run the
+            #: `fill_` that would tell it a reference exists after the capture restored
+            #: the device flags to zero.
+            seeded = bool(table.seeded[slot[1]]) if self._fused else self._seeded_host[index]
             out.append(table.ref[slot[1]] if seeded else None)
         return out
 
