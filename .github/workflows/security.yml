@@ -1,0 +1,46 @@
+name: security
+
+# A dependency, a shell command or a token is a trust boundary. This runs on a schedule
+# rather than only on a diff, because a vulnerability appears without anyone pushing.
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  codeql:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: python
+      - uses: github/codeql-action/analyze@v3
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: no secret pattern in the tree
+        run: |
+          set -eu
+          # the shapes that have leaked into ML repos: a provider key, a github token, a private key
+          if grep -rInE '(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' \
+               --include='*.py' --include='*.toml' --include='*.json' --include='*.yml' --include='*.md' . \
+               | grep -v 'tools/security\|\.github/workflows/security'; then
+            echo "a secret-shaped string is in the tree"; exit 1
+          fi
+          echo "clean"
+      - name: no absolute home path committed
+        run: |
+          if grep -rIn '/home/sehaxe' --include='*.py' --include='*.toml' --include='*.json' . \
+               | grep -v 'runs/\|/research/\|\.github/workflows/security'; then
+            echo "an absolute home path is committed: it will break another machine"; exit 1
+          fi
+          echo "clean"

@@ -1,0 +1,57 @@
+name: triage
+
+# Anomaly closes AI-slop pull requests with a machine rather than an argument, and checks
+# that a PR states what it changes, why, and what proves it. This does the same.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  standards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const body = (context.payload.pull_request.body || '').trim();
+            const title = context.payload.pull_request.title || '';
+            const problems = [];
+
+            if (body.length < 120) problems.push('description is under 120 characters: say what changed and why');
+            if (!/##\s*Evidence/i.test(body)) problems.push('missing the **Evidence** section: paste the command and its output');
+            if (!/##\s*What/i.test(body)) problems.push('missing the **What** section');
+            if (title.length < 12) problems.push('title is too short to describe the change');
+            if (/^(wip|fix|update|changes|stuff)$/i.test(title)) problems.push('title says nothing about the change');
+
+            // the slop signal: a huge diff with no tests and no evidence
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              ...context.repo, pull_number: context.payload.pull_request.number, per_page: 100
+            });
+            const touched = files.reduce((n, f) => n + f.additions + f.deletions, 0);
+            const hasTest = files.some(f => /(^|\/)tests?\//.test(f.filename) || /test_.*\.py$/.test(f.filename));
+            const hasSource = files.some(f => /\.py$/.test(f.filename) && !/tests?\//.test(f.filename));
+            if (hasSource && !hasTest && touched > 200) {
+              problems.push('changes more than 200 lines of source with no test')
+            }
+
+            const marker = '<!-- dormouse-triage -->';
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...context.repo, issue_number: context.payload.pull_request.number
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+
+            if (!problems.length) {
+              if (existing) await github.rest.issues.deleteComment({...context.repo, comment_id: existing.id});
+              return;
+            }
+            const text = `${marker}\nThis pull request does not meet the merge gate yet:\n\n${problems.map(p => `- ${p}`).join('\n')}\n\nSee \`.github/pull_request_template.md\`.`;
+            if (existing) {
+              await github.rest.issues.updateComment({...context.repo, comment_id: existing.id, body: text});
+            } else {
+              await github.rest.issues.createComment({...context.repo, issue_number: context.payload.pull_request.number, body: text});
+            }
