@@ -1,24 +1,23 @@
 """A compressed key/value store over every token in the window.
 
-The tape holds a fixed bank of cells and addresses it softly; this holds one cell per
-token and addresses it by top-k. The difference is the point: at 256k tokens the state
-is 2 MB against 943 KB of text, so capacity is not the limit, averaging is. A store
-that keeps every key can read the one token the query asks for instead of a weighted
-average of the window.
+The tape addresses a fixed bank softly; this stores one cell per token and addresses it
+by top-k. At 256k tokens the state is 2 MB against 943 KB of text, so capacity is not
+the limit, averaging is: a full key set reads the token the query asks for.
 
 Keys and values are quantised to `bits` per dimension before they are written, with a
 straight-through estimator in training, so the read is trained through the encoding it
-will ship with rather than bolted onto fp32. The packed size is reported by `budget`;
-the training tensors are fp32 because autograd needs them, and that is why the budget
-is arithmetic, not `tensor.nbytes`.
+will ship with. The packed size is reported by `budget`; the training tensors are fp32
+because autograd needs them, so the budget is arithmetic, not `tensor.nbytes`.
 
     store = KeyStore(768, bits=4)
-    store.reset(batch=1, device=torch.device("cpu"))
-    store.write(hidden)                       # h [batch, tokens, 768]
-    read = store.read(hidden[:, -1:])         # [batch, 1, 768]
+    store.reset(1, torch.device("cpu"), tokens=hidden.shape[1])
+    store.write(hidden); read = store.read(hidden[:, -1:])  # h [batch, tokens, 768]
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
 
 import torch
 from dormouse_core.counters import Counters
@@ -40,11 +39,26 @@ def causal_ngram(e: torch.Tensor, window: int = 4) -> torch.Tensor:
     This is the address the retrieval experiment measured: the causal 4-gram.
     """
     pad = nn.functional.pad(e, (0, 0, window - 1, 0), mode="replicate")
-    return sum(pad[:, i : i + e.shape[1]] for i in range(window)) / window
+    total = pad[:, 0 : e.shape[1]]
+    for index in range(1, window):
+        total = total + pad[:, index : index + e.shape[1]]
+    return total / window
 
 
 class KeyStore(nn.Module):
     """One layer's keys and values for every token, packed at `bits` per dimension."""
+
+    #: Registered buffers, declared for the type checker: `register_buffer` gives mypy
+    #: no static type, and a slice assignment then reads as a Module operand.
+    cells_key: torch.Tensor
+    cells_value: torch.Tensor
+    key_scale: torch.Tensor
+    value_scale: torch.Tensor
+    written: torch.Tensor
+    gate_stat: torch.Tensor
+    gate_grad: torch.Tensor
+    last_gate: torch.Tensor
+    last_read: torch.Tensor
 
     def __init__(
         self,
@@ -84,62 +98,125 @@ class KeyStore(nn.Module):
         nn.init.zeros_(self.gate.weight)
         nn.init.zeros_(self.gate.bias)
         self.temperature = nn.Parameter(torch.tensor(16.0))
-        self._keys: list[torch.Tensor] = []
-        self._values: list[torch.Tensor] = []
-        self._tokens = 0
+        #: THE CELLS ARE BUFFERS, NOT A PYTHON LIST: a captured graph replays fixed
+        #: addresses, and a list grown in the forward points Python at tensors the replay
+        #: can never see. `prepare` sizes one cell per window token; a write is a slice.
+        #: Persistent, because they are the store's contents and a checkpoint must keep them.
+        self.register_buffer("cells_key", torch.zeros(0, 0, key_dim), persistent=True)
+        self.register_buffer("cells_value", torch.zeros(0, 0, value_dim), persistent=True)
+        #: The per-cell quantiser scale the write used, recorded beside the cell so a
+        #: packed export does not have to recompute it from a tensor it no longer has.
+        self.register_buffer("key_scale", torch.zeros(0, 0, 1), persistent=True)
+        self.register_buffer("value_scale", torch.zeros(0, 0, 1), persistent=True)
+        #: How many cells are written. A tensor so a replay carries the count, and
+        #: persistent so a reload knows where `read` starts without the host list.
+        self.register_buffer("written", torch.zeros((), dtype=torch.int64), persistent=True)
+        #: The gate's running sum, squared sum and sample count, on the device. The
+        #: eager code did `float(values.sum())` inside the forward, which is a hard
+        #: capture failure; the trainer reads this once per step, after the replay.
+        self.register_buffer("gate_stat", torch.zeros(3, dtype=torch.float32), persistent=False)
+        #: Raw gradient norm of the gate weight, written in place for the same reason.
+        self.register_buffer("gate_grad", torch.zeros((), dtype=torch.float32), persistent=False)
+        self.last_gate_grad: torch.Tensor | None = None
+        self.gate.weight.register_hook(self._record_gate_grad)  # type: ignore[no-untyped-call]
         #: The last read's scaled scores `[batch, queries, cells]`, kept for a
         #: retrieval auxiliary loss and for diagnostics; it is not state.
         self.last_scores: torch.Tensor | None = None
-        #: The last read's gate `[batch, queries, 1]`, detached. A store whose gate
-        #: cannot be read is a store whose contribution cannot be reported.
-        self.last_gate: torch.Tensor | None = None
-        #: Raw gradient norm of the gate weight, captured before any clipping.
-        self.last_gate_grad: torch.Tensor | None = None
-        self.gate.weight.register_hook(self._record_gate_grad)
-        self._gate_sum = 0.0
-        self._gate_sumsq = 0.0
-        self._gate_count = 0
+        #: The last read's gate and output, written in place at a fixed address. A
+        #: store whose gate cannot be read is a store whose contribution cannot be
+        #: reported, and a rebind here would leave a replay writing an orphan.
+        self.register_buffer("last_gate", torch.zeros(0, 0, 1), persistent=False)
+        self.register_buffer("last_read", torch.zeros(0, 0, width), persistent=False)
+        #: The Python append position: a host int, because every slice index is a host
+        #: value. A capture freezes it and a replay reuses the same slice, which is right
+        #: for a fixed window. `_last_key`/`_last_value` are the same window with the
+        #: straight-through gradient; the read uses those, and a graph pool keeps their
+        #: addresses stable across replays.
+        self._cursor = 0
+        self._last_key: torch.Tensor | None = None
+        self._last_value: torch.Tensor | None = None
+        #: What one capture body reported. A replay runs the kernels but not the
+        #: Python that calls `counters.count`; `GraphStep.step` reports these instead.
+        self.replayed_reads = 0
+        self.replayed_writes = 0
+        #: Debug evidence that the captured region never asked for new storage.
+        self.builds = 0
 
     # ---------------------------------------------------------------- diagnostics
     def _record_gate_grad(self, grad: torch.Tensor) -> torch.Tensor:
-        """Keep the gate's raw gradient norm, before clip_grad_norm_ scales it."""
-        self.last_gate_grad = grad.detach().norm()
+        """Write the gate's raw gradient norm into a fixed buffer, before clipping."""
+        with torch.no_grad():
+            self._ensure_stats(grad.device)
+            self.gate_grad.copy_(grad.detach().float().norm())
+        self.last_gate_grad = self.gate_grad
         return grad
+
+    def _ensure_stats(self, device: torch.device) -> None:
+        """Keep the step statistic in fp32: a bf16 cast buffer would round the sum."""
+        if self.gate_stat.dtype != torch.float32 or self.gate_stat.device != device:
+            if self._capturing():
+                raise RuntimeError(
+                    "keystore gate statistic was not prepared for this device; "
+                    "call prepare_keystore before capture"
+                )
+            self.gate_stat = torch.zeros(3, dtype=torch.float32, device=device)
+            self.builds += 1
+        if self.gate_grad.dtype != torch.float32 or self.gate_grad.device != device:
+            if self._capturing():
+                raise RuntimeError(
+                    "keystore gate gradient buffer was not prepared for this device; "
+                    "call prepare_keystore before capture"
+                )
+            self.gate_grad = torch.zeros((), dtype=torch.float32, device=device)
+            self.builds += 1
 
     def _record_gate(self, gate: torch.Tensor) -> None:
         """Accumulate the gate mean and spread across every read since the reset."""
         with torch.no_grad():
-            values = gate.detach().to(torch.float32)
-            self._gate_sum += float(values.sum())
-            self._gate_sumsq += float((values * values).sum())
-            self._gate_count += values.numel()
+            self._ensure_stats(gate.device)
+            values = gate.detach().float()
+            self.gate_stat[0].add_(values.sum())
+            self.gate_stat[1].add_((values * values).sum())
+            self.gate_stat[2].add_(float(values.numel()))
 
     def reset_gate_stats(self) -> None:
         """Start a new gate measurement, one training step or one eval pass."""
-        self._gate_sum = 0.0
-        self._gate_sumsq = 0.0
-        self._gate_count = 0
+        self._ensure_stats(self.gate_stat.device)
+        self.gate_stat.zero_()
 
     def gate_stats(self) -> dict[str, float]:
-        """The gate's mean, standard deviation and samples over the last interval."""
-        if self._gate_count == 0:
+        """The gate's mean, standard deviation and samples over the last interval.
+
+        ONE DEVICE READ PER STEP. This is the eager tail the journal reads after the
+        replay; the forward itself never synchronises.
+        """
+        total, total_sq, count = self.gate_stat.tolist()
+        if count == 0:
             return {"mean": float("nan"), "std": float("nan"), "count": 0.0}
-        mean = self._gate_sum / self._gate_count
-        var = max(self._gate_sumsq / self._gate_count - mean * mean, 0.0)
-        return {"mean": mean, "std": var**0.5, "count": float(self._gate_count)}
+        mean = total / count
+        var = max(total_sq / count - mean * mean, 0.0)
+        return {"mean": mean, "std": var**0.5, "count": count}
 
     # ---------------------------------------------------------------- encoding
     @staticmethod
-    def _symmetric(x: torch.Tensor, bits: int) -> torch.Tensor:
+    def _symmetric(
+        x: torch.Tensor, bits: int, scale_out: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """Per-token symmetric quantisation with a straight-through forward.
 
         Two bits means the three levels -1, 0, 1: the honest encoding, not four levels
         bought by a learned zero point that normalisation would then have to undo.
+        The compute stays in `x`'s dtype, exactly as the eager path did; `scale_out`
+        only records the scale the write used, and must not change the arithmetic.
         """
         if bits >= 16:
+            if scale_out is not None:
+                scale_out.fill_(1.0)
             return x
         qmax = float(2 ** (bits - 1) - 1)
         scale = x.detach().abs().amax(dim=-1, keepdim=True).clamp_min(1e-8) / qmax
+        if scale_out is not None:
+            scale_out.copy_(scale)
         code = (x / scale).round().clamp(-qmax, qmax)
         return x + (code * scale - x).detach()
 
@@ -166,24 +243,140 @@ class KeyStore(nn.Module):
         return codes + int(qmax)
 
     # ---------------------------------------------------------------- writing
-    def reset(self, batch: int, device: torch.device, dtype: torch.dtype = torch.float32) -> None:
-        """Drop the window's cells; the bank is per-document, not per-run."""
-        del batch, device, dtype
-        self._keys = []
-        self._values = []
-        self._tokens = 0
+    def _capturing(self) -> bool:
+        """True while a CUDA graph is recording: a reallocation here is a capture failure."""
+        return (
+            torch.cuda.is_available()
+            and torch.cuda.is_initialized()  # type: ignore[no-untyped-call]
+            and torch.cuda.is_current_stream_capturing()
+        )
+
+    def _reserve(
+        self,
+        batch: int,
+        tokens: int,
+        *,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ) -> None:
+        """Size the cell buffers for `batch` rows of `tokens` cells, keeping contents.
+
+        Never called inside a capture: a replay holds the address the capture recorded.
+        """
+        if batch < 1 or tokens < 1:
+            return
+        current = self.cells_key
+        target = device if device is not None else current.device
+        storage = dtype if dtype is not None else (current.dtype if current.numel() else None)
+        if storage is None:
+            storage = next(self.parameters()).dtype
+        fits = (
+            current.dim() == 3
+            and current.shape[0] == batch
+            and current.shape[1] >= tokens
+            and current.device == target
+            and (dtype is None or current.dtype == dtype)
+        )
+        if fits:
+            return
+        if self._capturing():
+            raise RuntimeError(
+                f"keystore holds batch={current.shape[0] if current.dim() == 3 else 0} "
+                f"tokens={current.shape[1] if current.dim() == 3 else 0}, the capture asked "
+                f"batch={batch} tokens={tokens}; call prepare_keystore before capture"
+            )
+        capacity = max(tokens, int(current.shape[1]) if current.dim() == 3 else 0)
+        cells_key = torch.zeros(batch, capacity, self.key_dim, device=target, dtype=storage)
+        cells_value = torch.zeros(batch, capacity, self.value_dim, device=target, dtype=storage)
+        key_scale = torch.zeros(batch, capacity, 1, device=target, dtype=storage)
+        value_scale = torch.zeros(batch, capacity, 1, device=target, dtype=storage)
+        if current.numel() and current.dim() == 3:
+            rows = min(batch, int(current.shape[0]))
+            cols = min(capacity, int(current.shape[1]))
+            cells_key[:rows, :cols].copy_(current[:rows, :cols])
+            cells_value[:rows, :cols].copy_(self.cells_value[:rows, :cols])
+            key_scale[:rows, :cols].copy_(self.key_scale[:rows, :cols])
+            value_scale[:rows, :cols].copy_(self.value_scale[:rows, :cols])
+        self.cells_key = cells_key
+        self.cells_value = cells_value
+        self.key_scale = key_scale
+        self.value_scale = value_scale
+        self.builds += 1
+
+    def _reserve_diag(
+        self, batch: int, queries: int, *, device: torch.device, dtype: torch.dtype
+    ) -> None:
+        """Size the two diagnostic outputs to a read's query count, once."""
+        gate = self.last_gate
+        out = self.last_read
+        if (
+            gate.dim() == 3
+            and gate.shape[0] == batch
+            and gate.shape[1] >= queries
+            and gate.device == device
+            and out.dim() == 3
+            and out.shape[0] == batch
+            and out.shape[1] >= queries
+            and out.device == device
+        ):
+            return
+        if self._capturing():
+            raise RuntimeError(
+                f"read diagnostics hold {gate.shape[1] if gate.dim() == 3 else 0} queries, "
+                f"the capture asked for {queries}; call prepare_keystore first"
+            )
+        capacity = max(queries, int(gate.shape[1]) if gate.dim() == 3 else 0)
+        self.last_gate = torch.zeros(batch, capacity, 1, device=device, dtype=dtype)
+        self.last_read = torch.zeros(batch, capacity, self.width, device=device, dtype=dtype)
+        self.builds += 1
+
+    def prepare(
+        self,
+        batch: int,
+        tokens: int,
+        *,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ) -> None:
+        """Allocate every buffer one forward needs, before any capture starts.
+
+        `tokens` is the window the forward writes and reads; `GraphStep` and the trainer
+        call this so a replay only writes slices of state that already exists.
+        """
+        target = device if device is not None else self.cells_key.device
+        storage = dtype if dtype is not None else next(self.parameters()).dtype
+        self._reserve(batch, tokens, device=target, dtype=storage)
+        self._reserve_diag(batch, tokens, device=target, dtype=storage)
+        self._ensure_stats(target)
+
+    def reset(
+        self,
+        batch: int,
+        device: torch.device,
+        dtype: torch.dtype = torch.float32,
+        tokens: int | None = None,
+    ) -> None:
+        """Drop the window's cells; the bank is per-document, not per-run.
+
+        `tokens` is a size hint. Growth is refused during capture; an eager path may
+        grow and keeps the cells written so far.
+        """
+        if tokens is not None:
+            self._reserve(batch, tokens, device=device, dtype=None)
+        self._cursor = 0
+        self._last_key = None
+        self._last_value = None
+        self.written.zero_()
 
     @property
     def tokens(self) -> int:
         """How many cells the current window holds."""
-        return self._tokens
+        return self._cursor
 
     def write(self, hidden: torch.Tensor, counters: Counters | None = None) -> int:
         """Append one slice's keys and values, quantised, and return the cell count.
 
-        Under `torch.no_grad` the cell is a plain buffer. With grad enabled the
-        quantiser's straight-through path keeps the encoder's gradient alive, because a
-        store whose keys are a frozen random projection is not trained into the model.
+        With grad enabled the straight-through path keeps the encoder's gradient alive.
         """
         return self.write_pair(hidden, hidden, counters)
 
@@ -195,29 +388,77 @@ class KeyStore(nn.Module):
     ) -> int:
         """Append keys and values that need not come from the same tensor.
 
-        A local n-gram key and a next-token value are different views of the stream; a
-        store that forced both through one input could not express that.
+        A local n-gram key and a next-token value are different views of the stream.
         """
         if keys_in.dim() != 3 or keys_in.shape != values_in.shape:
             raise ValueError(
                 f"write_pair expects equal [batch, tokens, width], got "
                 f"{tuple(keys_in.shape)} and {tuple(values_in.shape)}"
             )
+        n = int(keys_in.shape[1])
+        self._reserve(
+            int(keys_in.shape[0]),
+            self._cursor + n,
+            device=keys_in.device,
+            dtype=None,
+        )
+        end = self._cursor + n
         if torch.is_grad_enabled():
-            keys = self._symmetric(self.key_proj(keys_in), self.bits)
-            values = self._symmetric(self.value_proj(values_in), self.bits)
+            keys = self._symmetric(
+                self.key_proj(keys_in), self.bits, self.key_scale[:, self._cursor : end]
+            )
+            values = self._symmetric(
+                self.value_proj(values_in), self.bits, self.value_scale[:, self._cursor : end]
+            )
         else:
             with torch.no_grad():
-                keys = self._symmetric(self.key_proj(keys_in), self.bits)
-                values = self._symmetric(self.value_proj(values_in), self.bits)
-        self._keys.append(keys)
-        self._values.append(values)
-        self._tokens += int(keys_in.shape[1])
+                keys = self._symmetric(
+                    self.key_proj(keys_in), self.bits, self.key_scale[:, self._cursor : end]
+                )
+                values = self._symmetric(
+                    self.value_proj(values_in), self.bits, self.value_scale[:, self._cursor : end]
+                )
+        self.cells_key[:, self._cursor : end].copy_(keys.detach())
+        self.cells_value[:, self._cursor : end].copy_(values.detach())
+        self._last_key = keys
+        self._last_value = values
+        self._cursor = end
+        self.written.fill_(self._cursor)
+        self.replayed_writes = n
         if counters is not None:
-            counters.count("keystore_write", int(keys_in.shape[1]))
-        return self._tokens
+            counters.count("keystore_write", n)
+        return self._cursor
 
     # ---------------------------------------------------------------- reading
+    def _cells(self, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
+        """The written cells as fixed-buffer slices; the transient keeps its gradient.
+
+        The read uses the write's own dtype: casting to the residual stream's fp32 would
+        run the read in a different precision than the eager path did.
+        """
+        count = self._cursor
+        if count == 0:
+            raise ValueError("read before any write: the window has no cells")
+        #: One write covers the window on the pretrain path, and its tensor still
+        #: carries the encoder's gradient. It is used as written: casting it to the
+        #: stream's dtype would run the read in a different precision than the eager
+        #: path did (the residual stream is fp32 while the quantiser ran under autocast).
+        if self._last_key is not None and self._last_key.shape[1] == count:
+            assert self._last_value is not None
+            return self._last_key, self._last_value
+        keys = self.cells_key[:, :count]
+        values = self.cells_value[:, :count]
+        if keys.dtype != dtype:
+            keys = keys.to(dtype)
+            values = values.to(dtype)
+        return keys, values
+
+    def _record_read(self, gate: torch.Tensor, out: torch.Tensor, queries: int) -> None:
+        """Write the gate and the read's output into fixed diagnostic buffers."""
+        self._reserve_diag(int(out.shape[0]), queries, device=out.device, dtype=out.dtype)
+        self.last_gate[:, :queries].copy_(gate.detach())
+        self.last_read[:, :queries].copy_(out.detach())
+
     def read(
         self,
         query: torch.Tensor,
@@ -227,15 +468,11 @@ class KeyStore(nn.Module):
     ) -> torch.Tensor:
         """Top-k read `[batch, 1, width]` for a query `[batch, 1, width]`.
 
-        `exclude_last` masks the cells written last: those are the question's own
-        tokens, and a key that is the query is a self-match, not retrieval.
+        `exclude_last` masks the cells written last: those are the question's own tokens.
         """
-        if not self._keys:
-            raise ValueError("read before any write: the window has no cells")
         if query.dim() == 2:
             query = query.unsqueeze(1)
-        keys = torch.cat(self._keys, dim=1)
-        values = torch.cat(self._values, dim=1)
+        keys, values = self._cells(query.dtype)
         q_in = self.query_proj(query)
         if self.quantize_query:
             q_in = self._symmetric(q_in, self.bits)
@@ -250,17 +487,16 @@ class KeyStore(nn.Module):
         top = scores.topk(cells, dim=-1)
         weights = torch.softmax(top.values, dim=-1)
         batch, queries, picked_cells = top.indices.shape
-        index = top.indices.reshape(batch, queries * picked_cells, 1).expand(
-            -1, -1, self.value_dim
-        )
+        index = top.indices.reshape(batch, queries * picked_cells, 1).expand(-1, -1, self.value_dim)
         picked: torch.Tensor = torch.gather(values, 1, index).reshape(
             batch, queries, picked_cells, self.value_dim
         )
         read = (weights.unsqueeze(-1) * picked).sum(dim=2)
         gate = torch.sigmoid(self.gate(query))
-        self.last_gate = gate.detach()
         self._record_gate(gate)
         out: torch.Tensor = gate * self.out_proj(read)
+        self._record_read(gate, out, queries)
+        self.replayed_reads = int(query.shape[1])
         if counters is not None:
             counters.count("keystore_read", int(query.shape[1]))
         return out
@@ -275,15 +511,11 @@ class KeyStore(nn.Module):
         """A soft read over every cell, for training only.
 
         Hard top-k removes every unselected cell from the graph, so a query that starts
-        on the wrong cell can never learn to move: the correct cell's score receives no
-        gradient. Attention is trained soft and read sparsely; this is that split.
+        on the wrong cell can never learn to move; this keeps every cell in the graph.
         """
-        if not self._keys:
-            raise ValueError("read_soft before any write: the window has no cells")
         if query.dim() == 2:
             query = query.unsqueeze(1)
-        keys = torch.cat(self._keys, dim=1)
-        values = torch.cat(self._values, dim=1)
+        keys, values = self._cells(query.dtype)
         q_in = self.query_proj(query)
         if self.quantize_query:
             q_in = self._symmetric(q_in, self.bits)
@@ -297,6 +529,7 @@ class KeyStore(nn.Module):
         weights = torch.softmax(scores, dim=-1)
         read = torch.einsum("bot,btd->bod", weights, values)
         out: torch.Tensor = torch.sigmoid(self.gate(query)) * self.out_proj(read)
+        self.replayed_reads = int(query.shape[1])
         if counters is not None:
             counters.count("keystore_read", int(query.shape[1]))
         return out
@@ -315,7 +548,7 @@ class KeyStore(nn.Module):
         other positions are the store's contents and must stay untouched.
         """
         if first:
-            self.reset(hidden.shape[0], hidden.device, hidden.dtype)
+            self.reset(hidden.shape[0], hidden.device, hidden.dtype, tokens=int(hidden.shape[1]))
         self.write(hidden, counters)
         if not final:
             return hidden
@@ -327,15 +560,10 @@ class KeyStore(nn.Module):
     def read_all(self, hidden: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
         """Causal top-k read at every position, `[batch, tokens, width]`.
 
-        This is the language-model use: every position may query the cells written
-        before it. It is O(tokens^2) in scores, so it is a 2k measurement, not a 256k
-        forward; the decode path reads one query at a time with `read`.
+        Every position queries the cells written before it; this is O(tokens^2).
         """
-        if not self._keys:
-            raise ValueError("read_all before any write: the window has no cells")
-        keys = torch.cat(self._keys, dim=1)
-        values = torch.cat(self._values, dim=1)
         n = int(hidden.shape[1])
+        keys, values = self._cells(hidden.dtype)
         if keys.shape[1] < n:
             raise ValueError(
                 f"read_all has {keys.shape[1]} cells for {n} queries; write the prefix first"
@@ -357,28 +585,63 @@ class KeyStore(nn.Module):
         has_history = (index > 0).to(weights.dtype)[None, :, None]
         weights = weights * has_history
         batch, queries, picked_cells = top.indices.shape
-        index = top.indices.reshape(batch, queries * picked_cells, 1).expand(
-            -1, -1, self.value_dim
-        )
+        index = top.indices.reshape(batch, queries * picked_cells, 1).expand(-1, -1, self.value_dim)
         picked: torch.Tensor = torch.gather(values[:, :n], 1, index).reshape(
             batch, queries, picked_cells, self.value_dim
         )
         read = (weights.unsqueeze(-1) * picked).sum(dim=2)
         gate = torch.sigmoid(self.gate(hidden))
-        self.last_gate = gate.detach()
         self._record_gate(gate)
         out: torch.Tensor = gate * self.out_proj(read)
+        self._record_read(gate, out, n)
+        self.replayed_reads = n
         if counters is not None:
             counters.count("keystore_read", n)
         return out
+
+    # ---------------------------------------------------------------- checkpoint
+    def _load_from_state_dict(
+        self,
+        state_dict: Mapping[str, Any],
+        prefix: str,
+        local_metadata: dict[str, Any],
+        strict: bool,
+        missing_keys: list[str],
+        unexpected_keys: list[str],
+        error_msgs: list[str],
+    ) -> None:
+        """Size the cells to the checkpoint's window before loading them.
+
+        The saved cells carry the window and append count; a fresh model has none, so the
+        buffers come from the saved shape. An old checkpoint with no store state loads:
+        its missing cell keys are filtered.
+        """
+        saved = state_dict.get(prefix + "cells_key")
+        store_names = ("cells_key", "cells_value", "key_scale", "value_scale", "written")
+        if isinstance(saved, torch.Tensor) and saved.dim() == 3 and saved.numel():
+            self._reserve(
+                int(saved.shape[0]),
+                int(saved.shape[1]),
+                device=self.cells_key.device,
+                dtype=saved.dtype,
+            )
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+        if isinstance(saved, torch.Tensor):
+            #: Host-side and outside any capture: a checkpoint load may synchronise.
+            self._cursor = int(self.written)
+        else:
+            for name in store_names:
+                full = prefix + name
+                if full in missing_keys:
+                    missing_keys.remove(full)
 
     # ---------------------------------------------------------------- accounting
     def budget(self, tokens: int) -> dict[str, float]:
         """Packed bytes and the per-token flops of one read over `tokens` cells.
 
-        Key bytes: `key_dim * bits` plus one fp16 scale per cell. Value bytes: the
-        same. Flops count the score (one MAC per key per dimension), the top-k scan,
-        and the gathered value sum.
+        Key bytes: `key_dim * bits` plus one fp16 scale per cell; values the same.
         """
         key_bits = self.key_dim * self.bits + _ZERO_BITS
         value_bits = self.value_dim * self.bits + _ZERO_BITS

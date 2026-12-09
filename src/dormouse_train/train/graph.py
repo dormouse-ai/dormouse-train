@@ -234,6 +234,13 @@ class GraphStep:
         #: saved-tensor store is entered here, so a replay re-packs its own graph.
         self.hooks = hooks or contextlib.nullcontext
         self.param_clip = param_clip
+        #: The keystore's cells and gate statistic are state at fixed addresses: a graph
+        #: cannot grow a cell buffer or read the gate on the host. Size every buffer for
+        #: this window before the warmups, so the captured body only writes slices. A packed
+        #: window is `docs` documents on the store's batch axis, one seq_len each.
+        if model.keystore is not None:
+            docs = max(seq_len // model.config.seq_len, 1)
+            model.prepare_keystore(batch * docs, model.config.seq_len)
         #: The STE count is a python side effect of backward, which a replay does not
         #: run; one capture body measures the exact number a replay performs, so the
         #: report stays honest without pretending the replay incremented anything.
@@ -380,8 +387,15 @@ class GraphStep:
         #: them first is the difference between a 256 MiB shortfall and a capture at the
         #: 1.6B shape with other jobs on the card.
         torch.cuda.empty_cache()
+        store_builds = self.model.keystore.builds if self.model.keystore is not None else 0
         with torch.cuda.graph(self.graph):
             self._body()
+        if self.model.keystore is not None and self.model.keystore.builds != store_builds:
+            raise LoudError(
+                "the keystore allocated state inside the captured region",
+                "a graph replays fixed addresses; size the cells with prepare_keystore "
+                "before capture, or the replay will read the buffer it captured once",
+            )
         self.ste_per_replay = take_ste_backward()
         self.codes_per_replay = self._code_builds
         self.lowbit_per_replay = {
@@ -465,6 +479,11 @@ class GraphStep:
             counters.count("bwd", self.tokens)
             counters.count("clip")
             counters.count("graph_replay")
+            if self.model.keystore is not None:
+                #: The capture body ran the store's Python once; a replay runs its
+                #: kernels but not the `counters.count` calls. Report what one body did.
+                counters.count("keystore_read", self.model.keystore.replayed_reads)
+                counters.count("keystore_write", self.model.keystore.replayed_writes)
             if self.model.grad_checkpoint:
                 #: A scan checkpoints every block of every slice, not the stack once.
                 blocks = self.model.config.layers

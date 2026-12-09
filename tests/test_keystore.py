@@ -106,3 +106,46 @@ def test_write_and_read_report_through_counters() -> None:
     store.read(torch.randn(1, 1, 32), counters=counters)
     assert counters.counts["keystore_write"] == 16
     assert counters.counts["keystore_read"] == 1
+
+
+def test_a_state_dict_round_trip_restores_the_cells_and_the_read() -> None:
+    """The store's contents are state; a reload that drops them reads an empty window.
+
+    This is the slot-memory defect again: a non-persistent buffer vanishes on reload and
+    the model still runs, silently reading zeros. The cells, their scales and the append
+    count must come back, and the same query must return the same value.
+    """
+    torch.manual_seed(3)
+    store = KeyStore(32, key_dim=8, value_dim=8, bits=4)
+    store.prepare(2, 12)
+    store.reset(2, torch.device("cpu"), torch.float32, tokens=12)
+    hidden = torch.randn(2, 12, 32)
+    store.write(hidden)
+    before = store.read(hidden[:, -1:]).clone()
+
+    restored = KeyStore(32, key_dim=8, value_dim=8, bits=4)
+    missing = restored.load_state_dict(store.state_dict())
+    assert missing.missing_keys == []
+    assert restored.tokens == 12
+    after = restored.read(hidden[:, -1:]).clone()
+    assert torch.equal(before, after)
+    assert torch.equal(restored.cells_key, store.cells_key)
+
+
+def test_a_prepared_forward_reuses_every_state_address() -> None:
+    """A captured replay holds the addresses `prepare` allocated; a rebind orphans them."""
+    torch.manual_seed(4)
+    store = KeyStore(32, key_dim=8, value_dim=8, bits=4)
+    store.prepare(2, 12)
+    names = ("cells_key", "cells_value", "key_scale", "value_scale", "gate_stat", "last_read")
+    pointers = {name: getattr(store, name).data_ptr() for name in names}
+    builds = store.builds
+    hidden = torch.randn(2, 12, 32)
+    for _ in range(2):
+        store.reset(2, torch.device("cpu"), torch.float32, tokens=12)
+        store.write(hidden)
+        store.read_all(hidden)
+        store.gate_stats()
+    assert store.builds == builds
+    for name, pointer in pointers.items():
+        assert getattr(store, name).data_ptr() == pointer, name
