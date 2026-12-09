@@ -77,12 +77,23 @@ class WeightAverage:
                 paramtail.write_rows(table, rows)
             self._tables.update(tables)
         self._fused = (
-            device.type == "cuda"
+            self._device().type == "cuda"
             and paramtail.available()
             and bool(self._tables)
             and all(table.code >= 0 for table in self._tables.values())
             and all(value.is_contiguous() for value in self._live.values())
         )
+
+    def _device(self) -> torch.device:
+        """The device the averaged tensors live on, or CPU when there are none.
+
+        `_fused` used to read a loop variable that only existed when at least one floating
+        dtype group was built, which raised on a model with none and picked the last
+        group's device rather than the model's.
+        """
+        for value in self._live.values():
+            return value.device
+        return torch.device("cpu")
 
     def update(self, model: nn.Module, *, progress: float) -> bool:
         """Fold the current weights in once `progress` passes the start; return whether it did.
@@ -120,7 +131,12 @@ class WeightAverage:
                 stored = self.average.get(name)
                 if stored is None or not torch.is_tensor(value):
                     continue
-                if value.is_floating_point():
+                if stored.shape != value.shape:
+                    #: A reallocated buffer (the key store rebuilds its cells when the
+                    #: sequence length changes) must be rebound rather than copied into,
+                    #: which raised instead of tracking the new shape.
+                    self.average[name] = value.detach().clone()
+                elif value.is_floating_point():
                     stored.mul_(self.decay).add_(value, alpha=1.0 - self.decay)
                 else:
                     stored.copy_(value)

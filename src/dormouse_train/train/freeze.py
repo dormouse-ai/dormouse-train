@@ -14,7 +14,7 @@ import re
 
 import torch
 
-__all__ = ["PATTERNS", "apply"]
+__all__ = ["PATTERNS", "apply", "trainable_parameters"]
 
 #: Each pattern is a regular expression over `named_parameters()` names. The last block,
 #: the two norms that bracket it, and the head are the smallest slice that can express a
@@ -41,8 +41,8 @@ def apply(model: torch.nn.Module, name: str) -> tuple[int, int]:
             "matches nothing would silently freeze the whole model"
         )
     last = -1
-    for name, _param in model.named_parameters():
-        match = re.match(r"blocks\.(\d+)\.", name)
+    for param_name, _param in model.named_parameters():
+        match = re.match(r"blocks\.(\d+)\.", param_name)
         if match:
             last = max(last, int(match.group(1)))
     if "{last}" in pattern:

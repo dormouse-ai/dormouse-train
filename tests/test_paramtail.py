@@ -156,3 +156,26 @@ def test_a_non_float_buffer_does_not_break_the_average() -> None:
     model.written.fill_(7)
     assert average.update(model, progress=1.0) is True
     assert torch.equal(average.average["written"], torch.full((3,), 7, dtype=torch.int64))
+
+
+def test_the_fused_branch_handles_a_non_float_buffer(monkeypatch) -> None:
+    """The branch that crashed must be the branch the suite exercises.
+
+    On CPU `_fused` is False, so the earlier test never reached the `_plain` copy that
+    raised. This forces the fused path with the kernel stubbed and checks the integer
+    entry is carried across.
+    """
+    from dormouse_train.train import ema as ema_module
+    from dormouse_train.train import paramtail
+
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    model.register_buffer("written", torch.zeros(2, dtype=torch.int64))
+    average = ema_module.WeightAverage(model, decay=0.9, start=0.0)
+    assert average._fused is False
+    average._fused = True
+    calls: list[bool] = []
+    monkeypatch.setattr(paramtail, "average_step", lambda *a, **k: calls.append(True))
+    model.written.fill_(5)
+    assert average.update(model, progress=1.0) is True
+    assert calls, "the stubbed kernel was not called, so the fused branch did not run"
+    assert torch.equal(average.average["written"], torch.full((2,), 5, dtype=torch.int64))

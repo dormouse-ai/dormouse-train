@@ -58,13 +58,11 @@ def validate(config: Config) -> None:
             f"model.lowbit_mode={model.lowbit_mode!r} is not off/nvfp4/int8/fp8: a mode "
             "with no kernel would run the dense read under a low-bit name"
         )
-    if train.trainable not in (
-        "all",
-        "last_block",
-        "norms",
-        "head",
-        "format",
-    ):
+    #: Derived from the freeze module, not copied: a list duplicated here drifts the
+    #: moment a pattern is added, and the failure is a valid slice being rejected.
+    from .train.freeze import PATTERNS as _FREEZE_PATTERNS
+
+    if train.trainable not in _FREEZE_PATTERNS:
         raise ValueError(
             f"train.trainable={train.trainable!r} is not a known slice: an unknown name "
             "would freeze everything and the run would learn nothing"

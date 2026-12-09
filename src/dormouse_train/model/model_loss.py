@@ -109,7 +109,13 @@ class LossMixin:
                         )
                         self.last_pass_losses.append(float(piece))
                         if counters is not None:
-                            counters.count("loop_loss")
+                            #: `pass_loss_recorded`, not `loop_loss`: this sink only
+                            #: observes. With `loop_loss_weight = 0` the journal used to
+                            #: show a full per-pass curve and a firing `loop_loss` counter
+                            #: for supervision that never entered the loss, which made an
+                            #: untrained depth look measured. The applied path below owns
+                            #: the `loop_loss` name.
+                            counters.count("pass_loss_recorded")
 
                 pass_sink = _record
             hidden = self._hidden(x, counters, pass_sink, vision).reshape(-1, self.config.d_model)

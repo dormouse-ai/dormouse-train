@@ -60,6 +60,18 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
     _CEIL = tl.constexpr(CEIL)
 
     @triton.jit
+    def _ceiling(step):
+        """Clamp a per-row step to the e4m3 maximum.
+
+        e4m3 tops out at 448: a row whose amax exceeds about 2688 asks for a step beyond
+        it, the cast saturates and every nibble clamps to code 7, which is a silent
+        under-scale. Every kernel that stores a scale must use this, not only the one that
+        happened to be fixed first.
+        """
+        return tl.minimum(step, 448.0)
+
+
+    @triton.jit
     def _quant_rows_kernel(
         X,
         OUT,
@@ -79,12 +91,7 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
         x = tl.load(X + row * K + cols, mask=keep, other=0.0).to(tl.float32) * s
         amax = tl.max(tl.abs(x))
         step = tl.maximum(amax * (1.0 / _CEIL), 1e-8)
-        s8 = step.to(tl.float8e4nv)
-        #: e4m3 tops out at 448. A gradient row with amax above ~2688 asks for a step
-        #: beyond that, the cast saturates and every nibble clamps to code 7, which is a
-        #: silent under-scale. Clamping here keeps the packing honest at the cost of
-        #: resolution on rows far outside the normal range.
-        s8 = tl.minimum(s8, 448.0.to(tl.float8e4nv))
+        s8 = _ceiling(step).to(tl.float8e4nv)
         sf = tl.maximum(s8.to(tl.float32), _FLOOR)
         v = x / sf
         a = tl.abs(v)
@@ -145,7 +152,7 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
         g4 = tl.maximum(g4, tl.max(tl.abs(tl.reshape(hi, (4, 8, BC))), axis=1))
         tl.atomic_max(ROWMAX + cols, (tl.max(g4, axis=0) / s).to(tl.int32, bitcast=True), mask=keep)
         step = tl.maximum(g4 * (1.0 / _CEIL), 1e-8)
-        s8 = step.to(tl.float8e4nv)
+        s8 = _ceiling(step).to(tl.float8e4nv)
         sf = tl.maximum(s8.to(tl.float32), _FLOOR)
         v = (
             tl.join(lo, hi)
@@ -224,7 +231,7 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
         #: The row operand: one e4m3 scale per row, nibble pairs down the row.
         amax = tl.max(absx, 1)
         step = tl.maximum(amax * (1.0 / _CEIL), 1e-8)
-        s8 = step.to(tl.float8e4nv)
+        s8 = _ceiling(step).to(tl.float8e4nv)
         sf = tl.maximum(s8.to(tl.float32), _FLOOR)
         code = _codes(xf, sf[:, None])
         lo, hi = tl.split(tl.reshape(code, (16, BLOCK // 2, 2)))

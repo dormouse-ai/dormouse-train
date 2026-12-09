@@ -194,7 +194,11 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
         #: The self-cost gates are architecture decisions, not weights: a logit has to
         #: travel from +3 to below zero inside one short run, so they get their own rate
         #: and no decay. Everything else stays on the task schedule.
-        gate = [p for name, p in model.named_parameters() if name.startswith("selfcost.")]
+        gate = [
+            p
+            for name, p in model.named_parameters()
+            if name.startswith("selfcost.") and p.requires_grad
+        ]
         gate_ids = {id(p) for p in gate}
         adamw_groups: list[dict[str, Any]] = [
             {
