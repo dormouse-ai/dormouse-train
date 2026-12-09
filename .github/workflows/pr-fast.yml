@@ -1,0 +1,35 @@
+name: pr-fast
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fast:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen --extra dev
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy src
+      - name: affected tests only
+        run: |
+          git fetch origin main
+          FILES=$(git diff --name-only origin/main...HEAD | grep '\.py$' || true)
+          [ -z "$FILES" ] && uv run pytest -q -x --ignore=tests/test_graph.py && exit 0
+          uv run pytest -q --ignore=tests/test_graph.py $FILES tests/
+  size:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: no file over 660 lines
+        run: |
+          cap=660; bad=0
+          for f in $(find src -name '*.py'); do n=$(wc -l <"$f"); if [ "$n" -gt "$cap" ]; then echo "OVER $n $f"; bad=1; fi; done
+          exit $bad
