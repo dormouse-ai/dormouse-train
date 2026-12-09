@@ -85,6 +85,11 @@ def find_seq(ids: list[int], pattern: list[int], start: int = 0) -> int:
 
 def naive_literal_mask(ids: list[int], assistant_ids: list[int], end_ids: list[int]) -> list[bool]:
     """The span rule as a token state machine over the marker interiors."""
+    # A single-token marker has no interior to match, so the state machine below cannot
+    # describe it; the shipped tokenizer spells every marker as a multi-token sequence.
+    assert len(assistant_ids) >= 3 and len(end_ids) >= 3, (
+        "naive_literal_mask only models multi-token markers"
+    )
     start = assistant_ids[1:]
     stop = end_ids[:-1]
     mask = [False] * len(ids)
