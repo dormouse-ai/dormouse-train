@@ -64,6 +64,13 @@ def journal(out: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in (out / "run.jsonl").read_text().splitlines()]
 
 
+def _run_rate(step_rows: list[dict]) -> float:
+    """Total tokens over total in-step time: the rate the wall clock delivers."""
+    tokens = sum(int(row.get("tokens", 0)) for row in step_rows)
+    seconds = sum(float(row.get("step_s", 0.0)) for row in step_rows)
+    return tokens / seconds if seconds > 0 else 0.0
+
+
 def completed(out: Path, steps: int) -> dict[str, float] | None:
     """Return a finished run's metrics, or None when the journal is short or unclosed."""
     path = out / "run.jsonl"
@@ -76,8 +83,10 @@ def completed(out: Path, steps: int) -> dict[str, float] | None:
         return None
     return {
         "bpb": float(evals[-1]["bpb"]),
+        #: The run rate, not one row: a single step's speed swings by twenty percent and
+        #: quoting an extreme is how a schedule gets built on a number that never existed.
         "step_s": float(step_rows[-1]["step_s"]),
-        "tok_s": float(step_rows[-1]["tok_s"]),
+        "tok_s": _run_rate(step_rows),
         "vram_gib": 0.0,
         "reused": 1.0,
     }
@@ -102,7 +111,7 @@ def run_one(config: Config, *, steps: int, device: str, reuse: bool = False) -> 
     result = {
         "bpb": float(evals[-1]["bpb"]),
         "step_s": float(steps_rows[-1]["step_s"]),
-        "tok_s": float(steps_rows[-1]["tok_s"]),
+        "tok_s": _run_rate(steps_rows),
         "vram_gib": float(peak),
         "reused": 0.0,
     }
