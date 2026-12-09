@@ -6,9 +6,11 @@ over the run is the same operation without keeping eight files: `decay` is per s
 average starts after `weight_average_start`, and the first update copies the weights
 rather than mixing them with a zero initial state.
 
-The average lives on the parameter device and is updated in place after the optimizer,
-so the hot path is one elementwise kernel per parameter and no host read. Only floating
-tensors are averaged; integer bookkeeping is copied from the newest step.
+The average lives on the parameter device and is updated in place after the optimizer.
+On CUDA that is one Triton kernel per dtype over a descriptor table, so the step's cost
+is the traffic and not one launch per tensor; elsewhere the per-tensor torch loop runs.
+Only floating tensors are averaged: integer bookkeeping is copied from the newest step,
+byte buffers are not in the state at all, so they are never walked.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from typing import Any
 
 import torch
 from torch import nn
+
+from . import paramtail
 
 __all__ = ["WeightAverage"]
 
@@ -33,9 +37,52 @@ class WeightAverage:
         self.decay = float(decay)
         self.start = float(start)
         self.updates = 0
-        self.average: dict[str, torch.Tensor] = {
-            name: value.detach().clone() for name, value in model.state_dict().items()
-        }
+        live = model.state_dict()
+        self.average: dict[str, torch.Tensor] = {}
+        self._live: dict[str, torch.Tensor] = {}
+        #: One flat buffer per dtype: the kernel writes a row per parameter into it, and
+        #: `self.average` holds a view of the row under the parameter's own shape.
+        groups: dict[torch.dtype, list[tuple[str, torch.Tensor]]] = {}
+        for name, value in live.items():
+            if torch.is_tensor(value) and value.is_floating_point():
+                groups.setdefault(value.dtype, []).append((name, value))
+                self._live[name] = value
+            else:
+                self.average[name] = value.detach().clone()
+        self._tables: dict[torch.dtype, paramtail.Table] = {}
+        #: Entries the kernel does not walk: integer bookkeeping (copied) and any floating
+        #: dtype no kernel knows (averaged here, per tensor).
+        self._plain: list[str] = []
+        for name, value in live.items():
+            if not (torch.is_tensor(value) and value.is_floating_point()):
+                self._plain.append(name)
+        for dtype, items in groups.items():
+            device = items[0][1].device
+            flat = torch.empty(sum(value.numel() for _, value in items), dtype=dtype, device=device)
+            offset = 0
+            for name, value in items:
+                self.average[name] = flat[offset : offset + value.numel()].view(value.shape)
+                self.average[name].copy_(value)
+                offset += value.numel()
+            tables, _ = paramtail.dtype_tables([value for _, value in items], device=device)
+            for table in tables.values():
+                rows = [
+                    (
+                        items[index][1].numel(),
+                        items[index][1].data_ptr(),
+                        self.average[items[index][0]].data_ptr(),
+                    )
+                    for index in table.slots
+                ]
+                paramtail.write_rows(table, rows)
+            self._tables.update(tables)
+        self._fused = (
+            device.type == "cuda"
+            and paramtail.available()
+            and bool(self._tables)
+            and all(table.code >= 0 for table in self._tables.values())
+            and all(value.is_contiguous() for value in self._live.values())
+        )
 
     def update(self, model: nn.Module, *, progress: float) -> bool:
         """Fold the current weights in once `progress` passes the start; return whether it did.
@@ -45,15 +92,31 @@ class WeightAverage:
         """
         if progress < self.start:
             return False
-        current = model.state_dict()
-        if self.updates == 0:
-            for name, value in current.items():
+        first = self.updates == 0
+        if self._fused:
+            for table in self._tables.values():
+                paramtail.average_step(table, first=first, decay=self.decay, alpha=1.0 - self.decay)
+            #: `_plain` names are the non-float entries (an int64 write cursor, an
+            #: integer counter). They are never in `_live`, which holds only the tensors
+            #: the kernel averages, so reading them from there raised a KeyError on the
+            #: first update of any model that carries one. They are copied, not averaged.
+            current = model.state_dict()
+            for name in self._plain:
+                value = current.get(name)
+                if not torch.is_tensor(value):
+                    continue
+                if self.average[name].shape == value.shape:
+                    self.average[name].copy_(value)
+                else:
+                    self.average[name] = value.detach().clone()
+        elif first:
+            for name, value in model.state_dict().items():
                 if torch.is_tensor(value) and value.is_floating_point():
                     self.average[name].copy_(value)
                 else:
                     self.average[name] = value.detach().clone()
         else:
-            for name, value in current.items():
+            for name, value in model.state_dict().items():
                 stored = self.average.get(name)
                 if stored is None or not torch.is_tensor(value):
                     continue
@@ -79,7 +142,9 @@ class WeightAverage:
         if not isinstance(model, dict) or set(model) != set(self.average):
             raise ValueError("weight-average state does not match this model's state")
         for name, value in model.items():
-            self.average[name] = value.to(self.average[name].device)
+            #: In place: a resumed run has to keep writing the flat buffer the kernel
+            #: walks, and rebinding the dict entry would leave the kernel on the old one.
+            self.average[name].copy_(value)
         self.updates = int(values.get("updates", 0))
 
     def copy_to(self, model: nn.Module) -> None:

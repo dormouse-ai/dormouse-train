@@ -138,3 +138,21 @@ def test_the_tables_group_by_dtype_and_keep_the_row_order() -> None:
     assert bf16.param_of_block.tolist() == [0, 1, 1]
     assert bf16.starts.tolist() == [0, 4096]
     assert bf16.block_start.tolist() == [0, 1]
+
+
+def test_a_non_float_buffer_does_not_break_the_average() -> None:
+    """An int64 cursor in the state must be copied, not looked up among the floats.
+
+    The fused path iterated the non-float names and read them from the dictionary that
+    only holds averaged floats, which raised on the first update of any model carrying
+    bookkeeping state, the key store's write cursor among them.
+    """
+    from dormouse_train.train.ema import WeightAverage
+
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    model.register_buffer("written", torch.zeros(3, dtype=torch.int64))
+    average = WeightAverage(model, decay=0.9, start=0.0)
+    assert average.update(model, progress=1.0) is True
+    model.written.fill_(7)
+    assert average.update(model, progress=1.0) is True
+    assert torch.equal(average.average["written"], torch.full((3,), 7, dtype=torch.int64))
