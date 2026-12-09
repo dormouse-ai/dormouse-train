@@ -256,13 +256,32 @@ def clear_quantised() -> None:
 
 
 def _quantised(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
-    """`quantise`, once per activation while the projections that read it are alive."""
+    """`quantise`, once per activation while the projections that read it are alive.
+
+    With the dw arm armed, the one pass that packs the forward's A operand also
+    writes the pack the backward's `gᵀ·x` reads, and publishes it for that backward.
+    """
     key = id(x)
     entry = _PACKS.get(key)
     if entry is not None and entry[0]() is x and entry[1] == x._version and entry[2] == kind:
         return entry[3], entry[4]
-    codes, scales = quantise(x.reshape(-1, x.shape[-1]), kind)
-    _bump(f"quantise_{kind}")
+    from . import fp4_bwd
+
+    flat = x.reshape(-1, x.shape[-1])
+    pair = None
+    #: `x.requires_grad` and not `is_grad_enabled()`: the quantiser runs inside the
+    #: projection's `Function.forward`, where grad mode is already off, but the
+    #: activation still carries the flag that says a backward will read this pack.
+    if kind == "fp4" and x.requires_grad and fp4_bwd.dw_armed():
+        pair = fp4_bwd.quantise_pair(flat)
+    if pair is None:
+        codes, scales = quantise(flat, kind)
+    else:
+        codes, scales, tcodes, tscales = pair
+        fp4_bwd.put_tpack(x, tcodes, tscales)
+        _bump("quantise_pair")
+    if pair is None:
+        _bump(f"quantise_{kind}")
     _PACKS[key] = (
         weakref.ref(x, lambda _ref, k=key: _PACKS.pop(k, None)),
         x._version,
@@ -376,6 +395,9 @@ def prepare(model: Any) -> int:
     """
 
     clear_quantised()
+    from . import fp4_bwd
+
+    fp4_bwd.clear_tpacks()
     if not enabled():
         return 0
     built = 0
@@ -472,7 +494,13 @@ class _LowBitLinear(torch.autograd.Function):
             _flops("flops_bwd_dx_dense", 2 * g.shape[0] * n * k)
         if fp4 and _bwd_dw() and n % 128 == 0 and k % 128 == 0 and g.shape[0] % 64 == 0:
             gc, gs = fp4_bwd.quantise_transposed(g, ctx.module, "dwA")
-            xc, xs = fp4_bwd.quantise_transposed(xf)
+            took = fp4_bwd.take_tpack(x)
+            if took is None:
+                xc, xs = fp4_bwd.quantise_transposed(xf)
+                _bump("bwd_dw_pack")
+            else:
+                xc, xs = took
+                _bump("bwd_dw_fused")
             dt = torch._scaled_mm(gc, xc.t(), scale_a=gs, scale_b=xs, out_dtype=torch.float32)
             dt = fp4_bwd.unscale(dt, ctx.module, "dwA")
             fp4_bwd.step(ctx.module, "dwA")

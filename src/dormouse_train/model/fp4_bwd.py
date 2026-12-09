@@ -25,13 +25,27 @@ transposed contiguous pack handed in as `.t()`); cublasLt refuses a row-major fp
 on e2m1; the module's learnable scale rides in the GEMM's `scale_b`.
 """
 
+# Triton's decorator and kernels are untyped by construction: py.typed stops at the
+# launch, and every kernel argument is a pointer or a constexpr.
+# mypy: disable-error-code="untyped-decorator,no-untyped-def,misc"
+
 from __future__ import annotations
 
 from typing import Any
 
 import torch
 
-__all__ = ["quantise_rows", "quantise_transposed", "step", "unscale", "weight_pack"]
+__all__ = [
+    "clear_tpacks",
+    "dw_armed",
+    "quantise_pair",
+    "quantise_rows",
+    "quantise_transposed",
+    "step",
+    "take_tpack",
+    "unscale",
+    "weight_pack",
+]
 
 #: The e4m3 floor and the e2m1 ceiling: a shifted row's `amax/6` must land between them.
 FLOOR = 0.001953125
@@ -124,15 +138,14 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
         #: Four 16-value groups down M per tile; a group spans 8 even and 8 odd rows.
         g4 = tl.max(tl.abs(tl.reshape(lo, (4, 8, BC))), axis=1)
         g4 = tl.maximum(g4, tl.max(tl.abs(tl.reshape(hi, (4, 8, BC))), axis=1))
-        tl.atomic_max(
-            ROWMAX + cols, (tl.max(g4, axis=0) / s).to(tl.int32, bitcast=True), mask=keep
-        )
+        tl.atomic_max(ROWMAX + cols, (tl.max(g4, axis=0) / s).to(tl.int32, bitcast=True), mask=keep)
         step = tl.maximum(g4 * (1.0 / _CEIL), 1e-8)
         s8 = step.to(tl.float8e4nv)
         sf = tl.maximum(s8.to(tl.float32), _FLOOR)
-        v = tl.join(lo, hi) / tl.reshape(tl.broadcast_to(sf[:, None, :], (4, 8, BC)), (32, BC))[
-            :, :, None
-        ]
+        v = (
+            tl.join(lo, hi)
+            / tl.reshape(tl.broadcast_to(sf[:, None, :], (4, 8, BC)), (32, BC))[:, :, None]
+        )
         a = tl.abs(v)
         idx = (
             (a >= 0.25).to(tl.int32)
@@ -155,6 +168,91 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
             SC + base[None, :] + (m0 // 64) * 512 + tl.arange(0, 4)[:, None],
             sf,
             mask=keep[None, :],
+        )
+
+    @triton.jit
+    def _codes(v, sf):
+        """`v/sf` on the e2m1 grid: magnitude index in the low nibble, sign in bit 3."""
+        q = v / sf
+        a = tl.abs(q)
+        idx = (
+            (a >= 0.25).to(tl.int32)
+            + (a >= 0.75).to(tl.int32)
+            + (a >= 1.25).to(tl.int32)
+            + (a >= 1.75).to(tl.int32)
+            + (a >= 2.5).to(tl.int32)
+            + (a >= 3.5).to(tl.int32)
+            + (a >= 5.0).to(tl.int32)
+        )
+        return idx.to(tl.uint8) | ((q < 0).to(tl.uint8) << 3)
+
+    @triton.jit
+    def _quant_pair_kernel(
+        X,
+        OUT,
+        SC,
+        TOUT,
+        TSC,
+        K: tl.constexpr,
+        BLOCK: tl.constexpr,
+        KB4: tl.constexpr,
+        KB4P: tl.constexpr,
+        MB4: tl.constexpr,
+    ) -> None:
+        """One 16-row group: both operand packings from one read of the activation.
+
+        The forward GEMM reads `x` packed down K (two values per byte, one scale per 16
+        columns of a row). The backward's `gᵀ·x` reads the same `x` packed down M (two
+        rows per byte, one scale per 16 rows of a column). Both are maxes, so the tiling
+        does not change a single nibble: the row scale is `max` over the row and the
+        column scale is `max` over the 16-row group, and this tile owns both extents.
+        That is why the backward no longer needs a pass of its own: the bytes it reads
+        are written here, from the values the forward already had in registers.
+        """
+        m0 = tl.program_id(0) * 16
+        rows = m0 + tl.arange(0, 16)
+        cols = tl.arange(0, BLOCK)
+        keep = cols < K
+        x = tl.load(X + rows[:, None] * K + cols[None, :], mask=keep[None, :], other=0.0)
+        xf = x.to(tl.float32)
+        absx = tl.abs(xf)
+        #: The row operand: one e4m3 scale per row, nibble pairs down the row.
+        amax = tl.max(absx, 1)
+        step = tl.maximum(amax * (1.0 / _CEIL), 1e-8)
+        s8 = step.to(tl.float8e4nv)
+        sf = tl.maximum(s8.to(tl.float32), _FLOOR)
+        code = _codes(xf, sf[:, None])
+        lo, hi = tl.split(tl.reshape(code, (16, BLOCK // 2, 2)))
+        tl.store(
+            OUT + rows[:, None] * (K // 2) + tl.arange(0, BLOCK // 2)[None, :],
+            lo | (hi << 4),
+            mask=tl.arange(0, BLOCK // 2)[None, :] < K // 2,
+        )
+        base = (rows // 128) * (KB4 * 512) + (rows % 32) * 16 + ((rows % 128) // 32) * 4
+        kg = tl.arange(0, KB4P)
+        lane = tl.arange(0, 4)
+        tl.store(
+            SC + base[:, None, None] + kg[None, :, None] * 512 + lane[None, None, :],
+            sf[:, None, None] + tl.zeros((16, KB4P, 4), tl.float32),
+            mask=kg[None, :, None] < KB4,
+        )
+        #: The dw operand: one e4m3 scale per 16-row group of a column, pairs down M.
+        g16 = tl.max(absx, 0)
+        tstep = tl.maximum(g16 * (1.0 / _CEIL), 1e-8)
+        ts8 = tstep.to(tl.float8e4nv)
+        tsf = tl.maximum(ts8.to(tl.float32), _FLOOR)
+        tcode = _codes(xf, tsf[None, :])
+        even, odd = tl.split(tl.permute(tl.reshape(tcode, (8, 2, BLOCK)), (0, 2, 1)))
+        tl.store(
+            TOUT + cols[:, None] * (MB4 * 32) + (m0 // 2 + tl.arange(0, 8))[None, :],
+            tl.trans(even | (odd << 4)),
+            mask=keep[:, None],
+        )
+        tbase = (cols // 128) * (MB4 * 512) + (cols % 32) * 16 + ((cols % 128) // 32) * 4
+        tl.store(
+            TSC + tbase + (m0 // 64) * 512 + (m0 % 64) // 16,
+            tsf,
+            mask=keep,
         )
 
     @triton.jit
@@ -256,6 +354,83 @@ def quantise_transposed(
     )
     _step_shift_kernel[(1,)](rowmax, state, c, 4096)
     return out.view(torch.float4_e2m1fn_x2), scale
+
+
+def quantise_pair(
+    x: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
+    """`x [M, K]` → both fp4 packings of it, from one read, or `None`.
+
+    The forward GEMM reads the `[M, K/2]` row pack; the backward's `gᵀ·x` reads the
+    `[K, M/2]` column pack. Both scales are maxes over a 16-wide group, so one 16-row
+    tile owns every extent either pack needs and the two nibble streams come out with
+    no second pass over the activation. `None` outside the shapes where that tile is
+    both correct and fast: K above 1024 stops fitting in registers, the dw GEMM needs
+    K on 128, and the tile needs M on 16.
+    """
+    m, k = x.shape
+    if m % 64 or k % 128 or k > 1024:
+        return None
+    out = torch.empty((m, k // 2), dtype=torch.uint8, device=x.device)
+    scale = torch.empty(
+        ((m + 127) // 128) * (k // 64) * 512, dtype=torch.float8_e4m3fn, device=x.device
+    )
+    tout = torch.empty((k, m // 2), dtype=torch.uint8, device=x.device)
+    tscale = torch.empty(
+        ((k + 127) // 128) * (m // 64) * 512, dtype=torch.float8_e4m3fn, device=x.device
+    )
+    kb4 = k // 64
+    #: Eight warps: the tile is sixteen rows of the whole row, and every scale here is
+    #: a `max`, so the launch shape cannot change a nibble. Four warps measured 79 us a
+    #: site against eight warps' 47 at 8192x768.
+    _quant_pair_kernel[(m // 16,)](
+        x, out, scale, tout, tscale, k, _pow2(k), kb4, _pow2(kb4), m // 64, num_warps=8
+    )
+    return (
+        out.view(torch.float4_e2m1fn_x2),
+        scale,
+        tout.view(torch.float4_e2m1fn_x2),
+        tscale,
+    )
+
+
+#: The dw pack the pass that read the activation already wrote. Keyed on the
+#: activation's address and element count, not on its Python object: autograd hands the
+#: backward an alias of the saved tensor, so an identity check would miss the tensor
+#: the pack belongs to. Within a step the allocator cannot hand a live tensor's address
+#: to another one, and `prepare()` clears the map at the top of every step, so a key
+#: cannot survive the activation it describes.
+_TPACKS: dict[tuple[int, int], tuple[int, torch.Tensor, torch.Tensor]] = {}
+
+
+def _tkey(x: torch.Tensor) -> tuple[int, int]:
+    """Address and element count, which a view of the same buffer answers too."""
+    return (x.data_ptr(), x.numel())
+
+
+def put_tpack(x: torch.Tensor, codes: torch.Tensor, scales: torch.Tensor) -> None:
+    """Publish the pack of `x`, so the backward that reads it does not repack."""
+    _TPACKS[_tkey(x)] = (x._version, codes, scales)
+
+
+def take_tpack(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """The already-written pack of `x`, or `None` when no pass wrote one."""
+    entry = _TPACKS.get(_tkey(x))
+    if entry is None or entry[0] != x._version:
+        return None
+    return entry[1], entry[2]
+
+
+def clear_tpacks() -> None:
+    """Forget every producer pack: the step that produced them is over."""
+    _TPACKS.clear()
+
+
+def dw_armed() -> bool:
+    """Whether a projection's backward will look for a producer's dw pack."""
+    from . import lowbit_mm
+
+    return lowbit_mm.mode() == "fp4" and lowbit_mm.backward_mode() in ("dw", "both")
 
 
 def step(module: Any | None, key: str) -> None:
