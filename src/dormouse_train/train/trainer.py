@@ -85,6 +85,13 @@ class Trainer:
         self.config = config
         #: Resume the weights but rebuild AdamW's moments; see `--reset-optimizer`.
         self.reset_optimizer = reset_optimizer
+        #: Claim the card before any allocation. A second run on one card measured a
+        #: twenty percent loss on the first, and prompt-level instruction did not stop
+        #: it, so the check lives here.
+        from .gpulock import claim as _claim
+
+        if str(device).startswith("cuda"):
+            _claim(config.train.out)
         #: The held-out split's own bytes per token, not the training stream's: they
         #: differ by 3.3% on the 100M mix, which is 3.3% on every reported BPB.
         self.heldout_bytes = heldout_bytes_per_token(
