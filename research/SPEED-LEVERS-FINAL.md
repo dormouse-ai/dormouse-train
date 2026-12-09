@@ -78,10 +78,4 @@ capacity law (+0.174).**
 > и потолок скорости становится критичным (×4 вычислений нужно компенсировать ×2
 > от fp4). Если нет — остаётся результат для жюри и текущий прогон.**
 
-**Записано: `research/SPEED-LEVERS-FINAL.md`.**EOF
-git add research/SPEED-LEVERS-FINAL.md && git commit -q -m "research: the speed ceiling is a factor of two point one from fused four bit packing rather than from memory, and the only architectural levers with an ablation are the ring and the store
-
-Backward runs bf16 at eighty one teraflops against the forward's four hundred eighty three and fifty six percent of the step is not a matrix multiply, so the whole step ceiling is two point one times and needs a triton epilogue that is not written.
-
-Quality has exactly two mechanisms that survived a controlled ablation: the ring at four passes on arithmetic and the store inside pretraining at twenty one thousandths, while sixteen others are recorded as negative with their numbers." && git push 2>&1|tail -1
-EOF
+**Записано: `research/SPEED-LEVERS-FINAL.md`.**
