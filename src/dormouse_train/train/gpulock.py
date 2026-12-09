@@ -62,6 +62,11 @@ def claim(out_dir: str | Path) -> None:
                 f"DORMOUSE_ALLOW_SHARED=1 to share deliberately. Claim file: {CLAIM}"
             )
     CLAIM.write_text(f"{me} {time.time():.0f} {Path(out_dir)}\n")
+    #: A process that ends without releasing leaves a claim whose pid is dead, which the
+    #: next run takes over; this only makes the common path tidy.
+    import atexit
+
+    atexit.register(release)
 
 
 def release() -> None:

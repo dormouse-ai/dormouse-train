@@ -235,7 +235,13 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
         )
     muon_params: list[nn.Parameter] = []
     adamw_params: list[nn.Parameter] = []
+    live = _live(model)
     for name, param in model.named_parameters():
+        #: A frozen matrix must not land in either pair: the muon arm would give it an
+        #: update rule and the invariant "the optimizer owns no frozen parameter" would
+        #: hold only on the adamw arm, which is the arm the test happened to run.
+        if id(param) not in live:
+            continue
         (muon_params if route(name, param) == "muon" else adamw_params).append(param)
     if not muon_params:
         raise LoudError(

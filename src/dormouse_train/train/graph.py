@@ -337,18 +337,7 @@ class GraphStep:
         #: them: the first replay would start from a routing bias four updates ahead
         #: of the eager step. Every buffer is snapshotted by identity and restored.
         buffers = _to_host(list(self.model.buffers()))
-        clip_state = (
-            _to_host(
-                {
-                    "average": self.param_clip.average,
-                    "scaled": self.param_clip.scaled,
-                    "calls": self.param_clip.calls,
-                    "worst": self.param_clip.worst,
-                }
-            )
-            if self.param_clip is not None
-            else None
-        )
+        clip_state = _to_host(self.param_clip.capture()) if self.param_clip is not None else None
         params = [p for group in self.optimizer.param_groups for p in group["params"]]
         moments = {
             index: _to_host(self.optimizer.state[param])
@@ -406,23 +395,7 @@ class GraphStep:
             _restore_in_place(self.model.state_dict(), weights)
             _restore_in_place(list(self.model.buffers()), buffers)
         if clip_state is not None and self.param_clip is not None:
-            _restore_in_place(
-                {
-                    "scaled": self.param_clip.scaled,
-                    "calls": self.param_clip.calls,
-                    "worst": self.param_clip.worst,
-                },
-                {key: clip_state[key] for key in ("scaled", "calls", "worst")},
-            )
-            for index, saved in enumerate(clip_state["average"]):
-                if saved is None:
-                    self.param_clip.average[index] = None
-                else:
-                    average = self.param_clip.average[index]
-                    if average is None:
-                        self.param_clip.average[index] = saved.clone()
-                    else:
-                        average.copy_(saved)
+            _restore_in_place(self.param_clip.capture(), clip_state)
         if moments:
             for index, param in enumerate(params):
                 if index in moments:

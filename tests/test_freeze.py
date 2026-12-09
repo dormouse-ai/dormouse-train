@@ -48,6 +48,30 @@ def test_a_pattern_that_matches_nothing_refuses() -> None:
         apply(model, "no_such_slice")
 
 
+@pytest.mark.parametrize(
+    ("optimizer", "slice_name"),
+    [("adamw", "head"), ("adamw8bit", "head"), ("muon", "last_block")],
+)
+def test_the_optimizer_owns_no_frozen_parameter(optimizer: str, slice_name: str) -> None:
+    """Every arm, not only the one that happened to be tested.
+
+    The muon arm needs at least one matrix in the live set and refuses with a named error
+    when the slice holds none, which is the correct behaviour and the reason it is paired
+    with the wider slice here.
+    """
+    base = _small(slice_name)
+    config = dataclasses.replace(
+        base, train=dataclasses.replace(base.train, optimizer=optimizer)
+    )
+    trainer = Trainer(config, steps=1, device="cpu")
+    model, built_optimizer, _clip, _avg, _engine = trainer.build(1)
+    live = {id(p) for p in trainable_parameters(model)}
+    owned = {id(p) for group in built_optimizer.param_groups for p in group["params"]}
+    assert live, "the head pattern left nothing to train"
+    assert owned <= live, f"{optimizer} owns a frozen parameter"
+    assert owned, f"{optimizer} owns nothing at all"
+
+
 def test_frozen_weights_do_not_move_after_a_step() -> None:
     trainer = Trainer(_small("head"), steps=2, device="cpu")
     model, optimizer, _clip, _avg, _engine = trainer.build(2)

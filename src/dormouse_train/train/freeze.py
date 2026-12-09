@@ -25,7 +25,10 @@ PATTERNS: dict[str, str] = {
     "last_block": r"blocks\.\d+\.(mlp|attn)\.(down|up|gate|o_proj|q_proj|k_proj|v_proj|scale)",
     "norms": r"norm",
     "head": r"(head|norm_f)",
-    "format": r"(blocks\.11\.|norm_f|head|norm2|norm1)",
+    #: `{last}` is replaced by the deepest block index the model actually has. Writing
+    #: `blocks\.11\.` unconditionally silently matched nothing on any other depth, which
+    #: is how a slice can look configured and freeze everything.
+    "format": r"(blocks\.{last}\.|norm_f|head|norm2|norm1)",
 }
 
 
@@ -37,6 +40,17 @@ def apply(model: torch.nn.Module, name: str) -> tuple[int, int]:
             f"train.trainable={name!r} is not one of {sorted(PATTERNS)}: a name that "
             "matches nothing would silently freeze the whole model"
         )
+    last = -1
+    for name, _param in model.named_parameters():
+        match = re.match(r"blocks\.(\d+)\.", name)
+        if match:
+            last = max(last, int(match.group(1)))
+    if "{last}" in pattern:
+        if last < 0:
+            raise ValueError(
+                f"train.trainable={name!r} needs a numbered block, and this model has none"
+            )
+        pattern = pattern.replace("{last}", str(last))
     regex = re.compile(pattern)
     trainable = frozen = 0
     for param_name, param in model.named_parameters():

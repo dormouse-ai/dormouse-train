@@ -90,7 +90,10 @@ class Trainer:
         #: it, so the check lives here.
         from .gpulock import claim as _claim
 
-        if str(device).startswith("cuda"):
+        #: `device=None` means "pick one", which is CUDA on this box, so the claim must
+        #: be decided after the default rather than on the raw argument.
+        resolved = str(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        if resolved.startswith("cuda"):
             _claim(config.train.out)
         #: The held-out split's own bytes per token, not the training stream's: they
         #: differ by 3.3% on the 100M mix, which is 3.3% on every reported BPB.

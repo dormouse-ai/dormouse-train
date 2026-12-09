@@ -80,6 +80,11 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
         amax = tl.max(tl.abs(x))
         step = tl.maximum(amax * (1.0 / _CEIL), 1e-8)
         s8 = step.to(tl.float8e4nv)
+        #: e4m3 tops out at 448. A gradient row with amax above ~2688 asks for a step
+        #: beyond that, the cast saturates and every nibble clamps to code 7, which is a
+        #: silent under-scale. Clamping here keeps the packing honest at the cost of
+        #: resolution on rows far outside the normal range.
+        s8 = tl.minimum(s8, 448.0.to(tl.float8e4nv))
         sf = tl.maximum(s8.to(tl.float32), _FLOOR)
         v = x / sf
         a = tl.abs(v)

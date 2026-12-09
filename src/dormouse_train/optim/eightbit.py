@@ -594,8 +594,15 @@ def build_8bit(model: nn.Module, config: Config) -> Optimizer:
         {"params": decay, "weight_decay": WEIGHT_DECAY},
         {"params": no_decay, "weight_decay": 0.0},
     ]
-    params = list(model.parameters())
-    device = params[0].device if params else torch.device("cpu")
+    #: Only the live set: a frozen parameter takes no state, and the whole point of a
+    #: frozen slice is that most of the model must not be walked by the optimizer.
+    params = [p for p in model.parameters() if p.requires_grad]
+    if not params:
+        raise ValueError(
+            "the optimizer was handed a model with no trainable parameter: "
+            "train.trainable selected a slice that matches nothing"
+        )
+    device = params[0].device
     if device.type == "cuda":
         fused = _bnb(params, config.train.lr)
         if fused is not None:
