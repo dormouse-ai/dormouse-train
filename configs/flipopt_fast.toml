@@ -1,0 +1,59 @@
+# FlipOpt A/B proxy: d=768 production width, one GQA block, one pass, 2,048-token
+# window. The shared card was oversubscribed (1.4 GiB free, several 3-6 GiB training
+# jobs), so the 3-block x 6-pass anchor shape could not fit. The ternary matrices keep
+# the production widths (768x768 attention, 768x3072 FFN factors), which is what the
+# flip rule acts on. cuda_graph is off because the captured AdamW is a different
+# recipe; both arms run the same eager step.
+[model]
+embed_rank = 128
+layers = 1
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["gqa"]
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+activation_store = "bf16"
+ffn_tsct_rank = 256
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_no_skip = true
+loop_form = "pure"
+loop_pure_norm = true
+loop_spectral = 0.0
+delta_experts = 0
+loop_loss_weight = 0.0
+loop_agree_stop = 1.0
+loop_scan = false
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "/home/sehaxe/dormouse2/app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 1
+lr = 1.0e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "/home/sehaxe/dormouse2/train/runs/flipopt/adamw"
+eval_batches = 8
+eval_every = 100
+ckpt_every = 2000
+grad_clip = 1.0
+bytes_per_token = 3.63578
+grad_checkpoint = false
+cuda_graph = false
+pack_docs = 1
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.0
+optimizer = "adamw"

@@ -1,0 +1,65 @@
+# Stage 2: merged chat + agent SFT at lr 1e-5, one epoch, warm-started from stage 1.
+# 480,011 chat tokens + 233,001 agent tokens = 713,012; effective batch 2 x 1024 = 348 steps
+# (micro-batch 1 x 512 x 4 accum on a card shared with two other jobs).
+# The agent mask now supervises assistant content and the stop id only, not user tool results.
+[model]
+layers = 12
+d_model = 1536
+n_heads = 12
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 6144
+vocab = 32773
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_form = "residual"
+loop_spectral = 0.0
+activation_store = "bf16"
+
+[data]
+kind = "sft"
+train = "data-merged/train.bin"
+heldout = "data-merged/heldout.bin"
+tokenizer = "tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 713012
+batch = 1
+accum = 4
+pack_docs = 1
+lr = 1e-5
+warmup = 0.03
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/eval_v4"
+eval_batches = 1
+eval_every = 50
+ckpt_every = 125
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.0
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = false
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 450
+init_from = "runs/sft_merged_v4/ckpt.pt"

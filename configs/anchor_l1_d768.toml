@@ -1,0 +1,58 @@
+# Anchor A/B, arm L1: 3 blocks x d=768 x 6 passes, anchored to the window input
+# with alpha starting at 0.1. Same seed, data and recipe as arm L0.
+[model]
+embed_rank = 128
+layers = 3
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+activation_store = "fp4"
+ffn_tsct_rank = 256
+loop_passes = 6
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_no_skip = true
+loop_form = "pure"
+loop_pure_norm = true
+loop_spectral = 0.9
+loop_anchor = 0.1
+delta_experts = 32
+delta_rank = 32
+loop_loss_weight = 0.0
+loop_agree_stop = 1.0
+loop_scan = false
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2_000_000_000
+batch = 1
+lr = 1.0e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/anchor/l1_d768"
+eval_batches = 8
+eval_every = 100
+ckpt_every = 250
+grad_clip = 1.0
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = true
+pack_docs = 2
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.0

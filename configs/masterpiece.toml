@@ -36,7 +36,7 @@ loop_log_pass_loss = false
 [data]
 train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
 heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
-tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+tokenizer = "tokenizer32k.json"
 dtype = "uint16"
 
 [train]

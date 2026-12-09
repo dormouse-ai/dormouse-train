@@ -30,7 +30,7 @@ loop_log_pass_loss = false
 [data]
 train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin"
 heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin"
-tokenizer = "../app/tokenizer32k.json"
+tokenizer = "tokenizer32k.json"
 dtype = "uint16"
 
 [train]

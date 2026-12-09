@@ -1,0 +1,12 @@
+{
+  "hp_lr": 0.003,
+  "spectral_iters": 4,
+  "spectral_hard_ceiling": 1.0,
+  "collapse_patience": 3,
+  "collapse_min_delta": 0.001,
+  "loss": {"min": 0.05, "max": 1.0, "init": 0.5},
+  "spectral_lambda": {"min": 0.0001, "max": 10.0, "init": 0.01},
+  "spectral_target": {"min": 0.5, "max": 1.0, "init": 0.99},
+  "param_clip": {"min": 1.0, "max": 16.0, "init": 4.0},
+  "weight_average": {"min": 0.9, "max": 0.9999, "init": 0.995}
+}

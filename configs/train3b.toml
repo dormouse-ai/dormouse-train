@@ -1,0 +1,112 @@
+# train3b: the largest stack this machine trains, measured against the card.
+#
+# THE HOST BUDGET IS NOT THE WALL. Every parameter is materialised on the GPU by
+# `Trainer.build`, so the 40 GB host figure never binds: the RTX 5070 Ti's 15.53 GiB
+# does. Measured free space under the desktop and the other jobs on this box is
+# 11.7-13.1 GiB, so the model is sized to that, not to 40 GB.
+#
+# The honest per-parameter bill of the path this config selects:
+#
+#   bf16 master weight            2.00 B
+#   bf16 gradient                 2.00 B
+#   8-bit AdamW m and v           2.00 B   (int8 + 1 fp32 absmax per 2048)
+#   EMA                           off
+#   ---------------------------- -------
+#   total                         6.00 B
+#
+# 8-bit gradients are not in the engine: the backward writes a bf16 gradient and
+# nothing round-trips it through an int8 store, so the line is 6.00, not 5.25.
+# A bf16 master also does not step on its own at lr 1e-5: the update is a fraction
+# of one bf16 ulp, and measured loss went 9.53 -> 9.33 in 200 steps against fp32's
+# 9.51 -> 6.38. `AdamW8Bit` therefore writes the fp32 update back with stochastic
+# rounding, which recovered 9.53 -> 6.47 (fp32 6.38).
+#
+# THE ARITHMETIC, then the measured size:
+#   one expert        3 * 768 * 3168                    = 7,299,072
+#   total (measured)                                     = 1,605,364,395
+#   active (measured, one shared + one top-1 per block)  =   379,119,816
+#   sparsity                                             = 4.23x
+#   fit at 6.00 B/param: 1.6054e9 * 6 = 9.63 GB = 8.97 GiB
+#   measured peak, 200 steps at 8,192 tokens                      = 9.756 GiB
+#
+# E = 8 is the largest expert count that completes the real 8,192-token shape. E = 9
+# is 1.782B and 10.69 GB of parameters alone: it took three 2,048-token steps and
+# then OOM'd at step 1 of the 8,192-token arm, 10.45 GiB allocated against 11.34 GiB
+# of process space under the other jobs on this box. E = 8 at 8,192 tokens ran 200
+# and 2,000 steps and is 4.1x faster in tokens/s than E = 9 at 2,048.
+[model]
+layers = 24
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3168
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+# Ternary body with the first block at 4 bits: the sensitivity map puts 48% of the
+# 2-bit damage there.
+weight_qat = "ternary_native"
+# The four-bit activation GEMM computed a different function by 3.4 nats; off.
+lowbit_mode = "off"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+# Routed experts: top-1 plus one always-on shared expert. Capacity dispatch is the
+# fixed-shape gather: it sorts the assignments and reads `mean + 6 sigma` slots per
+# expert, so no launch shape depends on the routing. `dropped` counts the overflow
+# and is zero on every step measured.
+moe_experts = 8
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_form = "residual"
+loop_spectral = 0.0
+activation_store = "bf16"
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 1_900_000_000
+# Four documents per window: 8,192 tokens per step. The larger window amortises the
+# per-parameter work (optimizer, code rebuilds) over 4x the tokens and measured
+# 3.40 s/step against 3.68 s at one document, so it is both faster in tokens/s and
+# the shape the 19B plan used.
+batch = 1
+pack_docs = 4
+lr = 1e-5
+warmup = 0.05
+schedule = "wsd"
+min_lr_ratio = 0.5
+seed = 7
+out = "runs/train3b"
+eval_batches = 8
+eval_every = 100
+ckpt_every = 1000
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.0
+bytes_per_token = 3.63578
+grad_checkpoint = true
+# The captured step is the forward and the backward only: AdamW8Bit's state
+# rebinding and stochastic rounding cannot be recorded, so its step runs eagerly
+# after the replay on the gradient buffers the replay wrote. Measured at 8,192
+# tokens over six steps: 2.25 s/step (3,637 tok/s) against 3.23 s eager in the same
+# process. The eager 8-bit update is 1.5 s of that and is the remaining floor.
+cuda_graph = true
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+# Packed file: ternary body 2 bits, block 0 int4 4.5 bits, factored table 4 bits,
+# norms 16 bits, plus scales. plan_model measured 423 MB packed / 432 MB wide.
+max_file_mb = 450

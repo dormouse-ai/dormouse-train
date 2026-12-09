@@ -1,0 +1,66 @@
+# Self-hparams arm H1: the same 3-block d=768 / 6-pass stack, seed, data and
+# 256-token windows as H0. loop_loss_weight, spectral lambda/target, the soft clip
+# multiple and the weight-average decay are learned inside the bounds in
+# configs/selfhparams_bounds.json, initialised at the H0 point. loop_anchor (lambda_p)
+# is the existing learned parameter in both arms.
+[model]
+embed_rank = 128
+layers = 3
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32768
+seq_len = 256
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+activation_store = "bf16"
+ffn_tsct_rank = 256
+loop_passes = 6
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_no_skip = true
+loop_form = "pure"
+loop_pure_norm = true
+loop_spectral = 0.99
+loop_anchor = 0.1
+delta_experts = 32
+delta_rank = 32
+loop_loss_weight = 0.5
+loop_loss_passes = 0
+loop_loss_norm = true
+loop_loss_late_boost = 0.0
+loop_log_pass_loss = true
+loop_agree_stop = 1.0
+loop_scan = false
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 768_000
+batch = 1
+lr = 1.0e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/selfhparams/h1"
+eval_batches = 8
+eval_every = 100
+ckpt_every = 100_000
+grad_clip = 1.0
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = false
+pack_docs = 1
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.995
+weight_average_start = 0.5

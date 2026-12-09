@@ -1,0 +1,37 @@
+# MTP arm M4: same stack and tokens per step as M0, four extra horizons.
+[model]
+layers = 3
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32768
+seq_len = 2048
+loop_passes = 1
+mtp_tokens = 4
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 10_240_000
+batch = 1
+lr = 2.5e-4
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/mtp/m4"
+eval_batches = 8
+eval_every = 200
+ckpt_every = 1000
+grad_clip = 1.0
+bytes_per_token = 3.63578
+grad_checkpoint = false
+cuda_graph = false
+pack_docs = 1
+param_clip = 0.0
+weight_average = 0.0

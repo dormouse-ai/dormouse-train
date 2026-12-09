@@ -1,0 +1,53 @@
+# Evaluation geometry for the 3L/768 pilot at 256k. The weights are
+# runs/masterpiece/ckpt.pt (or runs/long256k/pilot/ckpt.pt). Only the window and the
+# slice count change: 256 slices of 1,024 tokens, 64-token halo, same block shapes.
+# This is the model-side half of the state-bottleneck experiment; 2k and 32k use the
+# same file with loop_passes 2 and 32, keeping the slice width at 1,024.
+[model]
+layers = 3
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 128
+d_ffn = 3072
+vocab = 32768
+seq_len = 262144
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+loop_passes = 256
+loop_scan = true
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_scan_halo = 64
+loop_gqa_every = 1
+loop_loss_weight = 0.0
+loop_log_pass_loss = false
+weight_qat = "ternary_native"
+ffn_tsct_rank = 256
+embed_rank = 128
+delta_experts = 32
+delta_rank = 32
+rope = true
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 1_000_000
+batch = 1
+lr = 5.0e-5
+warmup = 0.01
+schedule = "wsd"
+seed = 7
+out = "runs/long256k/eval"
+eval_batches = 1
+eval_every = 1000
+ckpt_every = 1000
+grad_clip = 1.0
+bytes_per_token = 3.63578
+grad_checkpoint = false
+cuda_graph = false

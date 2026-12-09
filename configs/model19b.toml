@@ -1,0 +1,87 @@
+# model19b: 19B stored / 380M active, 50x sparse, 2-bit file.
+#
+# Arithmetic from the widths, not from a guess:
+#   one expert           3 * 768 * 3168                    =     7,299,072
+#   active FFN            24 layers * (1 shared + 1 top-1)  =   350,355,456
+#   attention + table     KDA/KDA/GQA, 8 periods, embed 128 =    30,589,128
+#   active                per token                         =   380,944,584
+#   routed per layer      E = round((19e9 - base) / (24 * 7,299,072)) - 1 = 107
+#   stored                24 * (107 + 1) * 7,299,072 + base = 18,949,791,066
+#   sparsity              18,949,791,066 / 380,944,584      = 49.74x
+#
+# File: every ternary matrix is 2 bits; block 0 is int4 (4 bits) with one
+# scale per 32 weights (0.5 bit); the factored table is 4 bits; norms 16 bits.
+#   bits = (18,945,390,661 - 789,328,456) * 2
+#        + 789,328,456 * 4.5 + 4,292,608 * 4 + 107,797 * 16
+#        + 7,600 matrix scales * 16
+#        = 39,883,119,246 bits = 4.985 GB  (raw 2-bit body alone: 4.737 GB)
+# The 3% header/scale model in bits.py reports 5.084 GB, which is why the
+# exact packed budget above, not the gate's uniform estimate, is the number.
+#
+# No loop: loop_passes = 1. The measured loop-as-depth result was flat at
+# width, so depth is the plain stack and the block weights are not reused.
+[model]
+layers = 24
+d_model = 768
+n_heads = 8
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3168
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+# Ternary body; the first block is built at 4 bits because its quantisation
+# damage is where the sensitivity map puts most of the 2-bit cost.
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+# The table is factored; no low-rank FFN, so the expert bill is the full
+# SwiGLU at d_ffn and the count above is the one the model builds.
+embed_rank = 128
+ffn_tsct_rank = 0
+# Per-token mixture: one shared expert plus the best routed expert.
+moe_experts = 107
+moe_topk = 1
+moe_shared = 1
+# No recurrence: one pass over the stack.
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+# The four-bit activation store is a loop-segment mechanism; with one pass
+# there is no segment, so the store is bf16 and no flag is inert.
+activation_store = "bf16"
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 1_900_000_000
+batch = 1
+lr = 1e-5
+warmup = 0.05
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/model19b"
+eval_batches = 8
+eval_every = 100
+ckpt_every = 1000
+# A 50x sparse stack still needs the cap: one expert's spike cannot move the
+# global norm, so the per-parameter cap runs first.
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.995
+weight_average_start = 0.5
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = true
+pack_docs = 4
+# 5 GB decimal, the shipped-file ceiling.
+max_file_mb = 5000

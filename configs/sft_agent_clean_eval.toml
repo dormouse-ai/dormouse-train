@@ -1,0 +1,64 @@
+# Evaluation shape for the clean agentic SFT checkpoint: the training model is the same
+# dense2 stack, but the prompt window is 2048 so a 12-step episode is not truncated.
+# The tokenizer is the base 32k vocabulary without out-of-vocabulary added tokens.
+[model]
+layers = 12
+d_model = 1536
+n_heads = 12
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 6144
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_form = "residual"
+loop_spectral = 0.0
+activation_store = "bf16"
+
+[data]
+kind = "sft"
+train = "data-agentic-clean/train.bin"
+heldout = "data-agentic-clean/heldout.bin"
+tokenizer = "data-agentic-clean/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 568932
+batch = 1
+accum = 2
+pack_docs = 1
+lr = 3e-5
+warmup = 0.03
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/sft_agent_clean"
+eval_batches = 4
+eval_every = 50
+ckpt_every = 250
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.0
+bytes_per_token = 2.634063
+grad_checkpoint = true
+cuda_graph = false
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 450
+init_from = "runs/dense2/ckpt.pt"
