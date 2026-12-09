@@ -15,7 +15,7 @@ n_kv_heads = 2
 head_dim = 64
 d_ffn = 3072
 vocab = 32768
-seq_len = 2048
+seq_len = 4096
 attn_pattern = ["kda", "kda", "gqa"]
 c_lat = 64
 kda_chunk = 64
@@ -38,19 +38,20 @@ loop_no_skip = false
 activation_store = "bf16"
 
 [data]
+kind = "sft"
 train = "data-merged/train.bin"
 heldout = "data-merged/heldout.bin"
 tokenizer = "tokenizer32k.json"
 dtype = "uint16"
 
 [train]
-tokens = 24000000
-batch = 2
+tokens = 8000000
+batch = 1
 pack_docs = 1
 #: A frozen base tolerates a higher rate on the small slice than the full model did at
 #: one epoch, because only the dialect layer moves and it starts from random-ish format
 #: behaviour rather than from a converged language model.
-lr = 1e-4
+lr = 5e-5
 warmup = 0.03
 schedule = "wsd"
 min_lr_ratio = 0.2
@@ -58,18 +59,24 @@ seed = 7
 out = "runs/sft_format"
 #: The frozen-base rule: the held-out language must not move. Below 0.05 the pass keeps
 #: its format and the base keeps its BPB; above it the run is discarded.
+#:
+#: Eight million tokens over a 764k corpus is 10.5 epochs: enough to learn a dialect,
+#: few enough that the frozen base is not asked to memorise 431k supervised tokens
+#: thirty times as the first attempt did at twenty-four million.
+#: The window is 4,096 because 35 documents carry 15.8% of the supervised tokens and a
+#: 2,048 window truncates their tails, which is most of the long agent trajectories.
 init_from = "runs/train138m/ckpt.pt"
 trainable = "format"
 eval_batches = 8
-eval_every = 100
-ckpt_every = 500
+eval_every = 50
+ckpt_every = 250
 grad_clip = 1.0
 param_clip = 4.0
 param_clip_decay = 0.99
 weight_average = 0.0
 bytes_per_token = 3.63578
 grad_checkpoint = true
-cuda_graph = true
+cuda_graph = false
 shadow_dtype = "bf16"
 optimizer = "adamw8bit"
 max_file_mb = 90

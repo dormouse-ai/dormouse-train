@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["ManifestReport", "check_manifest", "raise_on_bad_manifest"]
+__all__ = ["ManifestReport", "check_manifest", "check_sft_manifest", "raise_on_bad_manifest"]
 
 #: A share sum is compared to 1.0 at this width; TOML-rounded shares must pass.
 SHARE_TOLERANCE = 1e-6
@@ -145,6 +145,27 @@ def check_manifest(bin_path: str | Path) -> ManifestReport:
         if not isinstance(sha, str) or not sha:
             violations.append("manifest has no tokenizer_sha")
 
+        supervised = manifest.get("supervised_tokens")
+        if supervised is not None:
+            fraction = _number(manifest.get("supervised_fraction"))
+            if isinstance(supervised, bool) or not isinstance(supervised, int):
+                violations.append(f"supervised_tokens {supervised!r} is not an integer")
+            elif supervised < 0:
+                violations.append(f"supervised_tokens {supervised} is negative")
+            elif tokens is not None and supervised > tokens:
+                violations.append(f"supervised_tokens {supervised} > tokens {tokens}")
+            if fraction is None or not 0.0 <= fraction <= 1.0:
+                violations.append(
+                    f"supervised_fraction must be in [0, 1], got "
+                    f"{manifest.get('supervised_fraction')!r}"
+                )
+            elif isinstance(supervised, int) and tokens:
+                expected = supervised / tokens
+                if abs(fraction - expected) > 1e-3:
+                    violations.append(
+                        f"supervised_fraction {fraction} != {supervised}/{tokens} = {expected:.6f}"
+                    )
+
     return ManifestReport(
         bin_path=path,
         manifest_path=manifest_path,
@@ -162,3 +183,42 @@ def raise_on_bad_manifest(bin_path: str | Path) -> ManifestReport:
             f"{report.bin_path} fails its data manifest: " + "; ".join(report.violations)
         )
     return report
+
+
+def check_sft_manifest(bin_path: str | Path, *, tokens: int, supervised: int) -> None:
+    """Refuse an SFT sidecar whose supervised count cannot describe this stream.
+
+    `SFTBin` already computed both numbers from the file, so this is the exact check the
+    loader can make: a manifest that claims more supervised tokens than the stream holds,
+    or a fraction computed against another split, cannot be true.
+    """
+    manifest_path = _manifest_path(Path(bin_path))
+    if not manifest_path.exists():
+        return
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"{manifest_path} is not readable JSON: {error}") from error
+    if not isinstance(payload, dict):
+        raise ValueError(f"{manifest_path} is not a JSON object")
+    violations: list[str] = []
+    declared_tokens = payload.get("tokens")
+    if declared_tokens != tokens:
+        violations.append(f"tokens {declared_tokens!r} != {tokens} from the stream")
+    declared = payload.get("supervised_tokens")
+    if declared != supervised:
+        violations.append(
+            f"supervised_tokens {declared!r} != {supervised} recomputed from the mask"
+        )
+    if supervised > tokens:
+        violations.append(f"supervised {supervised} exceed {tokens} tokens")
+    fraction = _number(payload.get("supervised_fraction"))
+    if fraction is None:
+        violations.append("manifest has no usable supervised_fraction")
+    elif abs(fraction - supervised / max(1, tokens)) > 1e-3:
+        violations.append(
+            f"supervised_fraction {fraction} != {supervised}/{tokens} = "
+            f"{supervised / max(1, tokens):.6f}"
+        )
+    if violations:
+        raise ValueError(f"{Path(bin_path)} fails its SFT manifest: " + "; ".join(violations))

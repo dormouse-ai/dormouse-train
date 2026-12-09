@@ -33,6 +33,7 @@ import numpy as np
 import torch
 
 from .bin import TokenBin
+from .manifest import check_sft_manifest
 from .tokenizer import Tokenizer
 
 __all__ = ["SFTBin", "assistant_mask", "render_chat"]
@@ -163,6 +164,8 @@ class SFTBin:
         ) = _turn_spans(self._bin.tokens, assistant_ids, end_ids)
         if self._marker_starts.size == 0:
             raise ValueError(f"no {ASSISTANT} turn in {self._bin.path}")
+        mask = assistant_mask(self._bin.tokens, assistant_ids=assistant_ids, end_ids=end_ids)
+        check_sft_manifest(self._bin.path, tokens=len(self._bin), supervised=int(mask.sum()))
 
     @classmethod
     def from_tokenizer(
