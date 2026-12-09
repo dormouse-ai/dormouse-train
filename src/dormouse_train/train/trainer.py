@@ -149,8 +149,9 @@ class Trainer:
                 )
             model = model.to(torch.bfloat16)
         #: The store's cells are fixed addresses a captured replay writes; size them for
-        #: one window before any optimizer state or checkpoint touches the model.
-        model.prepare_keystore(config.train.batch, config.model.seq_len * config.train.pack_docs)
+        #: one window before any optimizer state or checkpoint touches the model. A packed
+        #: window is `pack_docs` documents on the store's batch axis, one seq_len each.
+        model.prepare_keystore(config.train.batch * config.train.pack_docs, config.model.seq_len)
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
             model.load_state_dict(load(initial).model)
@@ -163,6 +164,10 @@ class Trainer:
             from ..model.quant import set_code_cache
 
             set_code_cache(False)
+        #: Freeze before the optimizer exists: a frozen parameter must not own state.
+        from .freeze import apply as _freeze
+
+        self.trainable_params, self.frozen_params = _freeze(model, config.train.trainable)
         optimizer: torch.optim.Optimizer
         body_only_graph = config.train.cuda_graph and config.train.optimizer == "adamw8bit"
         if config.train.cuda_graph and not body_only_graph:
@@ -410,9 +415,7 @@ class Trainer:
             #: cannot alter the objective and needs no parity gate.
             if not isinstance(train_bin, SFTBin) and hasattr(train_bin, "prefetch"):
                 nxt = (step + 1) * config.train.accum
-                train_bin.prefetch(
-                    nxt, config.train.batch, span, config.train.seed
-                )
+                train_bin.prefetch(nxt, config.train.batch, span, config.train.seed)
             xs: list[torch.Tensor] = []
             ys: list[torch.Tensor] = []
             masks: list[torch.Tensor] = []

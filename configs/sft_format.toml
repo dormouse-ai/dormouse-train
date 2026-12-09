@@ -1,0 +1,75 @@
+# The format pass: teach the dialect without overwriting the language.
+#
+# Full supervision of the previous base moved held-out BPB from 1.933 to 5.5 and produced
+# a model that never emitted its stop token. Every weight was free to move, so the format
+# was paid for with the language. Here 8.1% of the parameters may move: the last block,
+# its two norms and the tied head. The rest is frozen and owns no optimizer state.
+#
+# Frozen   175.80M (91.9%)
+# Trainable 15.55M (8.1%)
+[model]
+layers = 12
+d_model = 768
+n_heads = 12
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_form = "residual"
+loop_spectral = 0.0
+loop_no_skip = false
+activation_store = "bf16"
+
+[data]
+train = "data-merged/train.bin"
+heldout = "data-merged/heldout.bin"
+tokenizer = "tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 24000000
+batch = 2
+pack_docs = 1
+#: A frozen base tolerates a higher rate on the small slice than the full model did at
+#: one epoch, because only the dialect layer moves and it starts from random-ish format
+#: behaviour rather than from a converged language model.
+lr = 1e-4
+warmup = 0.03
+schedule = "wsd"
+min_lr_ratio = 0.2
+seed = 7
+out = "runs/sft_format"
+#: The frozen-base rule: the held-out language must not move. Below 0.05 the pass keeps
+#: its format and the base keeps its BPB; above it the run is discarded.
+init_from = "runs/train138m/ckpt.pt"
+trainable = "format"
+eval_batches = 8
+eval_every = 100
+ckpt_every = 500
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.0
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = true
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 90

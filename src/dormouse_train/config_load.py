@@ -429,6 +429,11 @@ def load_config(path: str | Path) -> Config:
             ),
             init_from=_optional_path(train, "train", "init_from"),
             optimizer=_str(train, "train", "optimizer") if "optimizer" in train else "adamw",
+            #: Without this line the field parses as its default and a run that names a
+            #: frozen slice silently trains every weight. This project has shipped four
+            #: mechanisms whose config key was read nowhere; the test in
+            #: `tests/test_freeze.py` pins the round trip.
+            trainable=_str(train, "train", "trainable") if "trainable" in train else "all",
             shadow_dtype=(
                 _str(train, "train", "shadow_dtype") if "shadow_dtype" in train else "fp32"
             ),

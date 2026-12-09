@@ -1,0 +1,59 @@
+"""Freeze all but a named slice of the model, so a format can be added without
+overwriting the language.
+
+The measured failure this answers: full supervision of a 400M base on 163k chat tokens
+for three epochs moved the held-out BPB from 1.933 to 5.5 and produced a model that never
+emitted its stop token. The corpus was not the problem; every weight was free to move.
+A frozen base with a small trainable slice keeps the language and only learns the
+dialect.
+"""
+
+from __future__ import annotations
+
+import re
+
+import torch
+
+__all__ = ["PATTERNS", "apply"]
+
+#: Each pattern is a regular expression over `named_parameters()` names. The last block,
+#: the two norms that bracket it, and the head are the smallest slice that can express a
+#: new output format; the embeddings stay frozen because they carry the vocabulary the
+#: base already learned.
+PATTERNS: dict[str, str] = {
+    "all": ".*",
+    "last_block": r"blocks\.\d+\.(mlp|attn)\.(down|up|gate|o_proj|q_proj|k_proj|v_proj|scale)",
+    "norms": r"norm",
+    "head": r"(head|norm_f)",
+    "format": r"(blocks\.11\.|norm_f|head|norm2|norm1)",
+}
+
+
+def apply(model: torch.nn.Module, name: str) -> tuple[int, int]:
+    """Freeze every parameter that does not match `name`; return `(trainable, frozen)`."""
+    pattern = PATTERNS.get(name)
+    if pattern is None:
+        raise ValueError(
+            f"train.trainable={name!r} is not one of {sorted(PATTERNS)}: a name that "
+            "matches nothing would silently freeze the whole model"
+        )
+    regex = re.compile(pattern)
+    trainable = frozen = 0
+    for param_name, param in model.named_parameters():
+        keep = bool(regex.search(param_name))
+        param.requires_grad_(keep)
+        if keep:
+            trainable += param.numel()
+        else:
+            frozen += param.numel()
+    if trainable == 0:
+        raise ValueError(
+            f"train.trainable={name!r} matched no parameter: the pattern is wrong for "
+            "this model's names, and a run with nothing to train would learn nothing"
+        )
+    return trainable, frozen
+
+
+def trainable_parameters(model: torch.nn.Module) -> list[torch.nn.Parameter]:
+    """The parameters an optimizer should own; frozen ones must not take state."""
+    return [p for p in model.parameters() if p.requires_grad]

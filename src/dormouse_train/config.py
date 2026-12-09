@@ -451,6 +451,12 @@ class TrainConfig:
     #: Fraction of peak the cosine lands on; the paper's 0.1.
     min_lr_ratio: float = 0.0
     init_from: Path | None = None
+    #: Which parameters may move. `all` is pretraining; `last_block` freezes everything
+    #: except the final block, the norms and the head, which is how a format is taught
+    #: without overwriting the language the base already has. Full supervision of a
+    #: small model on a small corpus measured a held-out regression from 1.93 to 5.5
+    #: BPB, so a run that intends to add a format must name a narrower set.
+    trainable: str = "all"
     optimizer: str = "adamw"
     #: Storage of the master weights: `fp32` is the old 4-byte shadow, `bf16` halves the
     #: weight and gradient bill and needs stochastic rounding in the optimizer, because a

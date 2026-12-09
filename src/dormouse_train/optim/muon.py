@@ -164,6 +164,16 @@ def route(name: str, param: torch.Tensor) -> str:
     )
 
 
+def _live(model: nn.Module) -> set[int]:
+    """Ids of the parameters that may move.
+
+    A frozen parameter must not own optimizer state: at twenty bytes per parameter the
+    difference is whether a run fits, and the eight-bit and fused paths take explicit
+    gradient lists that a `None` would break.
+    """
+    return {id(p) for p in model.parameters() if p.requires_grad}
+
+
 def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = None) -> Optimizer:
     """Build AdamW, 8-bit AdamW, ADana, or the Muon + AdamW pair, from `train.optimizer`."""
     train = config.train
@@ -178,6 +188,9 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
         # The comparison is only about the update rule if both arms skip decay on the
         # same tensors: the token table, norm gains and biases.
         decay, no_decay = decay_groups(model)
+        live = _live(model)
+        decay = [p for p in decay if id(p) in live]
+        no_decay = [p for p in no_decay if id(p) in live]
         #: The self-cost gates are architecture decisions, not weights: a logit has to
         #: travel from +3 to below zero inside one short run, so they get their own rate
         #: and no decay. Everything else stays on the task schedule.
@@ -232,7 +245,9 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
     # Both arms take the same decay partition: the token table, norm gains and biases
     # are excluded there. The Muon arm used to decay nothing while its AdamW arm
     # decayed the table, so the A/B differed in two things, not one.
+    live = _live(model)
     decay, _ = decay_groups(model)
+    decay = [p for p in decay if id(p) in live]
     decay_ids = {id(param) for param in decay}
     groups: list[dict[str, Any]] = []
     for use_muon, params in ((True, muon_params), (False, adamw_params)):
