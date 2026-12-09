@@ -247,6 +247,8 @@ class DecodeSession:
         model = self.model
         h = model.embed(self.token)
         if self.pure:
+            pad = getattr(model, "scratch", None)
+            pad_state = pad.init() if pad is not None else None
             for index in range(self.passes):
                 inner = h
                 for block, st in zip(model.blocks, self.states[index], strict=True):
@@ -260,6 +262,13 @@ class DecodeSession:
                     #: Pass 1 is the stack's traversal and is not normed; every extra
                     #: pass ends with the same RMSNorm `run_loop` applies.
                     h = model.norm(inner) if index and model.config.loop_pure_norm else inner
+                if pad is not None and pad_state is not None:
+                    #: The lag-one scratchpad, same order as training: write this pass,
+                    #: then add the previous pass's entry back.
+                    pad.write(pad_state, index, h)
+                    previous = pad.read(pad_state, index - 1)
+                    if previous is not None:
+                        h = h + previous
         else:
             for index in range(self.passes):
                 if index == 0:
@@ -315,6 +324,8 @@ class DecodeSession:
         seq = ids.shape[1]
         h = model.embed(ids)
         if self.pure:
+            pad = getattr(model, "scratch", None)
+            pad_state = pad.init() if pad is not None else None
             for index in range(self.passes):
                 inner = h
                 for block, st in zip(model.blocks, self.states[index], strict=True):
@@ -324,6 +335,11 @@ class DecodeSession:
                     h = h + omega * (inner - h)
                 else:
                     h = model.norm(inner) if index and model.config.loop_pure_norm else inner
+                if pad is not None and pad_state is not None:
+                    pad.write(pad_state, index, h)
+                    previous = pad.read(pad_state, index - 1)
+                    if previous is not None:
+                        h = h + previous
                 if on_pass is not None:
                     on_pass(index, h)
         else:

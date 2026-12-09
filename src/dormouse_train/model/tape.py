@@ -46,6 +46,7 @@ class Tape(nn.Module):
         self.erase = nn.Linear(width, width, bias=False)
         self.add = nn.Linear(width, width, bias=False)
         self.mix = nn.Linear(width, 1, bias=False)
+        self.eps = 1e-6
 
     def init(self, batch: int, device: torch.device, dtype: torch.dtype) -> TapeState:
         """An empty tape with the head on the first cell."""
@@ -68,6 +69,38 @@ class Tape(nn.Module):
     def read(self, state: TapeState, weights: torch.Tensor) -> torch.Tensor:
         """Weighted sum of the cells at the head."""
         return torch.einsum("bc,bcd->bd", weights, state.cells)
+
+    def visible(
+        self,
+        h: torch.Tensor,
+        read: torch.Tensor,
+        *,
+        mode: str,
+        alpha: torch.Tensor | float = 1.0,
+    ) -> torch.Tensor:
+        """Scale a read to the state's own magnitude so it can move the state.
+
+        The measured failure is scale: a read of norm 700 added to a state of norm 2e6 is
+        0.03% of it, so zeroing the read changes nothing. `unit` gives every row a read
+        with that row's state norm; `learned` does the same through a per-pass scalar;
+        `clip` matches the tensor RMS and then caps each row at its own state norm, so the
+        tape cannot dominate. Norms are fp32 because the quotient loses its direction in
+        bf16 at these magnitudes.
+        """
+        if mode == "add":
+            return read
+        state = h.float()
+        value = read.float()
+        state_norm = state.norm(dim=-1, keepdim=True).clamp_min(self.eps)
+        if mode == "clip":
+            state_rms = state.pow(2).mean().sqrt().clamp_min(self.eps)
+            value_rms = value.pow(2).mean().sqrt().clamp_min(self.eps)
+            scaled = value * (state_rms / value_rms)
+            cap = state_norm / scaled.norm(dim=-1, keepdim=True).clamp_min(self.eps)
+            return (scaled * cap.clamp(max=1.0)).to(read.dtype)
+        value_norm = value.norm(dim=-1, keepdim=True).clamp_min(self.eps)
+        scale = state_norm / value_norm * alpha
+        return (value * scale).to(read.dtype)
 
     def write(self, state: TapeState, weights: torch.Tensor, value: torch.Tensor) -> TapeState:
         """Erase then add, so a write can clear a cell as well as fill it."""

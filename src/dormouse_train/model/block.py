@@ -32,8 +32,10 @@ from torch import nn
 from ..config import ATTENTION_KINDS, FFN_ACTS, ModelConfig
 from . import fused, lowbit, quant, tsct
 from .gqa import GQA
+from .hybrid_ffn import HybridFFN
 from .kda import KDA
 from .memory_ffn import MemoryFFN
+from .moe import MoEFFN
 
 __all__ = ["Block", "RMSNorm", "SwiGLU"]
 
@@ -155,8 +157,45 @@ class Block(nn.Module):
                 parallax=kind == "parallax",
             )
         self.norm2 = RMSNorm(config.d_model)
-        self.mlp: SwiGLU | MemoryFFN
-        if config.memory_ffn_rows:
+        self.mlp: SwiGLU | MemoryFFN | MoEFFN | HybridFFN
+        base: SwiGLU | MoEFFN
+        if config.moe_experts:
+            base = MoEFFN(
+                config.d_model,
+                config.d_ffn,
+                experts=config.moe_experts,
+                top_k=config.moe_topk,
+                shared=config.moe_shared,
+                act=config.ffn_act,
+                write_std=write_std,
+                dispatch=config.moe_dispatch,
+                capacity=config.moe_capacity,
+            )
+        else:
+            base = SwiGLU(
+                config.d_model,
+                config.d_ffn,
+                rank=config.ffn_tsct_rank,
+                act=config.ffn_act,
+                write_std=write_std,
+            )
+        if config.memory_ffn_rows and config.memory_ffn_hybrid:
+            #: The read sits beside the computed path, not instead of it: the gate
+            #: chooses per channel, and `base` is the whole dense or MoE FFN.
+            self.mlp = HybridFFN(
+                base,
+                MemoryFFN(
+                    config.d_model,
+                    config.d_ffn,
+                    rows=config.memory_ffn_rows,
+                    shards=config.memory_ffn_shards,
+                    act_before=config.memory_ffn_act_before,
+                    glu=True,
+                    write_std=write_std,
+                ),
+                config.d_model,
+            )
+        elif config.memory_ffn_rows:
             #: The addressed read replaces gate and up; `down` stays, and the query is
             #: the only learned map into the address space.
             self.mlp = MemoryFFN(
@@ -168,13 +207,7 @@ class Block(nn.Module):
                 write_std=write_std,
             )
         else:
-            self.mlp = SwiGLU(
-                config.d_model,
-                config.d_ffn,
-                rank=config.ffn_tsct_rank,
-                act=config.ffn_act,
-                write_std=write_std,
-            )
+            self.mlp = base
         if config.weight_qat == "ternary_native":
             quant.native_ternarize(self)
             tsct.native_ternarize(self, bits=config.factor_bits)

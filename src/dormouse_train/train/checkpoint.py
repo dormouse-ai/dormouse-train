@@ -28,7 +28,15 @@ from torch import nn
 
 from ..config import Config
 
-__all__ = ["FILENAME", "VERSION", "Checkpoint", "load", "save", "truncate_journal"]
+__all__ = [
+    "FILENAME",
+    "VERSION",
+    "Checkpoint",
+    "load",
+    "save",
+    "stamp_structure",
+    "truncate_journal",
+]
 
 #: Bump when the payload's meaning changes; old files are then refused.
 #: 2: the config travels as plain data so `weights_only=True` can read the file.
@@ -61,6 +69,10 @@ class Checkpoint:
     #: re-seeds every ceiling from the first step's own peak, which is a clip that is off
     #: for one step and a different reference afterwards.
     param_clip: dict[str, Any] | None = None
+    #: How this shape was reached: the structural mutation history and the shape it
+    #: encodes. A self-modification run writes it so a resume can prove the checkpoint
+    #: rebuilds the shape it was trained as, not a silently different one.
+    structure: dict[str, Any] | None = None
 
 
 def corpus_stamp(path: str | Path) -> dict[str, Any]:
@@ -90,6 +102,7 @@ def save(
     corpus: dict[str, Any] | None = None,
     average: dict[str, Any] | None = None,
     clip: dict[str, Any] | None = None,
+    structure: dict[str, Any] | None = None,
 ) -> Path:
     """Write `ckpt.pt`, creating its directory; return the path written."""
     target = Path(path)
@@ -114,6 +127,8 @@ def save(
         #: The cap's references. A resume that dropped them would train with a different
         #: clip on step N than the interrupted run would have used.
         **({"param_clip": clip} if clip is not None else {}),
+        #: The structural history a self-modification run needs to rebuild this shape.
+        **({"structure": structure} if structure is not None else {}),
     }
     # Write beside the target, then rename: a crash mid-write leaves the previous
     # checkpoint whole instead of a truncated file the run cannot resume from.
@@ -215,8 +230,30 @@ def load(path: str | Path) -> Checkpoint:
         model=cast(dict[str, Any], raw["model"]),
         model_avg=cast(dict[str, Any] | None, raw.get("model_average")),
         param_clip=cast(dict[str, Any] | None, raw.get("param_clip")),
+        structure=cast(dict[str, Any] | None, raw.get("structure")),
         optimizer=cast(dict[str, Any], raw["optimizer"]),
     )
+
+
+def stamp_structure(path: str | Path, structure: dict[str, Any]) -> None:
+    """Attach a structural history to an existing checkpoint, atomically.
+
+    The trainer writes the weights; the self-modification loop writes the shape it
+    reached after the run has already saved. Rewriting the payload instead of the
+    file keeps a crash from truncating the only artifact that can be resumed.
+    """
+    target = Path(path)
+    raw = cast(dict[str, Any], torch.load(target, map_location="cpu", weights_only=True))
+    raw["structure"] = structure
+    handle, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    os.close(handle)
+    temporary = Path(name)
+    try:
+        torch.save(raw, temporary)
+        os.replace(temporary, target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _optimizer_names(model: nn.Module, optimizer: torch.optim.Optimizer) -> list[str]:

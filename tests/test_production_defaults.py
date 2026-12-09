@@ -58,14 +58,18 @@ def _built() -> tuple[object, Trainer, torch.nn.Module, PerParamClip, WeightAver
 def test_the_production_config_names_every_measured_mechanism() -> None:
     config = load_config(PRODUCTION)
     assert config.model.weight_qat == "ternary_native"
-    assert config.model.lowbit_mode == "nvfp4"
+    assert config.model.lowbit_mode == "off"
     assert config.model.activation_store == "fp4"
     assert config.train.param_clip == 4.0
     assert config.train.cuda_graph is True
     assert config.train.pack_docs == 4
     assert config.train.weight_average == 0.995
-    assert config.model.loop_passes == 6
-    assert config.model.loop_form == "pure"
+    # Measured, not chosen: six passes diverged under a long horizon and the pure form
+    # reaches an input-independent fixed point after two, so production runs one residual
+    # pass. The counter evidence is in `research/LOOP-CLOSED.md`.
+    assert config.model.loop_passes == 1
+    assert config.model.loop_form == "residual"
+    assert config.model.loop_loss_weight == 0.0
     assert config.model.loop_pure_norm is True
 
 
@@ -76,7 +80,7 @@ def test_the_built_model_has_ternary_weights_and_the_pure_norm() -> None:
     assert any(module.__class__.__name__.endswith("FactorLinear") for module in model.modules()), (
         "ffn_tsct_rank built no factorised FFN"
     )
-    assert model.loop_passes == 6
+    assert model.loop_passes == 1
     assert model.loop_end - model.loop_start == model.config.layers
     assert model.config.loop_pure_norm is True
     #: Every block application starts from an RMSNorm; that is the norm between the
@@ -86,9 +90,24 @@ def test_the_built_model_has_ternary_weights_and_the_pure_norm() -> None:
 
 
 def test_the_built_model_requests_the_full_loop_four_bit_store() -> None:
-    _config, _trainer, model, _clip, _average = _built()
+    """The mechanism, not the recipe.
+
+    Production runs one residual pass, so a whole-loop segment is not requested there and
+    asserting that it is would encode a recipe the measurements retired. The mechanism must
+    still switch on when a multi-pass loop asks for it, which is what this builds.
+    """
+    config, _trainer, model, _clip, _average = _built()
     assert model._store_mode() == "fp4"
-    assert model._full_loop_requested() is True
+    multi = dataclasses.replace(
+        config.model, loop_passes=6, loop_form="residual", loop_loss_weight=0.5
+    )
+    other = Trainer(
+        dataclasses.replace(config, model=multi),
+        steps=2,
+        device="cpu",
+    )
+    built, _optimizer, _clip, _average, _engine = other.build(2)
+    assert built._full_loop_requested() is True
 
 
 def test_the_trainer_built_a_cap_and_an_average() -> None:
@@ -112,13 +131,30 @@ def test_the_ternary_code_is_built_once_and_then_reused() -> None:
 
 
 def test_the_four_bit_segment_reports_its_counter() -> None:
-    _config, _trainer, model, _clip, _average = _built()
+    """A multi-pass loop must report the four-bit segment counter.
+
+    Production is one residual pass, so the whole-loop segment is not requested there;
+    the counter belongs to the mechanism, and the mechanism needs a loop that has more
+    than one pass to segment.
+    """
+    config, _trainer, _model, _clip, _average = _built()
+    multi = dataclasses.replace(
+        config, model=dataclasses.replace(
+            config.model, loop_passes=6, loop_form="residual", loop_loss_weight=0.0
+        )
+    )
+    built, _optimizer, _clip2, _average2, _engine = Trainer(
+        multi, steps=2, device="cpu"
+    ).build(2)
+    assert built._full_loop_requested() is True, (
+        "the segment only exists when the loop has more than one pass"
+    )
     counters = Counters()
-    x = torch.randint(0, model.config.vocab, (1, 64))
-    y = torch.randint(0, model.config.vocab, (1, 64))
-    model.loss(x, y, counters=counters)
+    x = torch.randint(0, built.config.vocab, (1, 64))
+    y = torch.randint(0, built.config.vocab, (1, 64))
+    built.loss(x, y, counters=counters)
     assert counters.counts["fp4_act_store"] > 0
-    assert model.fp4_store_used is True
+    assert built.fp4_store_used is True
 
 
 def test_the_gradient_cap_clips_a_spike() -> None:
@@ -164,6 +200,7 @@ def test_the_production_run_reports_the_graph_the_matmul_and_the_store(
         pytest.skip("the production corpus is not on this machine")
     config = dataclasses.replace(
         config,
+        model=dataclasses.replace(config.model, lowbit_mode="nvfp4"),
         train=dataclasses.replace(
             config.train,
             out=tmp_path / "defaults",
@@ -201,11 +238,13 @@ def test_the_production_run_reports_the_graph_the_matmul_and_the_store(
 @needs_cuda
 @pytest.mark.gpu
 def test_the_four_bit_matmul_stays_within_the_measured_bpb(tmp_path: Path) -> None:
-    """The auto rule is gone; the cost is still bounded. 200 steps, same batches.
+    """The opt-in four-bit matmul stays within the measured BPB.
 
-    Production keeps nvfp4 on because the GEMM is 6.4x at throughput shapes. At this
-    size it is not free: the measured 200-step gap is +0.0118 BPB. The gate is 0.02, so
-    a future change that makes four bits more expensive fails here instead of shipping.
+    Production ships the dense ternary read; this arm names `nvfp4` explicitly because
+    four-bit activations are a different function. The cost at this size is still
+    bounded: 200 steps, same batches. At 17.8M the measured gap is +0.0118 BPB. The gate
+    is 0.02, so a future change that makes four bits more expensive fails here instead
+    of shipping.
     """
     base = load_config(PRODUCTION)
     if not base.data.train.exists():

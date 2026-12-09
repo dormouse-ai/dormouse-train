@@ -72,7 +72,7 @@ SMALL = ModelConfig(
 )
 
 #: The real 32k tokenizer: the one the corpus was built with, three added tokens only.
-TOKENIZER = Path(__file__).resolve().parents[2] / "app" / "tokenizer32k.json"
+TOKENIZER = Path(__file__).resolve().parents[1] / "tokenizer32k.json"
 
 
 def find_seq(ids: list[int], pattern: list[int], start: int = 0) -> int:
@@ -284,7 +284,11 @@ def test_eval_batch_tiles_the_stream_without_overlap(tmp_path) -> None:
 # --------------------------------------------------- literal markers, real tokenizer
 @pytest.fixture(scope="module")
 def tokenizer() -> Tokenizer:
-    """The shipped tokenizer; skip only when the sibling app checkout is absent."""
+    """The training tree's tokenizer: the base BPE plus three added sentinels.
+
+    The application checkout gained five added tokens at ids above the embedding of every
+    checkpoint, so the test must read the copy the models can actually index.
+    """
     if not TOKENIZER.exists():
         pytest.skip(f"the real tokenizer is not checked out at {TOKENIZER}")
     return Tokenizer.from_file(str(TOKENIZER))

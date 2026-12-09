@@ -178,11 +178,32 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
         # The comparison is only about the update rule if both arms skip decay on the
         # same tensors: the token table, norm gains and biases.
         decay, no_decay = decay_groups(model)
+        #: The self-cost gates are architecture decisions, not weights: a logit has to
+        #: travel from +3 to below zero inside one short run, so they get their own rate
+        #: and no decay. Everything else stays on the task schedule.
+        gate = [p for name, p in model.named_parameters() if name.startswith("selfcost.")]
+        gate_ids = {id(p) for p in gate}
+        adamw_groups: list[dict[str, Any]] = [
+            {
+                "params": [p for p in decay if id(p) not in gate_ids],
+                "weight_decay": WEIGHT_DECAY,
+            },
+            {
+                "params": [p for p in no_decay if id(p) not in gate_ids],
+                "weight_decay": 0.0,
+            },
+        ]
+        if gate:
+            adamw_groups.append(
+                {
+                    "params": gate,
+                    "weight_decay": 0.0,
+                    "lr": train.gate_lr,
+                    "peak_lr": train.gate_lr,
+                }
+            )
         return torch.optim.AdamW(
-            [
-                {"params": decay, "weight_decay": WEIGHT_DECAY},
-                {"params": no_decay, "weight_decay": 0.0},
-            ],
+            adamw_groups,
             lr=train.lr,
             betas=ADAMW_BETAS,
         )
@@ -190,10 +211,14 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
         from .eightbit import build_8bit
 
         return build_8bit(model, config)
+    if train.optimizer == "flip":
+        from .flip import build_flip
+
+        return build_flip(model, config)
     if train.optimizer != "muon":
         raise LoudError(
             f"optimizer={train.optimizer!r} is not a rule this stack has",
-            "use adamw (default), adana, adamw8bit or muon",
+            "use adamw (default), adana, adamw8bit, muon or flip",
         )
     muon_params: list[nn.Parameter] = []
     adamw_params: list[nn.Parameter] = []

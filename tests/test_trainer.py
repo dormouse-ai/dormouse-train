@@ -107,6 +107,27 @@ def test_two_steps_write_journal_checkpoint_and_bpb(tmp_path: Path) -> None:
     assert 0.0 < float(evals[-1]["bpb"]) < 16.0
 
 
+def test_mtp_journal_reports_the_horizons_the_model_built(tmp_path: Path) -> None:
+    """The start record reads the model, and every step records each horizon's loss."""
+    config = tiny_config(tmp_path, name="mtp", steps=1)
+    config = dataclasses.replace(config, model=dataclasses.replace(MODEL, mtp_tokens=2))
+    Trainer(config, steps=1, device="cpu").run()
+
+    start = next(r for r in records(config) if r["kind"] == "start")
+    assert start["mtp_tokens"] == 2
+    assert start["mtp_weights"] == pytest.approx([1 / 3, 1 / 3, 1 / 3])
+    steps = [r for r in records(config) if r["kind"] == "step"]
+    assert len(steps[-1]["mtp_losses"]) == 3  # type: ignore[arg-type]
+
+
+def test_mtp_trains_through_the_assistant_mask(tmp_path: Path) -> None:
+    """The masked SFT path re-indexes its mask by the same shift as the target."""
+    config = sft_config(tmp_path, name="sft_mtp")
+    config = dataclasses.replace(config, model=dataclasses.replace(MODEL, mtp_tokens=2))
+    Trainer(config, steps=2, device="cpu").run()
+    assert load(config.train.out / "ckpt.pt").step == 2
+
+
 def test_adamw8bit_step_reports_the_engine_that_ran(tmp_path: Path) -> None:
     """The run only completes if `AdamW8Bit.step` itself counted the quantised moments."""
     config = tiny_config(tmp_path, name="8bit", optimizer="adamw8bit")

@@ -4,6 +4,11 @@ Every other loop form re-reads the same slice, so the second pass has nothing ne
 the measurement says so: one pass beats twelve on heldout BPB. A scan gives each pass new
 tokens, so the memory of the document is O(1) in its length while the cost stays one pass per
 token.
+
+The scan decides only *which tokens and which state* a pass sees. The block traversal is
+`loops.pass_stream`, the same function the loop path runs, so the two cannot drift apart in
+the block map, the counter report or the checkpointing. The pass's supervision is recorded as
+a span rather than a whole-window state, and `LossMixin` slices the target with it.
 """
 
 from __future__ import annotations
@@ -12,6 +17,8 @@ from typing import Any
 
 import torch
 from dormouse_core.counters import Counters
+
+from .loops import pass_stream
 
 __all__ = ["scan"]
 
@@ -29,13 +36,10 @@ def scan(
     tokens and lets the recurrent carry move information between them, so the cost stays one
     pass per token while the memory of the document is O(1) in its length.
     """
-    passes = int(model.config.loop_passes)
+    passes = int(model.loop_passes)
     length = h.shape[1]
-    if passes < 2 or length < passes:
+    if passes < 1 or length < passes:
         return h
-    #: A window that does not divide evenly used to skip the scan entirely, which is how a
-    #: configuration could ask for it and train without it. The last slice absorbs the
-    #: remainder instead.
     width = length // passes
     #: The halo must keep every slice a multiple of the KDA chunk, or the kernel refuses it.
     chunk = max(int(model.config.kda_chunk), 1)
@@ -47,7 +51,9 @@ def scan(
     halo = min(halo, max(width // chunk, 1) * chunk)
     body = width * passes
     pieces = h[:, :body].reshape(h.shape[0], passes, width, h.shape[-1])
-    carries: list[torch.Tensor | None] = [None] * len(model.blocks)
+    carries: list[torch.Tensor | None] | None = [None] * (
+        model.loop_end - model.loop_start
+    )
     out: list[torch.Tensor] = []
     for index in range(passes):
         if halo:
@@ -58,25 +64,41 @@ def scan(
             stream = h[:, low:high]
         else:
             stream = pieces[:, index]
-        every = max(int(getattr(model.config, "loop_gqa_every", 1)), 1)
-        for slot, block in enumerate(model.blocks):
-            if every > 1 and getattr(block, "is_gqa", False) and index % every:
-                #: The same rule as the loop's: a full-attention layer is skipped on this
-                #: slice, and the linear carries still move the document forward.
-                if counters is not None:
-                    counters.count("gqa_skipped")
-                continue
-            stream, carries[slot] = block.run(stream, counters, carries[slot])
+        stream, carries = pass_stream(
+            model,
+            stream,
+            counters,
+            index,
+            carries=carries,
+            checkpoint_blocks=bool(getattr(model, "grad_checkpoint", False)),
+        )
         if halo:
             offset = index * width - low
             stream = stream[:, offset : offset + width]
+        #: An attached key store is part of the pass, not a second mechanism: it sees
+        #: exactly the slice the blocks produced, and only the last slice's last token
+        #: is changed by the read.
+        store = getattr(model, "key_store", None)
+        if store is not None:
+            stream = store.observe(
+                stream, first=index == 0, final=index == passes - 1, counters=counters
+            )
         out.append(stream)
-        if torch.is_grad_enabled() and getattr(model, "pass_states", None) is not None:
-            #: The scan is the pass, so its state is what per-pass supervision scores. Without
-            #: this, turning the scan on silently disabled that objective.
-            model.pass_states.append(stream)
+        span = (index * width, (index + 1) * width)
+        states = getattr(model, "pass_states", None)
+        keep_state = torch.is_grad_enabled() and isinstance(states, list)
+        keep_state = keep_state and bool(
+            model.config.loop_loss_weight or model.config.loop_self_distill
+        )
+        if keep_state:
+            assert isinstance(states, list)
+            #: The scan is the pass, so its state is what per-pass supervision scores, and
+            #: `span` is the only tokens that pass actually read. Without the span the loss
+            #: scored the whole window against one slice and raised on the shape.
+            states.append(stream)
+            model.pass_spans.append(span)
         if on_pass is not None:
-            on_pass(index, stream)
+            on_pass(index, stream, span)
         if counters is not None:
             counters.count("loop_scan")
             #: The scan replaces `run_loop`, so it owes the same report: a run that enables

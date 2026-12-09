@@ -176,7 +176,7 @@ class NativeInt4Linear(nn.Linear):
             code = cached_read(
                 self, "weight", (self.weight,), lambda: int4_quantized(self.weight, self.levels)
             )
-        return functional.linear(x, code, self.bias)
+        return functional.linear(x, code if code.dtype == x.dtype else code.to(x.dtype), self.bias)
 
 
 def native_int4ize(model: nn.Module) -> int:

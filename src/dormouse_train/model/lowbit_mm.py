@@ -131,6 +131,11 @@ def _bump(key: str) -> None:
     _STATS[key] = _STATS.get(key, 0) + 1
 
 
+def _flops(key: str, value: int) -> None:
+    """Accumulate the 2MNK a GEMM path actually executed, measured at the call site."""
+    _STATS[key] = _STATS.get(key, 0) + int(value)
+
+
 if True:  # the kernels are decorated at import; Triton is a hard dependency here
     import triton
     import triton.language as tl
@@ -183,7 +188,11 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
         base = (row // 128) * (KB4 * 512) + (row % 32) * 16 + ((row % 128) // 32) * 4
         kg = tl.arange(0, KB4P)
         lane = tl.arange(0, 4)
-        sf32 = s8.to(tl.float32)
+        #: The CLAMPED scale, not the raw e4m3 rounding. When the row's amax/6 rounds
+        #: down to zero in e4m3 (any row below 0.00586), the divisor was clamped to
+        #: 2^-9 while the stored scale stayed 0, so the GEMM multiplied the whole row by
+        #: zero. A test at `tests/test_lowbit_scale_floor.py` reproduces it.
+        sf32 = sf
         tl.store(
             SC + base + kg[:, None] * 512 + lane[None, :],
             sf32 + tl.zeros((KB4P, 4), tl.float32),
@@ -456,9 +465,11 @@ class _LowBitLinear(torch.autograd.Function):
             dx = fp4_bwd.unscale(dx, ctx.module, "dx").reshape(x.shape)
             fp4_bwd.step(ctx.module, "dx")
             _bump("bwd_dx_fp4")
+            _flops("flops_bwd_dx_fp4", 2 * g.shape[0] * n * k)
         else:
             dx = ((g @ code.to(g.dtype)) * scale.to(g.dtype)).reshape(x.shape)
             _bump("bwd_dx_dense")
+            _flops("flops_bwd_dx_dense", 2 * g.shape[0] * n * k)
         if fp4 and _bwd_dw() and n % 128 == 0 and k % 128 == 0 and g.shape[0] % 64 == 0:
             gc, gs = fp4_bwd.quantise_transposed(g, ctx.module, "dwA")
             xc, xs = fp4_bwd.quantise_transposed(xf)
@@ -466,9 +477,11 @@ class _LowBitLinear(torch.autograd.Function):
             dt = fp4_bwd.unscale(dt, ctx.module, "dwA")
             fp4_bwd.step(ctx.module, "dwA")
             _bump("bwd_dw_fp4")
+            _flops("flops_bwd_dw_fp4", 2 * g.shape[0] * n * k)
         else:
             dt = g.t() @ xf.to(g.dtype)
             _bump("bwd_dw_dense")
+            _flops("flops_bwd_dw_dense", 2 * g.shape[0] * n * k)
         #: One bf16 multiply and a fused fp32-accumulating reduction. The fp32 pair of
         #: casts this replaces was four weight-sized kernels per projection.
         dscale = (

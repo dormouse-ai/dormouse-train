@@ -19,6 +19,7 @@ from torch.utils.checkpoint import checkpoint
 
 from . import loops, passes, patch
 from .loss import chunked_loss, chunked_slice_loss
+from .mtp import chunked_mtp_loss
 
 
 class LossMixin:
@@ -31,6 +32,7 @@ class LossMixin:
     norm: Any
     projector: Any
     slots: Any
+    selfcost: Any
     training: bool
     loop_passes: int
     loss_chunk: int
@@ -38,6 +40,11 @@ class LossMixin:
     vision_tokens: int
     last_pass_losses: list[float]
     pass_states: list[torch.Tensor]
+    pass_spans: list[tuple[int, int] | None]
+    mtp: Any
+    mtp_tokens: int
+    mtp_heads: Any
+    last_mtp_losses: list[float]
     _aux: list[tuple[torch.Tensor, float]]
 
     def _hidden(self, *args: Any, **kwargs: Any) -> torch.Tensor:
@@ -61,6 +68,8 @@ class LossMixin:
         """
         self.last_pass_losses = []
         self.pass_states = []
+        self.pass_spans = []
+        self.last_mtp_losses = []
         if self.config.patch_size > 1:
             if mask is not None:
                 raise LoudError(
@@ -85,14 +94,19 @@ class LossMixin:
                 )
             value, auxes = self._sleep_loss(x, y, weights, counters, chunk, chunks)
         else:
-            pass_sink: Callable[[int, torch.Tensor], None] | None = None
+            pass_sink: Callable[[int, torch.Tensor, tuple[int, int] | None], None] | None = None
             if self.log_pass_loss:
-                targets = y.reshape(-1)
-
-                def _record(pass_index: int, hidden: torch.Tensor) -> None:
+                def _record(
+                    pass_index: int, hidden: torch.Tensor, span: tuple[int, int] | None
+                ) -> None:
                     with torch.no_grad():
                         flat = self.norm(hidden.detach()).reshape(-1, self.config.d_model)
-                        piece = chunked_loss(self.head, flat, targets, weights=weights, chunk=chunk)
+                        target, pass_weights = self._pass_targets(
+                            y, weights, span, flat.shape[0]
+                        )
+                        piece = chunked_loss(
+                            self.head, flat, target, weights=pass_weights, chunk=chunk
+                        )
                         self.last_pass_losses.append(float(piece))
                         if counters is not None:
                             counters.count("loop_loss")
@@ -101,7 +115,25 @@ class LossMixin:
             hidden = self._hidden(x, counters, pass_sink, vision).reshape(-1, self.config.d_model)
             pass_width = self._pass_slice_width(hidden, x)
             if pass_width is None:
-                value = chunked_loss(self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk)
+                if self.mtp_tokens and self.training:
+                    #: Training only: at inference nothing needs t+2, and the held-out
+                    #: BPB must stay the ordinary next-token cross-entropy.
+                    value, self.last_mtp_losses = chunked_mtp_loss(
+                        self.head,
+                        hidden,
+                        y.reshape(-1),
+                        seq_len=self.config.seq_len,
+                        spec=self.mtp,
+                        weights=weights,
+                        chunk=chunk,
+                        extra_heads=self.mtp_heads,
+                    )
+                    if counters is not None:
+                        counters.count("mtp_steps")
+                else:
+                    value = chunked_loss(
+                        self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk
+                    )
             else:
                 value, pass_pieces = chunked_slice_loss(
                     self.head, hidden, y.reshape(-1), width=pass_width, weights=weights, chunk=chunk
@@ -156,16 +188,19 @@ class LossMixin:
                         #: This pass's rows are the main head pass's rows, normalised the
                         #: same way; one GEMM scored both, so a second is not run.
                         value = value + weight * boost * pass_pieces[offset + index] / len(kept)
+                        if counters is not None:
+                            counters.count("pass_loss")
                         continue
                     flat = state.reshape(-1, self.config.d_model)
-                    target = y.reshape(-1)
-                    if self.config.loop_scan:
-                        #: A scan pass sees one slice, so its supervision is that slice's
-                        #: tokens; scoring the whole window against a slice is a shape error.
-                        width = state.shape[1]
-                        start = (offset + index) * width
-                        target = y[:, start : start + width].reshape(-1)
-                    pass_weights = weights
+                    #: A scan pass reads one slice, so its supervision is that slice's
+                    #: tokens; scoring the whole window against a slice is a shape error.
+                    #: A loop pass reads the whole window and has no span.
+                    target, pass_weights = self._pass_targets(
+                        y,
+                        weights,
+                        self._span_at(offset + index),
+                        flat.shape[0],
+                    )
                     if self.config.loop_stagger and index:
                         #: Pass `p` is asked for the token `p` steps ahead, so each pass has
                         #: its own task instead of re-deriving the first one's answer.
@@ -199,7 +234,14 @@ class LossMixin:
                             self.head, scored, target, weights=pass_weights, chunk=chunk
                         )
                     value = value + weight * boost * piece / len(kept)
+                    if counters is not None:
+                        counters.count("pass_loss")
                 self.pass_states = []
+                self.pass_spans = []
+        if self.training and self.selfcost is not None:
+            #: The expected cost is already a per-token fraction of the hand-set stack's
+            #: FLOPs, so it enters the mean loss once and grows with nothing but beta.
+            value = value + self.selfcost.penalty()
         return value
 
     def _pass_piece(
@@ -211,6 +253,41 @@ class LossMixin:
     ) -> torch.Tensor:
         """One pass's cross-entropy, split out so its logits graph can be recomputed."""
         return chunked_loss(self.head, scored, target, weights=weights, chunk=chunk)
+
+    def _span_at(self, index: int) -> tuple[int, int] | None:
+        """The tokens pass `index` read, or None when it read the whole window."""
+        spans = getattr(self, "pass_spans", [])
+        return spans[index] if index < len(spans) else None
+
+    def _pass_targets(
+        self,
+        y: torch.Tensor,
+        weights: torch.Tensor | None,
+        span: tuple[int, int] | None,
+        rows: int,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Targets and mask for one pass, cut to the tokens that pass actually read.
+
+        A loop pass read the whole window and gets the flattened target. A scan pass read
+        `[start, stop)` of every document, so the window is reshaped to one row per
+        document and the same span is taken from each: the packed path and the single
+        document path use the same rule, which is what a per-pass loss on a packed window
+        needs and what the old `y[:, start:start+width]` could not do.
+        """
+        if span is None:
+            return y.reshape(-1), weights
+        start, stop = span
+        width = stop - start
+        if width < 1 or rows % width:
+            raise LoudError(
+                f"a pass span of {width} tokens does not tile the {rows} scored rows",
+                "score whole slices, or use the loop path when the window has a remainder",
+            )
+        documents = rows // width
+        target = y.reshape(documents, -1)[:, start:stop].reshape(-1)
+        if weights is None:
+            return target, None
+        return target, weights.reshape(documents, -1)[:, start:stop].reshape(-1)
 
     def _pass_slice_width(self, hidden: torch.Tensor, x: torch.Tensor) -> int | None:
         """Width of one scan slice when the per-pass losses score the main stream's rows.
@@ -265,12 +342,13 @@ class LossMixin:
             stop = start + size
             chunk_targets = targets[:, start:stop].reshape(-1)
             chunk_weights = None if masks is None else masks[:, start:stop].reshape(-1)
-            pass_sink: Callable[[int, torch.Tensor], None] | None = None
+            pass_sink: Callable[[int, torch.Tensor, tuple[int, int] | None], None] | None = None
             if self.log_pass_loss:
 
                 def _record(
                     pass_index: int,
                     hidden: torch.Tensor,
+                    span: tuple[int, int] | None,
                     chunk_targets: torch.Tensor = chunk_targets,
                     chunk_weights: torch.Tensor | None = chunk_weights,
                 ) -> None:

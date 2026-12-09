@@ -128,23 +128,27 @@ class _TernarySTE(torch.autograd.Function):
 
     @staticmethod
     def setup_context(ctx: Any, inputs: tuple[Any, ...], output: Any) -> None:
-        """Save what backward needs, so functorch transforms (jvp, jacrev) can use this op.
+        """Save the code for the scale gradient, unless a step defers that to one pass.
 
-        Without it `torch.func.jvp` refuses the ternarised projection, which blocks every
-        Jacobian measurement on a quantised model.
+        Without `save_for_backward` `torch.func.jvp` refuses the ternarised projection,
+        which blocks every Jacobian measurement on a quantised model. During a training
+        step the deferred path returns no scale gradient from this node, so the code is
+        not needed after the forward and keeping it would hold one weight-sized bf16
+        tensor per projection through the whole backward (3.2 GiB at the 3B shape).
         """
-        ctx.save_for_backward(inputs[2])
+        if not _deferred:
+            ctx.save_for_backward(inputs[2])
 
     @staticmethod
     def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None, None]:
         """Pass `grad` to the shadow unchanged and `Σ grad·code` to the learnable scale."""
         global _ste_backward
         _ste_backward += 1
-        (code,) = ctx.saved_tensors
         if _deferred:
             #: `scale_grads` reads the accumulated shadow instead of this use's grad: the
             #: sum is linear, so the total over every use is the same number.
             return grad, None, None
+        (code,) = ctx.saved_tensors
         return grad, (grad * code).sum(), None
 
 
@@ -301,38 +305,31 @@ def scale_grads(model: nn.Module) -> int:
 
     `Σ_uses grad·code` is `(Σ_uses grad)·code` because the sum is linear, so the
     shadow's accumulated gradient already carries every use and this pass reads it
-    once. The code is the fp32 one `prepare` built for the step; a weight whose code
-    is missing (eager, code cache off) rebuilds it here rather than going stale.
+    once. The code is the one `prepare` built for the step; a weight whose code is
+    missing (eager, code cache off) rebuilds it here rather than going stale.
+
+    One weight at a time, not a list of every code: the list held a bf16 copy of the
+    whole ternary body (3.3 GiB at the 1.8B shape) across the pass, and the backward
+    then had no room for its own recompute. The per-weight code is freed before the
+    next weight is built.
     """
-    shadows: list[torch.Tensor] = []
-    grads: list[torch.Tensor] = []
-    scales: list[torch.Tensor] = []
-    codes: list[torch.Tensor] = []
-    for module in model.modules():
-        for slot, (shadow, scale) in getattr(module, "_code_slots", {}).items():
-            if shadow.grad is None:
-                continue
-            entry = module.__dict__.get("_codes", {}).get(slot)
-            fresh = (
-                entry is not None
-                and entry[0] is shadow
-                and entry[1] == shadow._version
-                and entry[2] == _THRESHOLD_MODE
-            )
-            shadows.append(shadow)
-            grads.append(shadow.grad)
-            scales.append(scale)
-            codes.append(entry[3] if fresh else ternary_codes(shadow))
-    if not shadows:
-        return 0
+    count = 0
     with torch.no_grad():
-        #: `_foreach_mul` batches the multiply but not the reduce: `_foreach_powsum` is
-        #: `sum|x|ᵖ`, measured 481x off the signed sum, so a per-tensor `.sum()` stays.
-        #: Measured on the 40 shapes: 0.297 ms per use plain, 0.389 ms foreach, so the
-        #: win here is doing it once for the step, not batching it.
-        for scale, grad, code in zip(scales, grads, codes, strict=True):
-            scale.grad = (grad * code).sum().reshape(scale.shape)
-    return len(shadows)
+        for module in model.modules():
+            for slot, (shadow, scale) in getattr(module, "_code_slots", {}).items():
+                if shadow.grad is None:
+                    continue
+                entry = module.__dict__.get("_codes", {}).get(slot)
+                fresh = (
+                    entry is not None
+                    and entry[0] is shadow
+                    and entry[1] == shadow._version
+                    and entry[2] == _THRESHOLD_MODE
+                )
+                code = entry[3] if fresh else ternary_codes(shadow)
+                scale.grad = (shadow.grad * code).sum().reshape(scale.shape)
+                count += 1
+    return count
 
 
 def take_ste_backward() -> int:
@@ -377,7 +374,7 @@ class NativeTernaryLinear(nn.Linear):
         if low is not None:
             return low
         code = cached_ternarized(self, "weight", self.weight, self.scale)
-        return functional.linear(x, code, self.bias)
+        return functional.linear(x, code if code.dtype == x.dtype else code.to(x.dtype), self.bias)
 
 
 def native_ternarize(model: nn.Module) -> int:

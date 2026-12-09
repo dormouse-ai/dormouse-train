@@ -264,6 +264,129 @@ def test_scan_carries_state_across_slices() -> None:
     assert counters.counts.get("loop_scan", 0) == 4
 
 
+def test_a_scan_scores_each_pass_on_its_own_slice() -> None:
+    """Pass `p`'s logged loss must move when only slice `p`'s target moves.
+
+    The old per-pass path scored one slice's hidden state against the whole window, which
+    raised on the shape; the fast path happened to hide it for one document. This checks
+    the contract directly: the same forward, two targets, and only the touched slice's
+    loss changes.
+    """
+    import torch
+    from dormouse_core.counters import Counters
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    seq = 16
+    passes = 4
+    config = ModelConfig(
+        vocab=257,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=16,
+        d_ffn=128,
+        layers=2,
+        seq_len=seq,
+        kda_chunk=4,
+        loop_passes=passes,
+        loop_scan=True,
+        loop_log_pass_loss=True,
+    )
+    torch.manual_seed(11)
+    model = DormouseModel(config)
+    docs = 4
+    x = torch.randint(0, 256, (2, seq * docs))
+    y = torch.randint(0, 256, (2, seq * docs))
+    y_other = y.clone()
+    width = seq // passes
+    for document in range(2 * docs):
+        row = torch.randint(0, 256, (width,))
+        offset = (document % docs) * seq
+        y_other[document // docs, offset + width : offset + 2 * width] = row
+    counters = Counters()
+    with torch.no_grad():
+        model.loss(x, y, counters=counters)
+        first = list(model.last_pass_losses)
+        model.loss(x, y_other, counters=counters)
+        second = list(model.last_pass_losses)
+    assert len(first) == passes, first
+    assert first[0] == pytest.approx(second[0]), "pass 0 read a target it never sees"
+    assert first[1] != pytest.approx(second[1]), "pass 1 ignored its own slice's target"
+    assert first[2] == pytest.approx(second[2])
+    assert first[3] == pytest.approx(second[3])
+
+
+def test_the_packed_window_slices_targets_per_document() -> None:
+    """A packed window's pass targets come from the same span of every document."""
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    seq = 16
+    config = ModelConfig(
+        vocab=257,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=16,
+        d_ffn=128,
+        layers=2,
+        seq_len=seq,
+        kda_chunk=4,
+        loop_passes=4,
+        loop_scan=True,
+        loop_loss_weight=0.5,
+    )
+    torch.manual_seed(12)
+    model = DormouseModel(config)
+    docs = 4
+    x = torch.randint(0, 256, (2, seq * docs))
+    y = torch.randint(0, 256, (2, seq * docs))
+    rows = 2 * docs * (seq // 4)
+    target, mask = model._pass_targets(y, None, (4, 8), rows)
+    expected = y.reshape(2 * docs, seq)[:, 4:8].reshape(-1)
+    assert target.shape == (rows,)
+    assert mask is None
+    assert torch.equal(target, expected)
+    value = model.loss(x, y)
+    assert torch.isfinite(value)
+
+
+def test_eval_reads_the_window_in_slices_too() -> None:
+    """Eval must run the scan, not a full first pass followed by one."""
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    config = ModelConfig(
+        vocab=257,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=16,
+        d_ffn=128,
+        layers=2,
+        seq_len=64,
+        kda_chunk=16,
+        loop_passes=4,
+        loop_scan=True,
+    )
+    torch.manual_seed(13)
+    model = DormouseModel(config)
+    x = torch.randint(0, 256, (2, 64))
+    model.train()
+    with torch.no_grad():
+        trained = model._hidden(x)
+    model.eval()
+    with torch.no_grad():
+        evaluated = model._hidden(x)
+    assert torch.allclose(trained, evaluated, atol=1e-5)
+
+
 def test_the_scan_still_runs_the_tail() -> None:
     """The scan must end where the loop ends: experts, then the final norm the head reads.
 

@@ -17,6 +17,8 @@ of the activation memory.
 
 from __future__ import annotations
 
+import os
+import shutil
 import time
 from pathlib import Path
 
@@ -129,12 +131,23 @@ class Trainer:
         #: The arithmetic is a process global the model reads at every projection; set it
         #: before the first forward so the captured step records the branch that runs.
         lowbit_mm.set_mode(config.model.lowbit_mode)
+        lowbit_mm.set_backward(config.model.lowbit_backward)
         lowbit_mm.set_stats(lowbit_mm.enabled())
         torch.manual_seed(config.train.seed)
         model = DormouseModel(
             config.model,
             grad_checkpoint=config.train.grad_checkpoint,
         ).to(self.device)
+        if config.train.shadow_dtype == "bf16":
+            #: The master weight itself is bf16, not a bf16 copy of an fp32 master: the
+            #: memory bill is what the run is buying, and the 8-bit optimizer's
+            #: stochastic rounding is what keeps a 1e-5 step above the ulp.
+            if self.device.type != "cuda":
+                raise LoudError(
+                    "train.shadow_dtype='bf16' needs a CUDA device",
+                    "the CPU path runs fp32; a bf16 shadow there is slower and untested",
+                )
+            model = model.to(torch.bfloat16)
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
             model.load_state_dict(load(initial).model)
@@ -148,7 +161,8 @@ class Trainer:
 
             set_code_cache(False)
         optimizer: torch.optim.Optimizer
-        if config.train.cuda_graph:
+        body_only_graph = config.train.cuda_graph and config.train.optimizer == "adamw8bit"
+        if config.train.cuda_graph and not body_only_graph:
             optimizer = _graph_optimizer(model, lr=config.train.lr, device=self.device)
         else:
             if config.train.optimizer == "adamw8bit":
@@ -203,11 +217,11 @@ class Trainer:
                 "the assistant mask is a per-batch tensor; capture records one mask. "
                 "Train SFT without cuda_graph.",
             )
-        if config.train.cuda_graph and config.train.optimizer != "adamw":
+        if config.train.cuda_graph and config.train.optimizer not in ("adamw", "adamw8bit"):
             raise LoudError(
-                f"cuda_graph needs optimizer=adamw, got {config.train.optimizer!r}",
-                "Muon's Newton-Schulz and the 8-bit state are not the captured step; "
-                "use adamw for the graph arm",
+                f"cuda_graph needs optimizer=adamw or adamw8bit, got {config.train.optimizer!r}",
+                "Muon's Newton-Schulz is not the captured step; the 8-bit engine captures "
+                "the forward and backward and steps eagerly outside the graph",
             )
         if config.train.cuda_graph and config.train.accum != 1:
             raise LoudError(
@@ -216,6 +230,21 @@ class Trainer:
             )
         model, optimizer, clip, average, engine = self.build(total)
         initial = self.initial
+        if model.selfcost is not None:
+            #: The file anchor is known before the first step: the quantised artifact is a
+            #: function of the built modules, not of the weights. The memory anchor needs
+            #: one real step, so it is set below.
+            from ..model.bits import buckets_of, file_size_mb
+
+            weight_bits = {"ternary_native": 2, "int4_native": 4}.get(config.model.weight_qat, 16)
+            model.selfcost.set_cost(
+                file_mb=file_size_mb(
+                    buckets_of(model),
+                    weight_bits=weight_bits,
+                    factor_bits=config.model.factor_bits,
+                ),
+                reference=True,
+            )
 
         max_passes = model.loop_passes
         start = 0
@@ -265,6 +294,15 @@ class Trainer:
                     "budget; a design that misses the budget is wrong before training starts",
                 )
         counters = wire(config, model, engine=engine, clip=clip, device=self.device)
+        if bound is not None:
+            #: The bound returned a count and nothing read it: a configured mechanism with
+            #: no report is indistinguishable from an inert one. `checked` is the proof it
+            #: ran every step; `scaled` is how far outside the target the weights were.
+            counters.enable(
+                "loop_spectral",
+                counter="spectral_checked",
+                why="every looped matrix is projected inside the bound after every step",
+            )
         #: Identity of the token stream, taken once, journalled and checkpointed. A rebuild in
         #: place keeps the path and changes every window, so a path is not an identity.
         corpus = corpus_stamp(config.data.train)
@@ -288,10 +326,20 @@ class Trainer:
             torch_compile=config.train.torch_compile,
             cuda_graph=config.train.cuda_graph,
             init_from=None if initial is None else str(initial),
+            #: From the built model, not the config dict: a field the builder ignored
+            #: reads as zero here instead of pretending the run had the mechanism.
+            mtp_tokens=model.mtp_tokens,
+            mtp_mode=model.mtp.mode if model.mtp_tokens else None,
+            mtp_weights=list(model.mtp.normalized) if model.mtp_tokens else None,
         )
 
         graph = None
         if config.train.cuda_graph:
+            #: The graph's private pool cannot reuse the allocator's cached segments; the
+            #: build's fp32-to-bf16 conversion leaves a large reserved-but-unallocated
+            #: block (2.95 GiB at the 731M arm) that is otherwise dead weight at capture.
+            if self.device.type == "cuda":
+                torch.cuda.empty_cache()
             graph = GraphStep(
                 model,
                 optimizer,
@@ -301,6 +349,7 @@ class Trainer:
                 device=self.device,
                 counters=counters,
                 param_clip=clip,
+                body_only=config.train.optimizer == "adamw8bit",
             )
 
         sft = config.data.kind == "sft"
@@ -376,6 +425,9 @@ class Trainer:
             cascade_before = counters.counts.get("cascade_stopped", 0)
             cascade_passes_before = counters.counts.get("cascade_passes", 0)
             cascade_easy_before = counters.counts.get("cascade_windows_easy", 0)
+            if model.keystore is not None:
+                #: One measurement per step, over every token the forward read.
+                model.keystore.reset_gate_stats()
             if graph is not None:
                 result = graph.step(x, y, lr=lr)
             else:
@@ -389,6 +441,9 @@ class Trainer:
                     counters=counters,
                     param_clip=clip,
                 )
+            #: FlipOpt reports its own step: the code flips are not visible in loss or
+            #: gradient norm, and a frozen model looks exactly like a converging one.
+            flip_step = optimizer.take_stats() if hasattr(optimizer, "take_stats") else None
             step_lowbit: dict[str, int] = {}
             if graph is None:
                 #: The eager step reports its own forward calls; the graph reports the
@@ -413,7 +468,8 @@ class Trainer:
                         )
                     counters.count("weight_avg_updates")
             if bound is not None:
-                bound.step()
+                counters.count("spectral_checked", len(bound.modules) + len(bound.factors))
+                counters.count("spectral_scaled", bound.step())
             if config.model.slot_corpus_write:
                 #: The write is outside the optimizer: a buffer is filled, no parameter
                 #: or moment is read or written. Arm C needs it before the gate check.
@@ -425,7 +481,32 @@ class Trainer:
             slot_read = slot_after.get("slot_read", 0) - slot_before.get("slot_read", 0)
             slot_copy = slot_after.get("slot_copy", 0) - slot_before.get("slot_copy", 0)
             step_s = time.perf_counter() - began
+            if (
+                model.selfcost is not None
+                and not model.selfcost.mem_anchored
+                and self.device.type == "cuda"
+            ):
+                #: The first completed step is the reference peak: it includes the
+                #: largest activation, the logits transient and the backward graph.
+                model.selfcost.set_cost(
+                    mem_mb=torch.cuda.max_memory_allocated(self.device) / 2**20,
+                    reference=True,
+                )
             tokens_seen += result.tokens
+            store_stats = model.keystore.gate_stats() if model.keystore is not None else None
+            store_grad = (
+                float(model.keystore.last_gate_grad)
+                if model.keystore is not None and model.keystore.last_gate_grad is not None
+                else None
+            )
+            selfcost = None
+            if model.selfcost is not None:
+                selfcost = model.selfcost.summary()
+                #: `loss` is the objective the optimiser saw; the task term is what BPB
+                #: measures, and the penalty is the price the gates were charged.
+                selfcost["penalty"] = round(model.selfcost.last_penalty, 6)
+                selfcost["task_loss"] = round(result.loss - model.selfcost.last_penalty, 6)
+                selfcost["objective"] = round(result.loss, 6)
             journal.write(
                 "step",
                 step=step,
@@ -441,6 +522,7 @@ class Trainer:
                 )
                 or None,
                 loop_pass_loss=model.last_pass_losses or None,
+                mtp_losses=model.last_mtp_losses or None,
                 slot_read=slot_read or None,
                 slot_hit=slot_hit or None,
                 slot_copy=slot_copy or None,
@@ -469,12 +551,30 @@ class Trainer:
                 merge_rate=(
                     round(model.last_merge_rate, 4) if config.model.token_merge_ratio else None
                 ),
+                flip_flips=(flip_step["flips"] if flip_step is not None else None),
+                flip_reversals=(flip_step["reversals"] if flip_step is not None else None),
+                selfcost=selfcost,
+                keystore=store_stats,
+                keystore_gate_grad=store_grad,
             )
             done = step + 1
             if done % config.train.eval_every == 0 or done == total:
+                #: The captured graph's private pool is no longer needed once the
+                #: last training step is written. Eval on a shared card can then use
+                #: the memory the graph held; keeping it alive made a 4-block,
+                #: 7-pass eval fail with 256 MiB short while the pool sat idle.
+                if graph is not None and done == total:
+                    #: Deleting the graph returns its private pool to the caching
+                    #: allocator; eval reuses it. `empty_cache` would also return the
+                    #: self-modification loop's claimed budget to the other jobs on
+                    #: the card, so it is deliberately not called here.
+                    del graph
+                    graph = None
                 if config.model.loop_depth_sampling:
                     #: Eval reports the full budget, not the last step's sampled depth.
                     model.loop_passes = max_passes
+                if model.keystore is not None:
+                    model.keystore.reset_gate_stats()
                 loss = heldout_loss(
                     model,
                     heldout_bin,
@@ -484,6 +584,7 @@ class Trainer:
                     seed=config.train.seed,
                     device=self.device,
                 )
+                eval_store = model.keystore.gate_stats() if model.keystore is not None else None
                 #: The average is the checkpoint the save writes, so eval scores the same
                 #: weights: the live weights are put back immediately after.
                 average_bpb = None
@@ -508,18 +609,29 @@ class Trainer:
                     reset_alpha_clamped(model)
 
                 memory = None
+                gate = None
                 if config.model.memory_ffn_rows:
                     #: Cumulative over the run: the collapse question is about what the
                     #: trained model has been selecting, not one eval batch.
+                    from ..model.hybrid_ffn import HybridFFN, gate_stats
                     from ..model.memory_ffn import MemoryFFN, usage_stats
 
-                    tables = [
-                        block.mlp.usage
-                        for block in model.blocks
-                        if isinstance(block, Block) and isinstance(block.mlp, MemoryFFN)
-                    ]
+                    tables: list[torch.Tensor] = []
+                    gates: list[HybridFFN] = []
+                    for block in model.blocks:
+                        if not isinstance(block, Block):
+                            continue
+                        if isinstance(block.mlp, MemoryFFN):
+                            tables.append(block.mlp.usage)
+                        elif isinstance(block.mlp, HybridFFN):
+                            tables.append(block.mlp.memory.usage)
+                            gates.append(block.mlp)
                     pooled = sum(tables[1:], tables[0])
                     memory = usage_stats(pooled)
+                    if gates:
+                        hist = sum((gate.gate_hist for gate in gates[1:]), gates[0].gate_hist)
+                        count = sum(gate.gate_count for gate in gates)
+                        gate = gate_stats(hist, count)
                 #: The projection share of the step. The numerator is the low-bit calls'
                 #: own forward FLOPs; a checkpointed segment runs its forward twice (the
                 #: replay is the second), so the raw count is halved before dividing by
@@ -537,12 +649,43 @@ class Trainer:
                     if tokens_seen and body
                     else 0.0
                 )
+                flip_stats = optimizer.stats() if hasattr(optimizer, "stats") else None
+                if model.selfcost is not None:
+                    #: Re-read the measured anchors at the eval boundary. File cannot move
+                    #: without a structural delete; memory is the run's peak so far.
+                    from ..model.bits import buckets_of, file_size_mb
+
+                    weight_bits = {"ternary_native": 2, "int4_native": 4}.get(
+                        config.model.weight_qat, 16
+                    )
+                    model.selfcost.set_cost(
+                        mem_mb=(
+                            torch.cuda.max_memory_allocated(self.device) / 2**20
+                            if self.device.type == "cuda"
+                            else None
+                        ),
+                        file_mb=file_size_mb(
+                            buckets_of(model),
+                            weight_bits=weight_bits,
+                            factor_bits=config.model.factor_bits,
+                        ),
+                    )
                 journal.write(
                     "eval",
                     step=step,
                     loss=round(loss, 6),
                     bpb=round(bpb(loss, self.heldout_bytes), 6),
                     bpb_avg=average_bpb,
+                    flip_total=(flip_stats["flips"] if flip_stats is not None else None),
+                    flip_reversals_total=(
+                        flip_stats["reversals"] if flip_stats is not None else None
+                    ),
+                    flip_ever_frac=(
+                        round(flip_stats["ever"] / flip_stats["numel"], 6)
+                        if flip_stats is not None and flip_stats["numel"]
+                        else None
+                    ),
+                    flip_scale=(flip_stats["scales"] if flip_stats is not None else None),
                     weight_avg_updates=(average.updates if average is not None else None),
                     lowbit_gemm_share=round(gemm_share, 4),
                     lowbit_calls=lowbit_total.get("calls", 0),
@@ -551,15 +694,19 @@ class Trainer:
                     ),
                     param_clip_scaled=(int(clip.scaled) if clip is not None else None),
                     param_clip_worst=(float(clip.worst) if clip is not None else None),
+                    state_absmax=round(model.state_absmax, 4),
                     activation_store=config.model.activation_store,
                     fp4_act_store=counters.counts.get("fp4_act_store", 0),
                     counters=counters.snapshot(),
+                    selfcost=(model.selfcost.summary() if model.selfcost is not None else None),
                     peak_gib=(
                         round(torch.cuda.max_memory_allocated(self.device) / 2**30, 3)
                         if self.device.type == "cuda"
                         else None
                     ),
                     memory=memory,
+                    gate=gate,
+                    keystore=eval_store,
                 )
             if (
                 config.model.loop_lipschitz
@@ -571,7 +718,7 @@ class Trainer:
                 measured = calibrate_lipschitz(model, config.model.loop_lipschitz, self.device)
                 journal.write("lipschitz", step=done, measured=round(measured, 4))
             if done % config.train.ckpt_every == 0 or done == total:
-                save(
+                saved = save(
                     checkpoint_path,
                     model=model,
                     optimizer=optimizer,
@@ -581,6 +728,11 @@ class Trainer:
                     average=(average.state() if average is not None and average.updates else None),
                     clip=(clip.state() if clip is not None else None),
                 )
+                if os.environ.get("DORMOUSE_CKPT_COPY", ""):
+                    #: One file is all a resume needs; a pass curve at intermediate steps
+                    #: needs the artifact, not the final weights. Env-gated so an ordinary
+                    #: run pays no disk for copies nobody measured.
+                    shutil.copy2(saved, out / f"ckpt_step{done}.pt")
         body = sum(
             parameter.numel()
             for name, parameter in model.named_parameters()
@@ -607,9 +759,17 @@ class Trainer:
             ),
             tokens=tokens_seen,
         )
+        flip_end = optimizer.stats() if hasattr(optimizer, "stats") else None
         journal.write(
             "end",
             step=total,
+            flip_total=(flip_end["flips"] if flip_end is not None else None),
+            flip_reversals_total=(flip_end["reversals"] if flip_end is not None else None),
+            flip_ever_frac=(
+                round(flip_end["ever"] / flip_end["numel"], 6)
+                if flip_end is not None and flip_end["numel"]
+                else None
+            ),
             lowbit_gemm_share=round(
                 lowbit_total.get("flops", 0)
                 / replay

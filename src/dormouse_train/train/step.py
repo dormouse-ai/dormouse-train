@@ -34,22 +34,23 @@ from .gradclip import PerParamClip
 
 __all__ = ["StepResult", "train_step"]
 
-#: One bool buffer per gradient total, reused across steps. `isfinite` writes every
-#: element before `all` reads one, so the buffer is never assumed zero.
-_FINITE: dict[tuple[int, str], torch.Tensor] = {}
+#: The finite check is per parameter, not per step: a sparse MoE changes the set of
+#: parameters that receive a gradient, so there is no fixed total to stack into.
 
 
 def _grads_finite(grads: list[torch.Tensor]) -> torch.Tensor:
-    """Return one bool scalar: every gradient element finite."""
-    total = sum(grad.numel() for grad in grads)
-    key = (total, str(grads[0].device))
-    buffer = _FINITE.get(key)
-    if buffer is None:
-        buffer = torch.empty(total, dtype=torch.bool, device=grads[0].device)
-        _FINITE[key] = buffer
-    #: `cat` writes every byte of `buffer`; nothing reads a stale entry.
-    torch.cat([torch.isfinite(grad).reshape(-1) for grad in grads], out=buffer)
-    return buffer.all()
+    """Return one bool scalar: every gradient element finite.
+
+    The check runs one parameter at a time and keeps only the 0-d reductions. A
+    full-size bool mask per parameter or one stacked buffer would cost a byte per
+    gradient element (1.7 GiB at this model), which is exactly the margin the
+    optimizer needs for its fp32 decode. The per-parameter mask is transient and the
+    largest one is a single expert matrix.
+    """
+    if not grads:
+        return torch.ones((), dtype=torch.bool, device="cpu")
+    flags = torch.stack([torch.isfinite(grad).all() for grad in grads])
+    return flags.all()
 
 
 @dataclass(frozen=True)

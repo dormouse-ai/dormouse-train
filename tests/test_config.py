@@ -410,6 +410,65 @@ def test_a_scan_window_that_does_not_tile_the_passes_is_refused(tmp_path: Path) 
         load_config(path)
 
 
+def test_scan_runs_with_per_pass_supervision(tmp_path: Path) -> None:
+    """The combination this project needs: every pass reads its slice and gets a loss."""
+    config = load_config(
+        write_config(
+            tmp_path,
+            loop={
+                "loop_passes": 4,
+                "loop_scan": True,
+                "kda_chunk": 16,
+                "loop_loss_weight": 0.5,
+                "loop_log_pass_loss": True,
+            },
+        )
+    )
+    assert config.model.loop_scan is True
+    assert config.model.loop_loss_weight == 0.5
+    assert config.model.loop_log_pass_loss is True
+
+
+def test_scan_refuses_only_the_enabled_mechanism(tmp_path: Path) -> None:
+    """`mor` is the one named, not the whole list, and the rest of the config stands."""
+    with pytest.raises(ValueError, match=r"does not run mor"):
+        load_config(
+            write_config(
+                tmp_path,
+                loop={"loop_passes": 4, "loop_scan": True, "kda_chunk": 16, "mor": True},
+            )
+        )
+
+
+def test_scan_refuses_the_four_bit_store_by_name(tmp_path: Path) -> None:
+    """A per-slice store cannot replay a four-bit carry boundary as the same function."""
+    with pytest.raises(ValueError, match=r"does not run activation_store"):
+        load_config(
+            write_config(
+                tmp_path,
+                grad_checkpoint=True,
+                train={"param_clip": 4.0},
+                model={"activation_store": '"fp4"'},
+                loop={"loop_passes": 4, "loop_scan": True, "kda_chunk": 16},
+            )
+        )
+
+
+def test_an_unknown_scan_refusal_name_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"not a scan refusal"):
+        load_config(
+            write_config(
+                tmp_path,
+                loop={
+                    "loop_passes": 4,
+                    "loop_scan": True,
+                    "kda_chunk": 16,
+                    "loop_scan_incompatible": ["wiggle"],
+                },
+            )
+        )
+
+
 def test_a_scan_halo_below_the_chunk_is_refused(tmp_path: Path) -> None:
     """A halo is rounded to whole chunks; 32 with chunk 64 is not the halo asked for."""
     path = write_config(

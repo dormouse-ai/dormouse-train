@@ -21,10 +21,17 @@ __all__ = [
     "TrainConfig",
     "expand_pattern",
     "switch_deepest",
+    "ADDED_TOKENS",
+    "CHAT_VOCAB",
 ]
 
-#: The only vocabulary size S1 accepts; the tokenizer was trained to it.
+#: The only base vocabulary the BPE was trained to.
 DEFAULT_VOCAB = 32_768
+
+#: Role and stop markers appended as added tokens (ids 32768..32772). They are not
+#: BPE merges: each is one id, so `<|end|>` is a single-token stop signal.
+ADDED_TOKENS = 5
+CHAT_VOCAB = DEFAULT_VOCAB + ADDED_TOKENS
 
 #: Names an `attn_pattern` entry may take. `gqa` is the dense baseline slot;
 #: `parallax` is GQA plus the `W_R` probe of arXiv:2605.29157.
@@ -52,11 +59,18 @@ class ModelConfig:
     #: `none` is the dense fp32 arm; `ternary_native` reads `scale·{-1,0,+1}` from
     #: step 0, with the fp32 weights kept as the optimizer's shadow.
     weight_qat: str = "none"
-    #: Arithmetic for the ternary projections' forward GEMM: `nvfp4` is the measured
-    #: path, `off` is the dense bf16 read. At 17.8M it costs +0.0118 BPB over 200 steps
-    #: at parity tokens/s; the GEMM itself is 6.4x bf16 at throughput shapes, so the
-    #: same default pays at 1B active where GEMM is the step.
-    lowbit_mode: str = "nvfp4"
+    #: Arithmetic for the ternary projections' forward GEMM: `off` is the dense bf16
+    #: read, `nvfp4` is an opt-in throughput arm. Four-bit activations are a different
+    #: function, not a rounding of the dense one: the quantiser's own error is 11.5% L2
+    #: per projection, and on the diverged 100M demo checkpoint the same weights scored
+    #: 6.765 with it against 10.183 dense, 3.42 nats. Training, eval and the CPU anchor
+    #: must read the same arithmetic, so the default is off; a throughput arm names
+    #: `nvfp4` explicitly and does not publish its loss as a model measurement.
+    lowbit_mode: str = "off"
+    #: Which of the backward's two products run four-bit: `off` keeps the dense bf16
+    #: pair, `dx` is `g·W`, `dw` is `gᵀ·x`, `both` runs the pair. Measured at 4.2-5.6x
+    #: per GEMM in isolation; the net step delta is what a run must report.
+    lowbit_backward: str = "off"
     #: What a checkpointed segment stores: `bf16`, `fp8` or `fp4`. `fp4` is the E2M1
     #: grid with a bf16 scale per 32 values; it needs the per-parameter clip to survive
     #: the KDA spikes (200 finite steps at 0 BPB, 4.05 GiB against bf16's 5.13).
@@ -85,6 +99,24 @@ class ModelConfig:
     #: `false` is `act(Σ w·v)`; `true` is `Σ w·act(v)`, the arm that tests whether the
     #: activation belongs before the candidate mix.
     memory_ffn_act_before: bool = False
+    #: Keep the dense FFN and mix the read behind a per-channel sigmoid gate:
+    #: `g⊙memory + (1-g)⊙ffn`. `false` is the replace arm that failed at 2.057 BPB.
+    memory_ffn_hybrid: bool = False
+    #: Routed full SwiGLU experts in each block; 0 keeps the single dense FFN.
+    moe_experts: int = 0
+    #: How a routed FFN dispatches tokens: `eager` gathers each expert's exact rows with
+    #: `nonzero`, which is a data-dependent shape and cannot be captured; `capacity`
+    #: sorts the assignments and reads a fixed number of slots per expert, which is
+    #: capture-safe and drops the overflow past `moe_capacity` (zero in practice at the
+    #: default 6-sigma slack).
+    moe_dispatch: str = "eager"
+    #: Fixed slots per expert for `moe_dispatch=capacity`; 0 derives `mean + 6*sqrt(mean)`
+    #: rounded up to a multiple of 8 from the forward's token count.
+    moe_capacity: int = 0
+    #: Experts a token reads. Top-k softmax over the selected logits, renormalised.
+    moe_topk: int = 2
+    #: Always-on shared experts beside the routed ones; 0 is a pure sparse MoE.
+    moe_shared: int = 1
     #: Shared-block recurrence over the middle of the stack. Fractions, not layer
     #: indices, so the same architecture scales with depth without a code change.
     loop_passes: int = 1
@@ -135,6 +167,11 @@ class ModelConfig:
     pass_attention: bool = False
     #: Bounded per-pass scale and bias, so a shared block can differ between passes.
     loop_pass_film: bool = False
+    #: Per-pass identity signal on the plain loop: `off` shares one function, `embed`
+    #: adds a learned vector per pass before the blocks, `film` applies a zero-init
+    #: per-pass scale and shift to the pass output, `adapter` adds a zero-init rank-4
+    #: delta. Every arm is the exact identity at step 0.
+    loop_pass_signal: str = "off"
     #: Learned mixing over earlier passes: the mHC idea at 144 numbers per model.
     #: Leading blocks kept at 4-bit weights while the rest stay ternary. The sensitivity
     #: map puts 48% of the 2-bit damage in block 0, so a few thousand extra bytes there can
@@ -144,6 +181,13 @@ class ModelConfig:
     #: size where the literature reports parity at a quarter of the positions.
     #: Pass `p` predicts the token `p` further ahead instead of the same next token.
     loop_stagger: bool = False
+    #: Extra future tokens scored with the same tied head: 0 is next-token only, 2 also
+    #: asks for t+2 and t+3. Parameter cost is zero; the head is applied once per chunk.
+    mtp_tokens: int = 0
+    #: `shared` scores every horizon on the existing tied head. `separate` builds one
+    #: untied full-vocabulary head per horizon; it costs parameters and a head GEMM each,
+    #: so it is the fallback only when the shared head fails.
+    mtp_mode: str = "shared"
     #: How much more the last pass is weighted than the first: 0 keeps every pass equal.
     loop_loss_late_boost: float = 0.0
     #: Fraction of training over which the stagger ramps from 1 to `loop_stagger_max`.
@@ -160,13 +204,40 @@ class ModelConfig:
     #: Each pass reads its own slice of the window with the carry moved forward, instead of
     #: re-reading the same slice.
     loop_scan: bool = False
+    #: Mechanisms the scan cannot run, by name. Empty keeps the built-in set in
+    #: `config_validate`; a config may narrow it once a mechanism is moved onto the shared
+    #: path, and an unknown name is refused rather than silently matching nothing.
+    loop_scan_incompatible: tuple[str, ...] = ()
     #: Step size for the direction-adding (Krylov) loop form.
     loop_krylov_step: float = 0.5
     #: Rescale the skip-free state to unit RMS between passes; without it the map collapses
     #: the state to a constant.
     loop_pure_norm: bool = True
+    #: Successive over-relaxation for the pure loop: one learned scalar per extra pass,
+    #: `h = h + omega_p * (B(h) - h)`, initialised at this value. `0` is the plain map.
+    #: At `omega = 2` the relaxed iteration has eigenvalue `2*lambda - 1`, so a mode the
+    #: map damps is extrapolated and the iteration does not settle on the input-independent
+    #: fixed point. The learned values are reported; one near one says the model prefers
+    #: convergence.
+    loop_omega: float = 0.0
+    #: Convex damping: `h = (1 - lambda_p) * B(h) + lambda_p * x0`, where
+    #: `lambda_p = sigmoid(theta_p)` is one learned scalar per pass initialised at this
+    #: value. `0` leaves the pass a pure contraction; `1` is a passthrough.
+    loop_anchor: float = 0.0
     #: Cells on the loop's external tape; 0 turns the tape off.
     tape_cells: int = 0
+    #: How the read is scaled before it joins the state. `add` is the raw read, whose
+    #: measured share of a 2M-norm state is 0.03%; `unit` rescales each row to that row's
+    #: state norm (the visibility test); `learned` does the same with a per-pass learned
+    #: scalar initialised at `tape_read_alpha`; `clip` normalises to state RMS and caps the
+    #: read at one state norm, so the tape cannot dominate.
+    tape_read_mode: str = "add"
+    #: Initial value of the learned per-pass scale for `tape_read_mode="learned"`.
+    tape_read_alpha: float = 0.0
+    #: Lag-one scratchpad cells between loop passes; 0 is off. Pass t writes cell t and
+    #: adds cell t-1 back, so the next pass is handed a different tensor by construction.
+    #: The address is the pass index, so this adds no parameters.
+    scratch_cells: int = 0
     patch_size: int = 1
     #: Width of the local encoder and decoder that surround the patch positions.
     patch_width: int = 128
@@ -203,6 +274,19 @@ class ModelConfig:
     loop_contract: float = 1.0
     #: Measure the held-out loss after every loop pass, not only the last.
     loop_log_pass_loss: bool = False
+    #: Weight of the expected-FLOPs penalty, in nats per unit share of the hand-set
+    #: stack's compute. `-1` builds no gates; `0` builds them and charges nothing, the
+    #: control for the beta sweep. Each gate below 0.5 skips its block or extra pass.
+    self_cost: float = -1.0
+    #: Weight on the permanent parameter term of the cost. 0 keeps the old FLOP-only
+    #: objective; 1 charges every kept parameter once, independent of the pass count.
+    self_cost_param_weight: float = 0.0
+    #: Weight on the loop term, per pass. 1 charges a pass at its full FLOPs; 0.5 is the
+    #: asymmetric rule that makes a pass half the price of an equivalent parameter.
+    self_cost_loop_weight: float = 1.0
+    #: `log` is the measured-ratio objective the trainer anchors; `linear` is the
+    #: asymmetric parameter-plus-pass cost normalised to zero at the reference.
+    self_cost_form: str = "log"
     #: One period of the attention slot, tiled to `layers`. Empty is the dense GQA
     #: baseline; `("kda",)*14 + ("gqa",)*4` is the 100M-v2 hybrid.
     attn_pattern: tuple[str, ...] = ()
@@ -265,6 +349,10 @@ class ModelConfig:
     slot_attr_base: int = 0
     #: Only positions holding this token read the slot; -1 reads every position.
     slot_marker: int = -1
+    #: Bits per dimension of the causal 4-gram key/value store wired before the final
+    #: block; 0 builds no store. The retrieval experiment measured 2, 4 and 8 bits, and
+    #: 4 is the arm the pretrain A/B runs against a no-store control.
+    keystore_bits: int = 0
     #: Fraction of positions removed before the blocks by causal token merging; 0 is off.
     #: The window is split into even/odd slots and the odd slots are matched to an earlier
     #: even slot by cosine similarity. A value above 0.5 removes more tokens than the odd
@@ -278,6 +366,51 @@ class ModelConfig:
         """Step FLOP multiplier from the shared-block passes; 1.0 when off."""
         fraction = max(0.0, min(1.0, self.loop_end_frac - self.loop_start_frac))
         return 1.0 + (self.loop_passes - 1) * fraction
+
+    def mtp_conflict(self) -> str | None:
+        """Why multi-token prediction cannot run with this config, or None.
+
+        One source for both the loader and the builder: a flag that is parsed and then
+        silently ignored is the defect this project keeps paying for.
+        """
+        if self.mtp_tokens < 0:
+            return f"mtp_tokens={self.mtp_tokens} is not a horizon count"
+        if self.mtp_mode not in ("shared", "separate"):
+            return f"mtp_mode={self.mtp_mode!r} is not shared or separate"
+        if self.mtp_tokens == 0:
+            return None
+        if self.mtp_tokens >= self.seq_len:
+            return (
+                f"mtp_tokens={self.mtp_tokens} needs a window longer than the horizon "
+                f"(seq_len={self.seq_len})"
+            )
+        refused = [
+            ("patch_size > 1", self.patch_size > 1, "patch mode supervises the local decoder"),
+            (
+                "sleep_chunks > 1",
+                self.sleep_chunks > 1,
+                "a horizon would cross a sleep chunk boundary the chunk never saw",
+            ),
+            (
+                "loop_stagger",
+                self.loop_stagger and self.loop_passes > 1,
+                "the loop already assigns future tokens to later passes",
+            ),
+            (
+                "token_merge_ratio > 0",
+                self.token_merge_ratio > 0.0,
+                "merging drops positions, so t+k is not k steps along the hidden stream",
+            ),
+            (
+                "loop_scan",
+                self.loop_scan and self.loop_passes > 1,
+                "a scan pass reads its own slice, not the flat stream the head scores",
+            ),
+        ]
+        for name, on, why in refused:
+            if on:
+                return f"mtp_tokens > 0 and {name}: {why}"
+        return None
 
 
 @dataclass(frozen=True)
@@ -319,8 +452,24 @@ class TrainConfig:
     min_lr_ratio: float = 0.0
     init_from: Path | None = None
     optimizer: str = "adamw"
+    #: Storage of the master weights: `fp32` is the old 4-byte shadow, `bf16` halves the
+    #: weight and gradient bill and needs stochastic rounding in the optimizer, because a
+    #: 1e-5 update is below one bf16 ulp.
+    shadow_dtype: str = "fp32"
     lr_muon: float = 2.5e-4
     lr_adamw: float = 2e-4
+    #: FlipOpt: decay of the signed evidence EMA. The analogue of Adam's beta1,
+    #: because the sign of accumulated gradient is what decides a flip.
+    flip_gamma: float = 0.9
+    #: Flip threshold in units of the tensor's first-step `mean|gradient|`. One
+    #: dimensionless value covers every matrix, whose gradients differ in scale.
+    flip_tau: float = 1.0
+    #: At most this many code flips per tensor per step; 0 is no cap. The cautious
+    #: budget: only the elements with the largest evidence move.
+    flip_budget: int = 0
+    #: Require the current gradient to agree with the evidence before a flip. Off
+    #: keeps the plain rule; on is the cautious variant for the thrash test.
+    flip_cautious: bool = False
     #: ADana's weight-decay scale; the paper's 4.0.
     omega: float = 4.0
     #: `torch.compile(model.loss)`, the whole forward and backward.
@@ -342,6 +491,10 @@ class TrainConfig:
     #: Exponential weight average used at eval and save: `0` disables it, otherwise
     #: the per-step decay. The measured exp-8 recipe is -0.0183 BPB against the newest
     #: checkpoint after re-encoding, and costs one pass over the weights.
+    #: Peak rate for the self-cost gates. A gate logit has to travel from +3 to below
+    #: zero to prune a slot; at the task rate (1e-4) Adam moves it 0.1 in 1,000 steps,
+    #: which would make the sweep measure the learning rate instead of the objective.
+    gate_lr: float = 1.0e-2
     weight_average: float = 0.995
     #: Fraction of the run before the average starts; early weights are not noise
     #: around the answer, they are the wrong answer.

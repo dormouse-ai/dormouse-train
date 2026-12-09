@@ -120,8 +120,9 @@ def load_config(path: str | Path) -> Config:
             vocab=_int(model, "model", "vocab"),
             seq_len=_int(model, "model", "seq_len"),
             weight_qat=(_str(model, "model", "weight_qat") if "weight_qat" in model else "none"),
-            lowbit_mode=(
-                _str(model, "model", "lowbit_mode") if "lowbit_mode" in model else "nvfp4"
+            lowbit_mode=(_str(model, "model", "lowbit_mode") if "lowbit_mode" in model else "off"),
+            lowbit_backward=(
+                _str(model, "model", "lowbit_backward") if "lowbit_backward" in model else "off"
             ),
             #: A config that omits the key keeps the old bf16 store: four-bit storage
             #: needs a checkpointed segment, and most existing files train without one.
@@ -148,7 +149,33 @@ def load_config(path: str | Path) -> Config:
                 if "memory_ffn_act_before" in model
                 else False
             ),
+            memory_ffn_hybrid=(
+                _bool(model, "model", "memory_ffn_hybrid")
+                if "memory_ffn_hybrid" in model
+                else False
+            ),
+            moe_experts=(_int(model, "model", "moe_experts") if "moe_experts" in model else 0),
+            moe_topk=(_int(model, "model", "moe_topk") if "moe_topk" in model else 2),
+            moe_shared=(_int(model, "model", "moe_shared") if "moe_shared" in model else 1),
+            moe_dispatch=(
+                _str(model, "model", "moe_dispatch") if "moe_dispatch" in model else "eager"
+            ),
+            moe_capacity=(_int(model, "model", "moe_capacity") if "moe_capacity" in model else 0),
             loop_passes=(_int(model, "model", "loop_passes") if "loop_passes" in model else 1),
+            self_cost=(_float(model, "model", "self_cost") if "self_cost" in model else -1.0),
+            self_cost_param_weight=(
+                _float(model, "model", "self_cost_param_weight")
+                if "self_cost_param_weight" in model
+                else 0.0
+            ),
+            self_cost_loop_weight=(
+                _float(model, "model", "self_cost_loop_weight")
+                if "self_cost_loop_weight" in model
+                else 1.0
+            ),
+            self_cost_form=(
+                _str(model, "model", "self_cost_form") if "self_cost_form" in model else "log"
+            ),
             loop_streams=(_int(model, "model", "loop_streams") if "loop_streams" in model else 1),
             loop_no_skip=(
                 _bool(model, "model", "loop_no_skip") if "loop_no_skip" in model else False
@@ -236,6 +263,9 @@ def load_config(path: str | Path) -> Config:
                 _int(model, "model", "slot_attr_base") if "slot_attr_base" in model else 0
             ),
             slot_marker=(_int(model, "model", "slot_marker") if "slot_marker" in model else -1),
+            keystore_bits=(
+                _int(model, "model", "keystore_bits") if "keystore_bits" in model else 0
+            ),
             loop_halt_head=(
                 _bool(model, "model", "loop_halt_head") if "loop_halt_head" in model else False
             ),
@@ -277,15 +307,24 @@ def load_config(path: str | Path) -> Config:
                 _int(model, "model", "loop_gqa_every") if "loop_gqa_every" in model else 1
             ),
             loop_scan=_bool(model, "model", "loop_scan") if "loop_scan" in model else False,
+            loop_scan_incompatible=(
+                _str_list(model, "model", "loop_scan_incompatible")
+                if "loop_scan_incompatible" in model
+                else ()
+            ),
             loop_krylov_step=(
                 _float(model, "model", "loop_krylov_step") if "loop_krylov_step" in model else 0.5
             ),
             loop_pure_norm=_bool(model, "model", "loop_pure_norm")
             if "loop_pure_norm" in model
             else True,
+            loop_omega=(_float(model, "model", "loop_omega") if "loop_omega" in model else 0.0),
+            loop_anchor=(_float(model, "model", "loop_anchor") if "loop_anchor" in model else 0.0),
             loop_stagger=_bool(model, "model", "loop_stagger")
             if "loop_stagger" in model
             else False,
+            mtp_tokens=(_int(model, "model", "mtp_tokens") if "mtp_tokens" in model else 0),
+            mtp_mode=(_str(model, "model", "mtp_mode") if "mtp_mode" in model else "shared"),
             loop_loss_late_boost=(
                 _float(model, "model", "loop_loss_late_boost")
                 if "loop_loss_late_boost" in model
@@ -314,6 +353,15 @@ def load_config(path: str | Path) -> Config:
                 else 200
             ),
             tape_cells=_int(model, "model", "tape_cells") if "tape_cells" in model else 0,
+            tape_read_mode=(
+                _str(model, "model", "tape_read_mode") if "tape_read_mode" in model else "add"
+            ),
+            tape_read_alpha=(
+                _float(model, "model", "tape_read_alpha") if "tape_read_alpha" in model else 0.0
+            ),
+            scratch_cells=(
+                _int(model, "model", "scratch_cells") if "scratch_cells" in model else 0
+            ),
             patch_width=(_int(model, "model", "patch_width") if "patch_width" in model else 128),
             patch_size=(_int(model, "model", "patch_size") if "patch_size" in model else 1),
             loop_pass_mix=(
@@ -321,6 +369,11 @@ def load_config(path: str | Path) -> Config:
             ),
             loop_pass_film=(
                 _bool(model, "model", "loop_pass_film") if "loop_pass_film" in model else False
+            ),
+            loop_pass_signal=(
+                _str(model, "model", "loop_pass_signal")
+                if "loop_pass_signal" in model
+                else "off"
             ),
             pass_attention=(
                 _bool(model, "model", "pass_attention") if "pass_attention" in model else False
@@ -376,9 +429,18 @@ def load_config(path: str | Path) -> Config:
             ),
             init_from=_optional_path(train, "train", "init_from"),
             optimizer=_str(train, "train", "optimizer") if "optimizer" in train else "adamw",
+            shadow_dtype=(
+                _str(train, "train", "shadow_dtype") if "shadow_dtype" in train else "fp32"
+            ),
             lr_muon=_float(train, "train", "lr_muon") if "lr_muon" in train else 2.5e-4,
             lr_adamw=_float(train, "train", "lr_adamw") if "lr_adamw" in train else 2e-4,
             omega=_float(train, "train", "omega") if "omega" in train else 4.0,
+            flip_gamma=(_float(train, "train", "flip_gamma") if "flip_gamma" in train else 0.9),
+            flip_tau=_float(train, "train", "flip_tau") if "flip_tau" in train else 1.0,
+            flip_budget=(_int(train, "train", "flip_budget") if "flip_budget" in train else 0),
+            flip_cautious=(
+                _bool(train, "train", "flip_cautious") if "flip_cautious" in train else False
+            ),
             torch_compile=(
                 _bool(train, "train", "torch_compile") if "torch_compile" in train else False
             ),
@@ -398,6 +460,7 @@ def load_config(path: str | Path) -> Config:
                 if "weight_average_start" in train
                 else 0.5
             ),
+            gate_lr=(_float(train, "train", "gate_lr") if "gate_lr" in train else 1.0e-2),
         ),
         antihalluc=AntiHallucConfig(
             eval=_flag(anti, "eval", False),

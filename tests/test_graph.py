@@ -25,11 +25,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 
 from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.optim import ADAMW_BETAS
+from dormouse_train.optim.eightbit import AdamW8Bit
 from dormouse_train.train.graph import (
     FLOOR,
     GraphStep,
@@ -71,6 +73,21 @@ BATCH = 2
 LR = 1e-3
 #: The sleep arm splits the window and carries KDA state; the captured step is not it.
 SLEEP = dataclasses.replace(SMALL, attn_pattern=("kda", "kda"), kda_chunk=8, sleep_chunks=2)
+#: The 8-bit body-only arm: capacity routing and ternary weights, fp32 so the
+#: optimizer's update (and its state layout) is exact and the test measures the
+#: capture wiring rather than a bf16 grid.
+EIGHT = dataclasses.replace(
+    SMALL,
+    attn_pattern=("kda", "gqa"),
+    c_lat=32,
+    kda_chunk=16,
+    embed_rank=16,
+    weight_qat="ternary_native",
+    moe_experts=2,
+    moe_topk=1,
+    moe_shared=1,
+    moe_dispatch="capacity",
+)
 
 
 def _pair(seed: int, config: ModelConfig = SMALL) -> tuple[DormouseModel, torch.optim.Optimizer]:
@@ -207,6 +224,51 @@ def test_the_captured_step_matches_the_eager_step() -> None:
 def test_the_captured_step_matches_eager_on_kda_gqa_with_two_loop_passes() -> None:
     """The final architecture: KDA+GQA slots and the loop's extra pass in the graph."""
     _parity(HYBRID, 2)
+
+
+@needs_cuda
+@pytest.mark.gpu
+def test_the_body_only_graph_steps_eagerly_and_reports_both_counters() -> None:
+    """The 8-bit arm: fwd+bwd captured, `optimizer.step()` outside, both counters fire.
+
+    `AdamW8Bit` rebinds its state tensors and its stochastic rounding draws from the
+    global generator, so the step cannot be inside the graph. The replay must still
+    hand the eager step exactly the gradients the captured backward wrote: three
+    steps of loss, gradient norm and weights match the eager step from one seed.
+    """
+    eager_model, eager_optimizer = _eightbit_pair(11)
+    graph_model, graph_optimizer = _eightbit_pair(11)
+    counters = Counters()
+    graph = GraphStep(
+        graph_model,
+        graph_optimizer,
+        batch=BATCH,
+        seq_len=EIGHT.seq_len,
+        clip=1.0,
+        device=DEVICE,
+        counters=counters,
+        body_only=True,
+    )
+    x, y = _batch(12, EIGHT)
+    for _ in range(3):
+        want = train_step(eager_model, eager_optimizer, x.to(DEVICE), y.to(DEVICE), clip=1.0)
+        got = graph.step(x, y, lr=LR)
+        assert got.tokens == want.tokens
+        assert got.loss == pytest.approx(want.loss, abs=1e-6)
+        assert got.grad_norm == pytest.approx(want.grad_norm, abs=1e-6)
+
+    for name, eager in eager_model.named_parameters():
+        simulated = dict(graph_model.named_parameters())[name]
+        torch.testing.assert_close(simulated, eager, atol=1e-6, rtol=1e-5)
+    assert counters.snapshot().get("graph_replay", 0) == 3
+    assert counters.snapshot().get("eightbit_steps", 0) >= 3
+
+
+def _eightbit_pair(seed: int) -> tuple[DormouseModel, AdamW8Bit]:
+    """Two models from one seed with the optimizer the body-only graph needs."""
+    torch.manual_seed(seed)
+    model = DormouseModel(EIGHT, grad_checkpoint=True).to(DEVICE)
+    return model, AdamW8Bit(model.parameters(), lr=LR)
 
 
 @needs_cuda

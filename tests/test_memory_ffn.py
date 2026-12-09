@@ -88,3 +88,33 @@ def test_block_runs_with_the_addressed_ffn() -> None:
     out, state = block.run(x)
     assert out.shape == x.shape
     assert state is None
+
+
+def test_route_names_four_rows_in_range() -> None:
+    """The exposed router returns the same four candidates the forward reads."""
+    module = MemoryFFN(8, 4, rows=32, shards=4)
+    address, weight = module.route(torch.randn(2, 3, 8))
+    assert address.shape == (2, 3, 4)
+    assert weight.shape == (2, 3, 4)
+    assert int(address.min()) >= 0 and int(address.max()) < 32
+    assert torch.allclose(weight.sum(dim=-1), torch.ones(2, 3))
+
+
+def test_write_then_read_returns_the_addressed_row() -> None:
+    """A write is a row assignment, and a read sees only the rows it names."""
+    module = MemoryFFN(8, 4, rows=32, shards=4)
+    with torch.no_grad():
+        for value in module.values:
+            value.zero_()
+    vectors = torch.randn(3, 4)
+    module.write_rows(torch.tensor([0, 12, 31]), vectors)
+    read = module.read_rows(torch.tensor([0, 12, 31]))
+    assert read.shape == (3, 4)
+    #: The read is the per-row ternary code times the row scale, not the shadow.
+    expected = []
+    for row in vectors:
+        scale = row.abs().mean().clamp_min(1e-8)
+        expected.append((row / scale).round().clamp(-1, 1) * scale)
+    assert torch.allclose(read, torch.stack(expected), atol=1e-6)
+    untouched = module.read_rows(torch.tensor([1, 2]))
+    assert float(untouched.abs().sum()) == 0.0

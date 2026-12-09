@@ -28,8 +28,8 @@ untouched.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
-from typing import cast
+from collections.abc import Sequence
+from typing import Any, cast
 
 import torch
 from dormouse_core.counters import Counters
@@ -110,7 +110,7 @@ def run_mor(
     counters: Counters | None = None,
     adaptive: bool = False,
     threshold: float = 0.5,
-    on_pass: Callable[[int, torch.Tensor], None] | None = None,
+    on_pass: Any = None,
 ) -> tuple[torch.Tensor, list[torch.Tensor], torch.Tensor]:
     """Route extra passes over `window`; return `(stream, aux losses, recursion counts)`."""
     batch, seq, width = h.shape
@@ -173,7 +173,7 @@ def run_mor(
             counters.count("mor_tokens", batch * index.shape[1])
             counters.count("mor_skip", batch * (seq - index.shape[1]))
         if on_pass is not None:
-            on_pass(step, h)
+            on_pass(step, h, None)
         if (
             adaptive
             and not torch.is_grad_enabled()

@@ -44,6 +44,32 @@ _RESUME_KEYS = (
     ("train", "min_lr_ratio"),
     ("train", "grad_clip"),
     ("model", "seq_len"),
+    #: The stack's shape. A resume rebuilds the model from this config, so a different
+    #: layer count, width, head split or attention pattern would silently load a
+    #: checkpoint into a differently shaped tree. The self-modification loop changes
+    #: exactly these fields, so the shape has to be part of the identity.
+    ("model", "layers"),
+    ("model", "d_model"),
+    ("model", "n_heads"),
+    ("model", "n_kv_heads"),
+    ("model", "head_dim"),
+    ("model", "d_ffn"),
+    ("model", "attn_pattern"),
+    ("model", "c_lat"),
+    ("model", "ffn_tsct_rank"),
+    ("model", "embed_rank"),
+    #: The loop's contraction and its window. Changing any of them alters what the
+    #: repeated passes compute; a resume that ignored one would train a different
+    #: mechanism under the same journal.
+    ("model", "loop_spectral"),
+    ("model", "loop_anchor"),
+    ("model", "loop_start_frac"),
+    ("model", "loop_end_frac"),
+    ("model", "loop_no_skip"),
+    ("model", "loop_pure_norm"),
+    ("model", "loop_contract"),
+    ("model", "loop_bias_start"),
+    ("model", "loop_bias_end"),
     #: Pretraining and SFT read different files with different masks; resuming one as the other
     #: is a silent change of objective.
     ("data", "kind"),
@@ -60,10 +86,12 @@ _RESUME_KEYS = (
     ("model", "loop_passes"),
     ("model", "loop_streams"),
     ("model", "loop_form"),
+    ("model", "loop_pass_signal"),
     ("model", "weight_qat"),
     #: The arithmetic and the activation store change the function and the memory, not
     #: only the speed; resuming across them would mix two runs under one journal.
     ("model", "lowbit_mode"),
+    ("model", "lowbit_backward"),
     ("model", "activation_store"),
     ("train", "param_clip"),
     ("train", "param_clip_decay"),
@@ -82,6 +110,12 @@ _RESUME_KEYS = (
     ("model", "memory_ffn_rows"),
     ("model", "memory_ffn_shards"),
     ("model", "memory_ffn_act_before"),
+    #: The gate and the routed experts change the FFN's shape and what a resume would
+    #: train; a checkpoint may not silently reload into a different FFN.
+    ("model", "memory_ffn_hybrid"),
+    ("model", "moe_experts"),
+    ("model", "moe_topk"),
+    ("model", "moe_shared"),
     #: The merge shortens the block input and changes the mask; a resume across a
     #: different ratio or window is a different architecture.
     ("model", "token_merge_ratio"),
@@ -99,6 +133,12 @@ def _changed_config(saved: dict[str, Any], config: Config) -> list[str]:
         new = now[section][key]
         if isinstance(new, Path):
             old, new = None if old is None else str(old), str(new)
+        #: A checkpoint stores the tuple as an array; the live config keeps a tuple.
+        #: Comparing the two containers directly would refuse every resume.
+        if isinstance(old, list):
+            old = tuple(old)
+        if isinstance(new, list):
+            new = tuple(new)
         if old != new:
             changes.append(f"{section}.{key}: checkpoint={old!r}, config={new!r}")
     return changes

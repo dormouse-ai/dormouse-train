@@ -13,8 +13,10 @@ do that rather than capturing something else: SFT's mask (the trainer refuses it
 `loop_depth_cascade` (a per-row token gather) and `cascade_entropy_threshold` (a host
 read of the mean entropy choosing the pass count), the sleep arm (`sleep_chunks>1`
 re-enters the stack per chunk with carried KDA state), ternary weights (the STE counter
-is a python side effect of backward), and any optimizer but AdamW (Muon's
-Newton-Schulz and the 8-bit state are not the captured step). The KDA chunk core is
+is a python side effect of backward), and any optimizer but AdamW or the body-only
+8-bit arm (Muon's Newton-Schulz is not the captured step; `AdamW8Bit` rebinds its
+state and draws its stochastic rounding from the generator, so only its forward and
+backward are recorded). The KDA chunk core is
 already capture-safe: it writes the decay-floor flag into a device buffer instead of
 reading it, and the FLA adapter is refused by its own missing dependency unless
 installed.
@@ -48,6 +50,16 @@ during capture, not during replay. `step` reports fwd, bwd, clip, graph_replay, 
 model's ckpt_blocks, the loop's extra passes and the fused backward for every
 replay, so an enabled mechanism cannot be silently absent: `grad_checkpoint=true`
 with a graph would otherwise raise `MissingReport` on the first step.
+
+WHY THE 8-BIT OPTIMIZER CAPTURES THE BODY ONLY. `AdamW8Bit` rebinds its state on
+every step (`state["m"], state["m_scale"] = quantize(...)`), so the addresses a
+graph would hold are orphans after one replay; its stochastic-rounding write-back
+also draws from the global generator. `body_only=True` records everything up to and
+including the clip, and runs `optimizer.step()` eagerly after the replay. The
+gradient buffers come from the capture warmup and stay alive on `p.grad`, so the
+captured zero and add kernels rewrite exactly the tensors the eager step reads.
+`zero_grad(set_to_none=False)` puts a zeroing kernel in the graph instead of a
+python assignment, so replay k does not accumulate into replay k-1.
 """
 
 from __future__ import annotations
@@ -61,7 +73,9 @@ from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 
 from ..model import fused, lowbit_mm, quant
+from ..model.kda import KDA
 from ..model.model import DormouseModel
+from ..optim.eightbit import AdamW8Bit, take_8bit_steps
 from .gradclip import PerParamClip
 from .step import StepResult
 
@@ -165,21 +179,36 @@ class GraphStep:
         counters: Counters | None = None,
         hooks: Any = None,
         param_clip: PerParamClip | None = None,
+        body_only: bool = False,
     ) -> None:
-        """Warm up, capture, and put the model and optimizer back where they were."""
+        """Warm up, capture, and put the model and optimizer back where they were.
+
+        `body_only=True` keeps `optimizer.step()` out of the graph: the replay ends at
+        the clip and the eager step runs on the gradient buffers the replay wrote. It
+        is the arm `AdamW8Bit` needs, because its state rebinding and stochastic
+        rounding cannot be recorded.
+        """
+        self.body_only = body_only
         lr = optimizer.param_groups[0]["lr"]
-        if not isinstance(lr, torch.Tensor):
-            raise LoudError(
-                f"cuda_graph needs a tensor learning rate, got {type(lr).__name__}",
-                "build the optimizer with lr=torch.tensor(...) and capturable=True",
-            )
-        if lr.device != device:
-            # `load` maps a checkpoint to the host, so a resumed run hands the saved
-            # rate back on the CPU; capturable AdamW divides by it beside the
-            # parameters. Rebinding before capture is safe: the graph is not built.
-            lr = lr.to(device)
-            for group in optimizer.param_groups:
-                group["lr"] = lr
+        if body_only:
+            # The eager step runs after the replay and reads a python rate, so a float
+            # rate is the one it needs; a tensor would freeze nothing and is unwrapped
+            # by the optimizer anyway.
+            self.lr_tensor = None
+        else:
+            if not isinstance(lr, torch.Tensor):
+                raise LoudError(
+                    f"cuda_graph needs a tensor learning rate, got {type(lr).__name__}",
+                    "build the optimizer with lr=torch.tensor(...) and capturable=True, "
+                    "or use the body-only graph of the 8-bit engine",
+                )
+            if lr.device != device:
+                # `load` maps a checkpoint to the host, so a resumed run hands the saved
+                # rate back on the CPU; capturable AdamW divides by it beside the
+                # parameters. Rebinding before capture is safe: the graph is not built.
+                lr = lr.to(device)
+                for group in optimizer.param_groups:
+                    group["lr"] = lr
         if device.type != "cuda":
             raise LoudError(
                 f"cuda_graph needs a CUDA device, got {device.type}",
@@ -197,7 +226,8 @@ class GraphStep:
         self.batch = batch
         self.seq_len = seq_len
         self.tokens = batch * seq_len
-        self.lr_tensor = lr
+        if not body_only:
+            self.lr_tensor = lr
         self.device = device
         self.counters = counters
         #: A context-manager factory wrapped around the forward and backward: the
@@ -249,7 +279,9 @@ class GraphStep:
         """
         self.x.copy_(self.host_x, non_blocking=True)
         self.y.copy_(self.host_y, non_blocking=True)
-        self.optimizer.zero_grad(set_to_none=True)
+        #: Body-only: the replay must overwrite last replay's gradients, so the zero is
+        #: a kernel in the graph, not the python assignment `set_to_none=True` makes.
+        self.optimizer.zero_grad(set_to_none=not self.body_only)
         #: One code per weight per replay: the weights do not move between the forward and
         #: the backward, so every later use in this step is the same tensor. Building them
         #: here puts the code kernels in the graph once instead of once per projection.
@@ -257,7 +289,11 @@ class GraphStep:
         #: The low-bit codes are weight-sized and the optimizer moves the weights on
         #: every replay, so the packing kernels have to sit inside the graph too.
         self._code_builds += lowbit_mm.prepare(self.model)
-        with torch.autocast(device_type="cuda", dtype=torch.bfloat16), self.hooks():
+        with (
+            torch.autocast(device_type="cuda", dtype=torch.bfloat16),
+            self.hooks(),
+            quant.deferred_scale(),
+        ):
             loss = self.model.loss(self.x, self.y)
         self._fp4_store = self.model.fp4_store_used
         with quant.deferred_scale():
@@ -283,11 +319,17 @@ class GraphStep:
         norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.clip)
         self.loss.copy_(loss.detach())
         self.norm.copy_(norm.detach())
-        self.optimizer.step()
+        if not self.body_only:
+            self.optimizer.step()
 
     def _capture(self) -> None:  # pragma: no cover - needs a CUDA card
         """Run the step on a side stream, record it, then undo the run's side effects."""
         weights = _to_host(self.model.state_dict())
+        #: `state_dict` is the persistent tensors only. The MoE's balance bias and hit
+        #: counters are non-persistent buffers, and the capture's four forwards move
+        #: them: the first replay would start from a routing bias four updates ahead
+        #: of the eager step. Every buffer is snapshotted by identity and restored.
+        buffers = _to_host(list(self.model.buffers()))
         clip_state = (
             _to_host(
                 {
@@ -313,7 +355,11 @@ class GraphStep:
         #: capture unless the code kernels are recorded there. `_body` calls
         #: `quant.prepare`, which rebuilds every code at the top of the captured step and
         #: leaves the per-use reads as cache hits, so a replay re-codes once per weight.
-        set_code_cache(True)
+        #: BODY-ONLY DOES NOT CACHE. The cached codes are one bf16 weight copy for the
+        #: whole ternary body (2.8 GiB here); the eager step with grad_checkpoint has the
+        #: cache off and rebuilds per use, and the graph must do the same to fit beside
+        #: the 8-bit state on a 15.5 GiB card.
+        set_code_cache(not self.body_only)
         stream = torch.cuda.Stream(device=self.device)  # type: ignore[no-untyped-call]
         stream.wait_stream(torch.cuda.current_stream(self.device))
         with torch.cuda.stream(stream):
@@ -323,6 +369,17 @@ class GraphStep:
         torch.cuda.synchronize(self.device)
         take_ste_backward()  # reset: the warmups above ran the same body
         lowbit_mm.set_stats(lowbit_mm.enabled())
+        if self.body_only:
+            #: The eager step runs outside the graph and its moments must exist before the
+            #: graph's private pool is reserved, or the first step allocates 3.2 GiB in
+            #: the fragmented remainder.
+            assert isinstance(self.optimizer, AdamW8Bit)
+            self.optimizer.materialize()
+        #: The warmups' saved tensors are dead, but their segments are still reserved in
+        #: the ordinary allocator and the graph's private pool cannot read them. Returning
+        #: them first is the difference between a 256 MiB shortfall and a capture at the
+        #: 1.6B shape with other jobs on the card.
+        torch.cuda.empty_cache()
         with torch.cuda.graph(self.graph):
             self._body()
         self.ste_per_replay = take_ste_backward()
@@ -330,9 +387,10 @@ class GraphStep:
         self.lowbit_per_replay = {
             key: value for key, value in lowbit_mm.take_stats().items() if key != "on"
         }
-        set_code_cache(True)
+        set_code_cache(not self.body_only)
         with torch.no_grad():
             _restore_in_place(self.model.state_dict(), weights)
+            _restore_in_place(list(self.model.buffers()), buffers)
         if clip_state is not None and self.param_clip is not None:
             _restore_in_place(
                 {
@@ -360,6 +418,10 @@ class GraphStep:
                 for value in state.values():
                     if isinstance(value, torch.Tensor):
                         value.zero_()
+        #: The capture's transients are dead, and the graph's private pool is not the
+        #: ordinary allocator's to reuse. Returning the cached segments here is what makes
+        #: the first eager 8-bit step (3.2 GiB of int8 moments) fit beside the pool.
+        torch.cuda.empty_cache()
 
     def set_lr(self, lr: float) -> None:
         """Write the schedule's value into the tensor the captured step reads.
@@ -367,7 +429,15 @@ class GraphStep:
         A rate of 0 is written as `FLOOR`: capturable AdamW divides by the rate, and
         the warmup schedule's first step is exactly 0. At `FLOOR` the update rounds
         to nothing in fp32, which is the step a zero rate asks for.
+
+        Body-only: the eager step reads the parameter group's scalar rate, so the
+        group is written instead; a zero is a zero, no division to guard.
         """
+        if self.body_only:
+            for group in self.optimizer.param_groups:
+                group["lr"] = lr
+            return
+        assert self.lr_tensor is not None
         self.lr_tensor.fill_(_rate(lr))
 
     def _last_loss(self) -> float:
@@ -386,6 +456,9 @@ class GraphStep:
         self.host_x.copy_(x)
         self.host_y.copy_(y)
         self.graph.replay()
+        if self.body_only:
+            #: Outside the graph on purpose: the 8-bit moments are rebound every step.
+            self.optimizer.step()
         counters = self.counters
         if counters is not None:
             counters.count("fwd", self.tokens)
@@ -393,9 +466,35 @@ class GraphStep:
             counters.count("clip")
             counters.count("graph_replay")
             if self.model.grad_checkpoint:
-                counters.count("ckpt_blocks", self.model.config.layers)
+                #: A scan checkpoints every block of every slice, not the stack once.
+                blocks = self.model.config.layers
+                if self.model.config.loop_scan:
+                    blocks *= self.model.loop_passes
+                counters.count("ckpt_blocks", blocks)
             if self.model.loop_passes > 1:
-                counters.count("loop_fwd", self.model.loop_passes - 1)
+                if self.model.config.loop_scan:
+                    #: A scan replay runs the same P slice passes and the same carries the
+                    #: captured python path did: the plan is static, so the count is exact.
+                    passes = self.model.loop_passes
+                    counters.count("loop_fwd", passes)
+                    counters.count("loop_scan", passes)
+                    start, end = self.model.loop_start, self.model.loop_end
+                    kda = sum(
+                        1 for block in self.model.blocks[start:end] if isinstance(block.attn, KDA)
+                    )
+                    counters.count("scan_carry", (passes - 1) * kda)
+                    if self.model.config.loop_loss_weight:
+                        counters.count("pass_loss", passes)
+                else:
+                    counters.count("loop_fwd", self.model.loop_passes - 1)
+                    if self.model.config.loop_loss_weight:
+                        counters.count(
+                            "pass_loss",
+                            min(
+                                self.model.config.loop_loss_passes or self.model.loop_passes - 1,
+                                self.model.loop_passes - 1,
+                            ),
+                        )
             counters.count("nan_check")
             if not math.isfinite(self._last_loss()):
                 counters.count("nan_guard")
@@ -403,6 +502,9 @@ class GraphStep:
                 counters.count("ternary_ste_bwd", self.ste_per_replay)
             if self.param_clip is not None:
                 counters.count("param_clip")
+            if self.body_only:
+                counters.count("eightbit_steps", take_8bit_steps())
+                counters.count("optim_steps")
             if self.codes_per_replay:
                 counters.count("code_builds", self.codes_per_replay)
             if self._fp4_store:

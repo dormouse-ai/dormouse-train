@@ -1,13 +1,39 @@
 from __future__ import annotations
 
+import warnings
+from collections.abc import Callable
+from typing import Any
+
 from dormouse_core.errors import LoudError
 
 from .config import (
+    CHAT_VOCAB,
     DEFAULT_VOCAB,
     FFN_ACTS,
     Config,
     expand_pattern,
 )
+
+#: Mechanisms that read a pass as a repeat over the same tokens. A scan pass is a
+#: different slice of the document, so these read the wrong rows or no rows at all. The
+#: table *is* the refusal, per mechanism: only the enabled names are refused, so the scan
+#: runs with everything else. `loop_scan_incompatible` may narrow it by name once a
+#: mechanism is moved onto the shared path.
+SCAN_INCOMPATIBLE: dict[str, Callable[[Any, Any], bool]] = {
+    "loop_self_distill": lambda m, t: m.loop_self_distill > 0.0,
+    "loop_halt_head": lambda m, t: bool(m.loop_halt_head),
+    "tape_cells": lambda m, t: m.tape_cells > 0,
+    "pass_attention": lambda m, t: bool(m.pass_attention),
+    "loop_depth_sampling": lambda m, t: bool(m.loop_depth_sampling),
+    "loop_depth_cascade": lambda m, t: m.loop_depth_cascade > 0,
+    "cascade_entropy_threshold": lambda m, t: m.cascade_entropy_threshold > 0.0,
+    "loop_stagger": lambda m, t: bool(m.loop_stagger),
+    "mor": lambda m, t: bool(m.mor),
+    "mod": lambda m, t: bool(m.mod),
+    "self_cost": lambda m, t: m.self_cost >= 0.0,
+    "sleep_chunks": lambda m, t: m.sleep_chunks > 0,
+    "activation_store": lambda m, t: t.grad_checkpoint and m.activation_store != "bf16",
+}
 
 
 def validate(config: Config) -> None:
@@ -17,6 +43,12 @@ def validate(config: Config) -> None:
     train = config.train
     if model.seq_len <= 0:
         raise ValueError(f"model.seq_len must be > 0, got {model.seq_len}")
+    conflict = model.mtp_conflict()
+    if conflict is not None:
+        raise LoudError(
+            conflict,
+            "set mtp_tokens = 0, or drop the mechanism the message names",
+        )
     if train.batch <= 0:
         raise ValueError(f"train.batch must be > 0, got {train.batch}")
     if train.accum <= 0:
@@ -25,6 +57,11 @@ def validate(config: Config) -> None:
         raise ValueError(
             f"model.lowbit_mode={model.lowbit_mode!r} is not off/nvfp4/int8/fp8: a mode "
             "with no kernel would run the dense read under a low-bit name"
+        )
+    if model.lowbit_backward not in ("off", "dx", "dw", "both"):
+        raise ValueError(
+            f"model.lowbit_backward={model.lowbit_backward!r} is not off/dx/dw/both: a "
+            "backward with no kernel would run the dense product under a four-bit name"
         )
     if model.activation_store not in ("bf16", "fp8", "fp4"):
         raise ValueError(f"model.activation_store={model.activation_store!r} is not bf16/fp8/fp4")
@@ -75,7 +112,6 @@ def validate(config: Config) -> None:
                 ("sleep_chunks", model.sleep_chunks > 0),
                 ("patch_size > 1", model.patch_size > 1),
                 ("vision", model.vision),
-                ("loop_scan", model.loop_scan),
             )
             if on
         ]
@@ -95,29 +131,57 @@ def validate(config: Config) -> None:
             f"model.tape_cells={model.tape_cells} needs loop_passes >= 2: the tape runs between "
             "passes, so with one pass the parameters would be built and never used"
         )
-    if model.loop_scan:
-        #: The per-pass objective under a scan scores either the wrong rows or a mismatched
-        #: shape depending on the other switches, so it is refused until that path is rewritten.
-        #: A silent wrong objective is worse than a missing one.
-        refused = ["loop_loss_weight"] if model.loop_loss_weight > 0.0 else []
-        refused += [
-            name
-            for name, on in (
-                ("loop_self_distill", model.loop_self_distill > 0.0),
-                ("loop_log_pass_loss", model.loop_log_pass_loss),
-                ("loop_halt_head", model.loop_halt_head),
-                ("tape_cells", model.tape_cells > 0),
-                ("pass_attention", model.pass_attention),
-                ("loop_depth_sampling", model.loop_depth_sampling),
-                ("mor", model.mor),
-                ("mod", model.mod),
+    if model.tape_read_mode not in ("add", "unit", "learned", "clip"):
+        raise ValueError(
+            f"model.tape_read_mode={model.tape_read_mode!r} is not one of add, unit, learned, clip"
+        )
+    if model.scratch_cells:
+        if model.scratch_cells < 2:
+            raise ValueError(
+                f"model.scratch_cells={model.scratch_cells} cannot hold pass t and t-1: "
+                "the lag-one read needs at least two cells"
             )
-            if on
+        if model.loop_passes < 2:
+            raise ValueError(
+                f"model.scratch_cells={model.scratch_cells} needs loop_passes >= 2: there is "
+                "no previous pass to read with one pass"
+            )
+        refused = [
+            name
+            for name, active in (
+                ("loop_scan", model.loop_scan),
+                ("loop_streams > 1", model.loop_streams > 1),
+                ("mor", model.mor),
+                ("loop_depth_cascade", model.loop_depth_cascade > 0),
+                ("tape_cells", model.tape_cells > 0),
+            )
+            if active
         ]
         if refused:
             raise ValueError(
-                f"loop_scan does not run {', '.join(refused)}: the scan replaces run_loop, and "
-                "those mechanisms live there. Set loop_scan = false, or drop the mechanisms."
+                f"model.scratch_cells does not run {', '.join(refused)}: the scratchpad "
+                "addresses one write and one lag-one read per pass, and those forms "
+                "schedule passes differently; run one of them"
+            )
+    if model.loop_scan:
+        #: The scan's per-pass objective now scores each pass on its own slice, and the
+        #: block traversal, the tail and the counters are the loop's own code. What is
+        #: left is the set of mechanisms whose definition is "the same tokens again";
+        #: they are refused by name and only when enabled, so scan runs with the rest.
+        declared = model.loop_scan_incompatible or tuple(SCAN_INCOMPATIBLE)
+        unknown = [name for name in declared if name not in SCAN_INCOMPATIBLE]
+        if unknown:
+            raise ValueError(
+                f"model.loop_scan_incompatible names {unknown[0]!r}, which is not a scan "
+                f"refusal; known names: {', '.join(SCAN_INCOMPATIBLE)}"
+            )
+        refused = [name for name in declared if SCAN_INCOMPATIBLE[name](model, train)]
+        if refused:
+            raise ValueError(
+                f"loop_scan does not run {', '.join(refused)}: a pass reads a different "
+                "slice of the document, and these mechanisms are defined over repeated "
+                "passes of the same tokens. Drop the named mechanism, or set "
+                "loop_scan = false."
             )
         if model.seq_len % model.loop_passes:
             #: `scan` keeps `width * passes` tokens and appends the remainder to the
@@ -144,6 +208,89 @@ def validate(config: Config) -> None:
             )
     if model.patch_size < 1:
         raise ValueError(f"model.patch_size must be >= 1, got {model.patch_size}")
+    if model.keystore_bits and model.keystore_bits not in (2, 4, 8):
+        raise ValueError(
+            f"model.keystore_bits={model.keystore_bits} is not 0, 2, 4 or 8: the store "
+            "is measured at those widths, not at a width no experiment reads"
+        )
+    if model.keystore_bits:
+        refused = [
+            name
+            for name, on in (
+                ("loop_passes > 1", model.loop_passes > 1),
+                ("loop_scan", model.loop_scan),
+                ("vision", model.vision),
+                ("patch_size > 1", model.patch_size > 1),
+                ("token_merge_ratio > 0", model.token_merge_ratio > 0.0),
+                ("sleep_chunks > 1", model.sleep_chunks > 1),
+                ("mod", model.mod),
+                ("mor", model.mor),
+            )
+            if on
+        ]
+        if refused:
+            raise ValueError(
+                f"model.keystore_bits does not run {', '.join(refused)}: the store is "
+                "one causal read before the final block of a one-pass stack; those "
+                "mechanisms rerun or rewrite the stream it addresses"
+            )
+    if model.self_cost < -1.0:
+        raise ValueError(
+            f"model.self_cost={model.self_cost} is not a penalty; -1 disables the gates, "
+            "0 is the no-penalty control and a positive value is the nats per unit share"
+        )
+    if model.self_cost_form not in ("log", "linear"):
+        raise ValueError(f"model.self_cost_form={model.self_cost_form!r} is not log or linear")
+    if model.self_cost_form == "linear" and (
+        model.self_cost_param_weight < 0.0 or model.self_cost_loop_weight < 0.0
+    ):
+        raise ValueError(
+            "model.self_cost_param_weight and model.self_cost_loop_weight must be >= 0: "
+            "a negative weight would reward permanent parameters or passes"
+        )
+    if model.self_cost >= 0.0:
+        #: The gated path is the plain loop: one window, one stream, no per-pass state.
+        #: Every other router or per-pass bookkeeper would either double-count the depth
+        #: or read a pass index that a skipped pass no longer matches.
+        if model.loop_passes < 2:
+            raise ValueError("model.self_cost needs loop_passes >= 2: there is no pass to skip")
+        if train.accum != 1:
+            raise ValueError(
+                "model.self_cost needs train.accum = 1: each micro-batch runs its own "
+                "forward and would overwrite the gates the previous one charged"
+            )
+        if model.activation_store != "bf16":
+            raise ValueError(
+                "model.self_cost needs model.activation_store = 'bf16': the fp4/fp8 "
+                "store replays the loop as one checkpointed segment and never sees the gates"
+            )
+        refused = [
+            name
+            for name, on in (
+                ("mod", model.mod),
+                ("mor", model.mor),
+                ("loop_streams > 1", model.loop_streams > 1),
+                ("sleep_chunks", model.sleep_chunks > 0),
+                ("patch_size > 1", model.patch_size > 1),
+                ("vision", model.vision),
+                ("tape_cells", model.tape_cells > 0),
+                ("loop_depth_cascade", model.loop_depth_cascade > 0),
+                ("cascade_entropy_threshold", model.cascade_entropy_threshold > 0),
+                ("loop_depth_sampling", model.loop_depth_sampling),
+                ("loop_loss_weight", model.loop_loss_weight > 0),
+                ("loop_self_distill", model.loop_self_distill > 0),
+                ("loop_log_pass_loss", model.loop_log_pass_loss),
+                ("loop_stagger", model.loop_stagger),
+                ("pass_attention", model.pass_attention),
+                ("loop_pass_mix", model.loop_pass_mix),
+            )
+            if on
+        ]
+        if refused:
+            raise ValueError(
+                f"model.self_cost does not run {', '.join(refused)}: the execution gate "
+                "replaces the per-pass bookkeeping those mechanisms read"
+            )
     if model.patch_size > 1:
         if model.seq_len % model.patch_size:
             raise ValueError(
@@ -162,8 +309,10 @@ def validate(config: Config) -> None:
             )
     #: A byte model runs on 256 values plus an end marker; a token model on the shared
     #: vocabulary. Anything else means two vocabularies compete for the same answer.
-    if model.vocab not in (DEFAULT_VOCAB, 257):
-        raise ValueError(f"model.vocab must be {DEFAULT_VOCAB} or 257, got {model.vocab}")
+    if model.vocab not in (DEFAULT_VOCAB, CHAT_VOCAB, 257):
+        raise ValueError(
+            f"model.vocab must be {DEFAULT_VOCAB}, {CHAT_VOCAB} or 257, got {model.vocab}"
+        )
     if train.tokens <= 0:
         raise ValueError(f"train.tokens must be > 0, got {train.tokens}")
     if train.eval_batches <= 0:
@@ -190,10 +339,50 @@ def validate(config: Config) -> None:
         )
     if data.kind not in ("pretrain", "sft"):
         raise ValueError(f"data.kind must be pretrain or sft, got {data.kind!r}")
-    if train.optimizer not in ("adamw", "adana", "muon", "adamw8bit"):
+    if train.optimizer not in ("adamw", "adana", "muon", "adamw8bit", "flip"):
         raise ValueError(
-            f"train.optimizer must be adamw, adana, muon or adamw8bit, got {train.optimizer!r}"
+            "train.optimizer must be adamw, adana, muon, adamw8bit or flip, got "
+            f"{train.optimizer!r}"
         )
+    if train.shadow_dtype not in ("fp32", "bf16"):
+        raise ValueError(
+            f"train.shadow_dtype={train.shadow_dtype!r} is not fp32 or bf16: a name with "
+            "no storage path would run fp32 under a bf16 label"
+        )
+    if train.shadow_dtype == "bf16" and train.optimizer != "adamw8bit":
+        raise ValueError(
+            "train.shadow_dtype='bf16' needs optimizer='adamw8bit': the in-place AdamW "
+            "step rounds a 1e-5 update to zero in bf16, while the 8-bit engine's "
+            "stochastic rounding is what keeps the shadow moving"
+        )
+    if model.moe_dispatch not in ("eager", "capacity"):
+        raise ValueError(f"model.moe_dispatch={model.moe_dispatch!r} is not eager or capacity")
+    if model.moe_dispatch == "capacity" and not model.moe_experts:
+        raise ValueError(
+            "model.moe_dispatch='capacity' needs moe_experts > 0: there is no routed "
+            "dispatch to make fixed-shape"
+        )
+    if model.moe_capacity < 0:
+        raise ValueError(f"model.moe_capacity must be >= 0, got {model.moe_capacity}")
+    if train.cuda_graph and model.moe_experts and model.moe_dispatch != "capacity":
+        raise LoudError(
+            f"cuda_graph needs moe_dispatch='capacity', got {model.moe_dispatch!r} with "
+            f"moe_experts={model.moe_experts}",
+            "the eager MoE gathers each expert's exact rows with nonzero, so a captured "
+            "graph freezes one routing shape; use capacity dispatch or turn the graph off",
+        )
+    if not 0.0 <= train.flip_gamma < 1.0:
+        raise ValueError(
+            f"train.flip_gamma={train.flip_gamma} is not in [0, 1): at 1 the evidence "
+            "never takes a new gradient and no flip can happen"
+        )
+    if train.flip_tau <= 0.0:
+        raise ValueError(
+            f"train.flip_tau={train.flip_tau} must be > 0: the threshold is in units of "
+            "the first step's mean |gradient|, and zero flips every element at once"
+        )
+    if train.flip_budget < 0:
+        raise ValueError(f"train.flip_budget={train.flip_budget} must be >= 0")
     if train.lr_muon <= 0:
         raise ValueError(f"train.lr_muon must be > 0, got {train.lr_muon}")
     if train.lr_adamw <= 0:
@@ -206,6 +395,16 @@ def validate(config: Config) -> None:
         )
     if not (0.0 <= model.loop_loss_weight <= 1.0):
         raise ValueError(f"model.loop_loss_weight must be in [0, 1], got {model.loop_loss_weight}")
+    if model.loop_passes > 1 and model.loop_loss_weight == 0.0:
+        #: The loop unrolls every pass, but only the last state reaches the loss. Earlier
+        #: passes then get gradient only through the state they hand on, which is free to
+        #: compress it; a depth arm trained this way measures the drift, not the depth.
+        warnings.warn(
+            f"model.loop_passes={model.loop_passes} with loop_loss_weight=0.0: only the "
+            "final pass is supervised, earlier passes are unsupervised. Set "
+            "loop_loss_weight > 0 to train every pass, or pass 1 for a single pass.",
+            stacklevel=2,
+        )
     if model.loop_lipschitz_every < 1:
         raise ValueError(
             f"model.loop_lipschitz_every must be >= 1, got {model.loop_lipschitz_every}: it is a "
@@ -225,8 +424,92 @@ def validate(config: Config) -> None:
         )
     if model.loop_form not in ("residual", "pure", "krylov"):
         raise ValueError(f"model.loop_form must be residual, pure or krylov, got {model.loop_form}")
+    if model.loop_pass_signal not in ("off", "embed", "film", "adapter"):
+        raise ValueError(
+            "model.loop_pass_signal must be off, embed, film or adapter, got "
+            f"{model.loop_pass_signal!r}"
+        )
+    if model.loop_pass_signal != "off":
+        if model.loop_passes < 2:
+            raise ValueError(
+                "model.loop_pass_signal needs loop_passes >= 2: with one pass there is no "
+                "second pass to distinguish"
+            )
+        if model.activation_store != "bf16":
+            raise ValueError(
+                "model.loop_pass_signal needs model.activation_store = 'bf16': the fp4/fp8 "
+                "store replays the loop as one segment and the first pass never reads the "
+                "signal"
+            )
+        refused = [
+            name
+            for name, on in (
+                ("loop_streams > 1", model.loop_streams > 1),
+                ("mor", model.mor),
+                ("loop_scan", model.loop_scan),
+                ("loop_depth_cascade", model.loop_depth_cascade > 0),
+                ("cascade_entropy_threshold", model.cascade_entropy_threshold > 0),
+            )
+            if on
+        ]
+        if refused:
+            raise ValueError(
+                "model.loop_pass_signal is wired on the plain run_loop path; turn off "
+                f"{', '.join(refused)} so every pass reads the same signal"
+            )
     if not (0.0 <= model.loop_spectral <= 1.0):
         raise ValueError(f"model.loop_spectral must be in [0, 1], got {model.loop_spectral}")
+    if not (0.0 <= model.loop_anchor <= 1.0):
+        raise ValueError(f"model.loop_anchor must be in [0, 1], got {model.loop_anchor}")
+    if model.loop_omega < 0.0:
+        raise ValueError(f"model.loop_omega must be >= 0, got {model.loop_omega}")
+    if model.loop_omega > 0.0:
+        if model.loop_form != "pure":
+            raise ValueError(
+                "model.loop_omega is the pure loop's over-relaxation: the residual pass "
+                "already adds its branch, and a Krylov step has its own rule"
+            )
+        if model.loop_passes < 2:
+            raise ValueError(
+                "model.loop_omega needs loop_passes >= 2: with one pass there is no extra "
+                "pass to relax"
+            )
+        if model.loop_pure_norm:
+            raise ValueError(
+                "model.loop_omega and model.loop_pure_norm are two answers to the same "
+                "collapse; normalising the relaxed state would hide whether the map moved"
+            )
+        if model.loop_anchor > 0.0:
+            raise ValueError(
+                "model.loop_omega and model.loop_anchor both rewrite the pure pass: run one "
+                "so the reported curve has one mechanism in it"
+            )
+        if (
+            model.loop_streams > 1
+            or model.mor
+            or model.loop_scan
+            or model.loop_depth_cascade
+            or model.cascade_entropy_threshold
+        ):
+            raise ValueError(
+                "model.loop_omega is implemented on the plain run_loop path; turn off "
+                "loop_streams, mor, loop_scan and the cascade"
+            )
+    if model.loop_anchor and model.loop_passes < 2:
+        raise ValueError(
+            "model.loop_anchor needs loop_passes >= 2: with one pass there is no extra pass to damp"
+        )
+    if model.loop_anchor and (
+        model.loop_streams > 1
+        or model.mor
+        or model.loop_scan
+        or model.loop_depth_cascade
+        or model.cascade_entropy_threshold
+    ):
+        raise ValueError(
+            "model.loop_anchor is implemented on the plain run_loop path; "
+            "turn off loop_streams, mor, loop_scan and the cascade"
+        )
     if not (0.0 < model.loop_contract <= 1.0):
         raise ValueError(f"model.loop_contract must be in (0, 1], got {model.loop_contract}")
     if model.hbit_bits not in (0, 4):
@@ -261,6 +544,18 @@ def validate(config: Config) -> None:
         )
     if model.memory_ffn_rows and model.memory_ffn_rows < model.memory_ffn_shards:
         raise ValueError(f"model.memory_ffn_rows={model.memory_ffn_rows} leaves a shard empty")
+    if model.memory_ffn_hybrid and not model.memory_ffn_rows:
+        raise ValueError(
+            "model.memory_ffn_hybrid=True needs memory_ffn_rows > 0; there is nothing to gate"
+        )
+    if model.moe_experts < 0:
+        raise ValueError(f"model.moe_experts must be >= 0, got {model.moe_experts}")
+    if model.moe_experts and not 1 <= model.moe_topk <= model.moe_experts:
+        raise ValueError(
+            f"model.moe_topk={model.moe_topk} is outside [1, moe_experts={model.moe_experts}]"
+        )
+    if model.moe_shared not in (0, 1):
+        raise ValueError(f"model.moe_shared must be 0 or 1, got {model.moe_shared}")
     short = min(model.d_model, model.d_ffn)
     if model.ffn_tsct_rank > short:
         raise ValueError(

@@ -20,7 +20,10 @@ c_lat = 64
 kda_chunk = 64
 # 2 bits for the body, 4 for the first block: 0.18 MB repaired 48% of the damage.
 weight_qat = "ternary_native"
-lowbit_mode = "nvfp4"
+#: Dense ternary read. Four-bit activations are a different function (11.5% L2 per
+#: projection, 3.42 nats on the diverged 100M demo checkpoint), so training, eval and
+#: the CPU anchor share this arithmetic. `nvfp4` is an explicit throughput arm only.
+lowbit_mode = "off"
 activation_store = "fp4"
 ffn_tsct_rank = 256
 hi_precision_blocks = 1
@@ -37,7 +40,7 @@ loop_pure_norm = true
 # Zero: the bound is what made the loop blind. Stability does not need it.
 loop_spectral = 0.0
 # Half: trained only on the final pass, the model has no reason to build depth.
-loop_loss_weight = 0.5
+loop_loss_weight = 0.0
 loop_loss_passes = 1
 loop_agree_stop = 1.0
 loop_scan = false
@@ -46,7 +49,7 @@ delta_rank = 32
 [data]
 train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
 heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
-tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+tokenizer = "tokenizer32k.json"
 dtype = "uint16"
 
 [train]

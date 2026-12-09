@@ -27,10 +27,11 @@ import torch
 _HAVE_FLA = importlib.util.find_spec("fla") is not None
 _HAVE_KERNELS = importlib.util.find_spec("dormouse_kernels") is not None
 
-pytestmark = pytest.mark.skipif(
-    not (_HAVE_FLA and _HAVE_KERNELS and torch.cuda.is_available()),
-    reason="FLA parity needs CUDA, flash-linear-attention and dormouse_kernels",
-)
+pytestmark = [
+    pytest.mark.gpu,
+    pytest.mark.skipif(    not (_HAVE_FLA and _HAVE_KERNELS and torch.cuda.is_available()),
+    reason="FLA parity needs CUDA, flash-linear-attention and dormouse_kernels",),
+]
 
 #: One shipped chunk, a window of one chunk, two heads: the smallest real shape.
 CHUNK, SEQ, HEADS, HEAD_DIM = 64, 64, 2, 8

@@ -53,7 +53,7 @@ def _cascade_report(
 ) -> None:
     """Hand the full-window state to the per-pass loss and its logger."""
     if on_pass is not None:
-        on_pass(pass_index, full)
+        on_pass(pass_index, full, None)
     if (
         model.config.loop_loss_weight or model.config.loop_self_distill
     ) and torch.is_grad_enabled():

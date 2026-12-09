@@ -5,6 +5,7 @@
     c  = {(i, j) : i ∈ a, j ∈ b}                   four candidates
     y  = act(Σ softmax(q·k_c / √d) · rows[c])      `act` after the mix (M)
     y  = Σ softmax(q·k_c / √d) · act(rows[c])      `act` before the mix (M2)
+    y  = down(silu(gate(y)) · up(y))               `glu` after the mix (hybrid)
 
 The keys are two frozen `4096 x 64` tables, so the product address space is `4096²`.
 The stored table is `memory_ffn_rows` wide rows, which is the capacity the run pays
@@ -39,7 +40,7 @@ from dormouse_core.errors import LoudError
 from torch import nn
 from torch.nn import functional as F
 
-from . import quant
+from .memory_rows import WritableRows, _row_read
 
 __all__ = ["MemoryFFN", "usage_stats"]
 
@@ -56,21 +57,6 @@ TOPK = 2
 #: input; four near-uniform candidates average to half a row's RMS, and `silu` halves
 #: that again, so a 0.1 row draw puts the branch on the dense branch's scale.
 ROW_STD = 0.1
-
-
-def _row_read(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    """`scale · code` for gathered rows, with straight-through gradients.
-
-    `code` is detached, so the forward carries no fp32 row into the weighted sum. The
-    backward sees `shadow` as an identity and `scale` through `Σ grad·code`, which is
-    the gradient a dense row holding the same ternary values would receive.
-    """
-    threshold = shadow.detach().abs().mean(dim=-1, keepdim=True).clamp_min(1e-8)
-    code = (shadow.detach() / threshold).round().clamp(-1, 1)
-    read = scale.unsqueeze(-1) * code
-    if torch.is_grad_enabled():
-        quant.note_ste_backward()
-    return read + shadow - shadow.detach()
 
 
 def usage_stats(usage: torch.Tensor) -> dict[str, float]:
@@ -105,7 +91,7 @@ def usage_stats(usage: torch.Tensor) -> dict[str, float]:
     }
 
 
-class MemoryFFN(nn.Module):
+class MemoryFFN(WritableRows, nn.Module):
     """A dense FFN replaced by `down(Σ w · rows[c])` over a sharded value table."""
 
     #: Registered buffers. Declared here because `register_buffer` does not give mypy a
@@ -123,6 +109,7 @@ class MemoryFFN(nn.Module):
         rows: int,
         shards: int = 8,
         act_before: bool = False,
+        glu: bool = False,
         write_std: float = 0.02,
     ) -> None:
         """Allocate `shards` contiguous row blocks and the frozen key tables."""
@@ -143,6 +130,7 @@ class MemoryFFN(nn.Module):
         self.shards = int(shards)
         self.shard_rows = self.rows // self.shards
         self.act_before = bool(act_before)
+        self.glu = bool(glu)
         self.key_dim = KEY_DIM
         self.key_rows = KEY_ROWS
         self.topk = min(TOPK, KEY_ROWS)
@@ -178,15 +166,32 @@ class MemoryFFN(nn.Module):
         self.scales = nn.ParameterList(scales)
         self.down = nn.Linear(d_ffn, d_model, bias=False)
         nn.init.normal_(self.down.weight, std=write_std)
+        #: `glu`: the read is expanded by a SwiGLU before the residual write. The two
+        #: projections make the read a function (not a template), which is the design's
+        #: "read, then GLU"; the plain path keeps the cheaper one-projection read.
+        self.read_gate = nn.Linear(d_ffn, d_ffn, bias=False) if glu else None
+        self.read_up = nn.Linear(d_ffn, d_ffn, bias=False) if glu else None
+        if self.read_gate is not None and self.read_up is not None:
+            nn.init.normal_(self.read_gate.weight, std=0.02)
+            nn.init.normal_(self.read_up.weight, std=0.02)
 
-        #: Hit counts, not parameters: top-1 address and all four candidates.
+        #: Hit counts, not parameters: top-1 address, all four candidates, and the two
+        #: key tables' own argmax winners. The last pair is the computed address itself.
         self.register_buffer("usage", torch.zeros(rows, dtype=torch.int64), persistent=False)
         self.register_buffer("usage_all", torch.zeros(rows, dtype=torch.int64), persistent=False)
+        self.register_buffer(
+            "key_usage_a", torch.zeros(KEY_ROWS, dtype=torch.int64), persistent=False
+        )
+        self.register_buffer(
+            "key_usage_b", torch.zeros(KEY_ROWS, dtype=torch.int64), persistent=False
+        )
 
     def reset_usage(self) -> None:
         """Clear the hit counters before a probe."""
         self.usage.zero_()
         self.usage_all.zero_()
+        self.key_usage_a.zero_()
+        self.key_usage_b.zero_()
 
     def _gather(
         self, address: torch.Tensor, weight: torch.Tensor, counters: Counters | None
@@ -222,23 +227,9 @@ class MemoryFFN(nn.Module):
     def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
         """`x [batch, seq, d_model]` → the FFN write, same shape."""
         leading = x.shape[:-1]
-        flat = x.reshape(-1, self.d_model)
-        query = self.query(flat).float()
-        left, right = query[:, : self.key_dim], query[:, self.key_dim :]
-        scores_a = left @ self.key_a.T
-        scores_b = right @ self.key_b.T
-        index_a = scores_a.topk(self.topk, dim=-1).indices
-        index_b = scores_b.topk(self.topk, dim=-1).indices
-
-        #: Four combinations, in the order (a0,b0), (a0,b1), (a1,b0), (a1,b1).
-        pairs_a = index_a[:, [0, 0, 1, 1]]
-        pairs_b = index_b[:, [0, 1, 0, 1]]
-        score = (scores_a.gather(1, pairs_a) + scores_b.gather(1, pairs_b)) / (
-            2.0 * self.key_dim
-        ) ** 0.5
-        weight = torch.softmax(score, dim=-1)
-        #: The product address; the fold is documented at the top of the module.
-        address = (pairs_a * self.key_rows + pairs_b) % self.rows
+        address, weight = self.route(x)
+        address = address.reshape(-1, self.topk * self.topk)
+        weight = weight.reshape(-1, self.topk * self.topk)
 
         if self.track_usage:
             with torch.no_grad():
@@ -249,12 +240,16 @@ class MemoryFFN(nn.Module):
                 flat_address = address.reshape(-1)
                 self.usage_all.index_add_(0, flat_address, torch.ones_like(flat_address))
 
-        tokens = flat.shape[0]
+        tokens = address.shape[0]
         value = self._gather(address, weight, counters).reshape(
             tokens, self.topk * self.topk, self.d_ffn
         )
         mixed = value.sum(dim=1)
-        if not self.act_before:
+        if self.glu and self.read_gate is not None and self.read_up is not None:
+            #: Hybrid: the read is the input of a SwiGLU, so the stored row is a
+            #: pattern and the projection is the function that applies it.
+            mixed = F.silu(self.read_gate(mixed)) * self.read_up(mixed)
+        elif not self.act_before:
             #: M: `act(Σ w · v)`, one activation over the combined read.
             mixed = F.silu(mixed)
         return cast(torch.Tensor, self.down(mixed)).reshape(*leading, self.d_model)

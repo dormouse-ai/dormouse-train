@@ -31,6 +31,18 @@ def wire(
 ) -> Counters:
     """Enable the counter every configured mechanism must report on."""
     counters = Counters()
+    if config.model.keystore_bits:
+        counters.enable(
+            "keystore_write",
+            counter="keystore_write",
+            why="every training window must write its causal 4-gram cells",
+        )
+        counters.enable(
+            "keystore_read",
+            counter="keystore_read",
+            why="every position before the final block must read the store; zero would "
+            "mean the mechanism was built and never joined the stream",
+        )
     if config.model.slot_bits:
         counters.enable(
             "slot_read",
@@ -81,9 +93,15 @@ def wire(
             counter="lowbit_calls",
             why="the config names nvfp4 for the ternary projections' forward GEMM",
         )
-    if config.model.weight_qat in ("ternary_native", "int4_native") and (
-        config.train.cuda_graph or lowbit_mm.enabled() or not config.train.grad_checkpoint
-    ):
+    #: The cache is on exactly where it can be: a captured step turns it on, and a
+    #: non-checkpointed step never turns it off. A checkpointed eager step (the SFT path)
+    #: disables it because the recompute would reuse a code tensor the first graph built,
+    #: so requiring builds there would demand the one thing the path cannot do. The
+    #: body-only graph of the 8-bit engine steps like checkpointed eager: no cache.
+    caches_codes = (
+        config.train.cuda_graph and config.train.optimizer != "adamw8bit"
+    ) or not config.train.grad_checkpoint
+    if config.model.weight_qat in ("ternary_native", "int4_native") and caches_codes:
         counters.enable(
             "code_cache",
             counter="code_builds",
@@ -104,6 +122,29 @@ def wire(
             "sleep",
             counter="sleep_fwd",
             why="every chunk of the window must run the stack and carry the state",
+        )
+    if config.model.mtp_tokens > 0:
+        counters.enable(
+            "mtp",
+            counter="mtp_steps",
+            why="every training step must score each extra horizon with the shared head",
+        )
+    if config.model.loop_scan and config.model.loop_passes > 1:
+        counters.enable(
+            "scan",
+            counter="loop_scan",
+            why="every pass must read its own slice of the window",
+        )
+        counters.enable(
+            "scan_carry",
+            counter="scan_carry",
+            why="a scan whose carry never crosses a seam is a short-window model with extra steps",
+        )
+    if config.model.self_cost >= 0.0:
+        counters.enable(
+            "self_cost",
+            counter="selfcost_gate",
+            why="every gated block and extra pass must report the decision it made",
         )
     if engine == "AdamW8Bit":
         # The torch 8-bit engine reports its own step; `optim_steps` is every
