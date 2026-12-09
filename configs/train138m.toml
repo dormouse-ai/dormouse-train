@@ -1,0 +1,74 @@
+# 138M: the size the calendar can actually train.
+#
+# 717M saw 0.56 tokens per parameter, 13% of what scaling calls for in two days.
+# 138M with 3B tokens sees 21.6, and at the measured 45k tokens/s that is 18.5 h.
+# Same stack: ternary body, block 0 at 4 bits, residual one-pass form, nvfp4
+# forward, graph, packing, fused 8-bit Adam.
+#
+#   embed       32,768 * 768                 = 25,165,824
+#   per layer    4*768^2 + 3*768*3072        =  9,437,184
+#   12 layers                               = 113,246,208
+#   total                                   ~ 138,412,032
+#   chinchilla 20 tok/param                 =   2.77 B tokens
+#   planned 3.0 B                           =  21.7 tok/param
+[model]
+layers = 12
+d_model = 768
+n_heads = 12
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_form = "residual"
+loop_spectral = 0.0
+loop_no_skip = false
+activation_store = "bf16"
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "../app/data-prep-2h/tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2300000000
+batch = 1
+pack_docs = 4
+# 5e-6 was tuned for 8,192 tokens on 717M. The square-root rule with alpha 0.44 and
+# the smaller width predicts about 1e-5; start there and watch the first 2,000.
+lr = 1e-5
+warmup = 0.02
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/train138m"
+eval_batches = 8
+eval_every = 200
+ckpt_every = 2000
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.995
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = true
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 90
