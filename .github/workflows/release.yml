@@ -1,0 +1,51 @@
+name: release
+
+# CD: a tag is the release. No branch is pushed, no version is written by hand into main.
+# `tools/tag-release.sh vX.Y.Z` creates the tag; this workflow builds, proves the artifact
+# installs in a clean environment, and attaches it to a GitHub release.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: install
+        env:
+          KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
+        run: |
+          sed -i '/dormouse-core = { path/d; /dormouse-kernels = { path/d' pyproject.toml
+          uv add --no-sync "dormouse-core @ git+https://github.com/dormouse-ai/dormouse-core@v0.1.0"
+          uv sync --extra dev --no-install-package dormouse-kernels
+          if [ -n "${KERNELS_TOKEN}" ]; then
+            uv pip install "git+https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels@v0.1.0"
+          fi
+      - name: full suite before tagging is trusted
+        run: uv run python -m pytest -q
+      - name: build
+        run: uv build
+      - name: the wheel must install and import in a clean venv
+        run: |
+          set -eu
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/pip install --quiet dist/*.whl
+          /tmp/smoke/bin/python -c "import dormouse_train; print('import ok')"
+          /tmp/smoke/bin/python -c "from dormouse_train.model.lowbit_mm import lowbit_mode; print('submodule ok')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

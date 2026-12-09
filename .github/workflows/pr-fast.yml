@@ -1,35 +1,60 @@
 name: pr-fast
+
+# The pull request fast path: only what the diff touches, so a review waits seconds not minutes.
+# Lint, formats, types and ratchets belong to `check.yml`, which runs on every push and PR too;
+# repeating them here would double the queue time for no extra signal.
 on:
   pull_request:
-  push:
-    branches: [main]
+
 concurrency:
-  group: ci-${{ github.ref }}
+  group: pr-fast-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
-  fast:
-    if: github.event_name == 'pull_request'
+  affected:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --frozen --extra dev
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run mypy src
-      - name: affected tests only
+        with:
+          enable-cache: true
+      - name: install
+        env:
+          KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
         run: |
-          git fetch origin main
-          FILES=$(git diff --name-only origin/main...HEAD | grep '\.py$' || true)
-          [ -z "$FILES" ] && uv run pytest -q -x --ignore=tests/test_graph.py && exit 0
-          uv run pytest -q --ignore=tests/test_graph.py $FILES tests/
-  size:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: no file over 660 lines
+          sed -i '/dormouse-core = { path/d; /dormouse-kernels = { path/d' pyproject.toml
+          uv add --no-sync "dormouse-core @ git+https://github.com/dormouse-ai/dormouse-core@v0.1.0"
+          uv sync --extra dev --no-install-package dormouse-kernels
+          if [ -n "${KERNELS_TOKEN}" ]; then
+            uv pip install "git+https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels@v0.1.0"
+          fi
+      - name: tests for the changed modules
         run: |
-          cap=660; bad=0
-          for f in $(find src -name '*.py'); do n=$(wc -l <"$f"); if [ "$n" -gt "$cap" ]; then echo "OVER $n $f"; bad=1; fi; done
-          exit $bad
+          set -eu
+          base=$(git merge-base origin/main HEAD)
+          changed=$(git diff --name-only "$base"...HEAD -- 'src/**.py' || true)
+          if [ -z "$changed" ]; then
+            echo "no source changed; running the fast suite"
+            uv run python -m pytest -q -x -m "not gpu and not slow"
+            exit 0
+          fi
+          # map each changed module to the test files that mention it, plus the fast suite
+          picks=""
+          for f in $changed; do
+            stem=$(basename "$f" .py)
+            hits=$(grep -rl --include='test_*.py' "\b$stem\b" tests/ 2>/dev/null || true)
+            picks="$picks $hits"
+          done
+          picks=$(printf '%s\n' $picks | sort -u | tr '\n' ' ')
+          echo "selected: $picks"
+          if [ -z "${picks// }" ]; then
+            uv run python -m pytest -q -x -m "not gpu and not slow"
+          else
+            uv run python -m pytest -q $picks
+          fi

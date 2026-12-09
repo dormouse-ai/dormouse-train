@@ -1,0 +1,48 @@
+name: nightly
+
+# The night catches what a merge cannot: the regression band, the full suite without `-x`
+# stopping at the first failure, and the coverage floor. A red night opens an issue rather
+# than waiting for someone to notice.
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: install
+        env:
+          KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
+        run: |
+          sed -i '/dormouse-core = { path/d; /dormouse-kernels = { path/d' pyproject.toml
+          uv add --no-sync "dormouse-core @ git+https://github.com/dormouse-ai/dormouse-core@v0.1.0"
+          uv sync --extra dev --no-install-package dormouse-kernels
+          if [ -n "${KERNELS_TOKEN}" ]; then
+            uv pip install "git+https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels@v0.1.0"
+          fi
+      - name: full suite, no early exit
+        run: uv run python -m pytest -q --cov --cov-report=term-missing --cov-fail-under=93
+      - name: regression band
+        run: make regression
+      - name: open an issue on failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = `nightly red ${new Date().toISOString().slice(0,10)}`;
+            const body = `The nightly suite or the regression band failed on \`${context.sha.slice(0,8)}\`.\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const existing = await github.rest.issues.listForRepo({...context.repo, state:'open', labels:'nightly'});
+            if (!existing.data.some(i => i.title === title)) {
+              await github.rest.issues.create({...context.repo, title, body, labels:['nightly']});
+            }
