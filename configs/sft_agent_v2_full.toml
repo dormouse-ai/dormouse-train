@@ -57,6 +57,8 @@ dtype = "uint16"
 tokens = 511348
 batch = 4
 accum = 1
+#: SFT refuses pack_docs > 1: the assistant mask is built per window, not per document.
+pack_docs = 1
 lr = 3e-6
 warmup = 0.05
 schedule = "cosine"
