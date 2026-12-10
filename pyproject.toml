@@ -28,8 +28,12 @@ dev = [
   "pytest-cov>=6.0",
   "ruff>=0.14",
 ]
-#: The fused Triton path is optional: without it the engine uses the eager path.
-kernels = ["dormouse-kernels"]
+#: The fused Triton path is optional: without it the engine uses the eager path. The wheel is
+#: read from a public release asset so a clean checkout resolves the extra without a registry
+#: entry or a token; `[tool.uv.sources]` points development at the sibling checkout instead.
+kernels = [
+  "dormouse-kernels @ https://github.com/dormouse-ai/dormouse-train/releases/download/v0.2.1/dormouse_kernels-0.1.0-py3-none-any.whl",
+]
 
 [project.urls]
 Homepage = "https://github.com/dormouse-ai/dormouse-train"
@@ -84,7 +88,7 @@ disable_error_code = ["no-untyped-def", "untyped-decorator", "type-arg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-ra"
 markers = ["gpu: requires CUDA"]
 
 [tool.coverage.report]

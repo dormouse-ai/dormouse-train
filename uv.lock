@@ -328,8 +328,10 @@ kernels = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dormouse-core", editable = "../core" },
-    { name = "dormouse-kernels", marker = "extra == 'kernels'", editable = "../dormouse-kernels" },
+    { name = "dormouse-core", marker = "python_full_version < '3'" },
+    { name = "dormouse-core", marker = "python_full_version >= '3'", editable = "../core" },
+    { name = "dormouse-kernels", marker = "python_full_version >= '3' and extra == 'kernels'", editable = "../dormouse-kernels" },
+    { name = "dormouse-kernels", marker = "python_full_version < '3' and extra == 'kernels'", url = "https://github.com/dormouse-ai/dormouse-train/releases/download/v0.2.1/dormouse_kernels-0.1.0-py3-none-any.whl" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.18" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
