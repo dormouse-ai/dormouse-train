@@ -5,6 +5,13 @@ the tokens a reply produced; the samples are printed verbatim so a human can rea
 The last block is the same chat prompts after a completed tool episode, because tool SFT
 can teach the format and destroy conversation.
 
+A chat result is accepted only as `short_rate`, `repetition_rate_16`,
+`any_repeat_rate`, `duplicate_completion_rate` and the median length. Never report the
+mean length of a set that contains budget-hits: a loop that hits the token budget is not
+a long answer, and averaging it hides the loop inside a plausible number. On Dec 10 the
+stop-rows run reported `mean_tokens 62.1` over 12 budget-hits; the median was 96 and 12
+of 13 judged replies repeated a 16-gram.
+
     python tools/chat_eval.py --config configs/sft_merged.toml \
         --checkpoint runs/sft_merged/ckpt.pt --label merged
 """
@@ -13,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import sys
 from pathlib import Path
 from typing import Any
@@ -29,8 +37,16 @@ from protocol import serialize_tool_call  # noqa: E402
 from dormouse_train.config_load import load_config  # noqa: E402
 from dormouse_train.data.sft import render_chat  # noqa: E402
 from dormouse_train.model.model import DormouseModel  # noqa: E402
+from dormouse_train.train.checkpoint import warm_start  # noqa: E402
 
 K = 16
+
+#: The instructions every held-out prompt is asked under. No terminator and no marker:
+#: the model stops by learning `<|end|>`, and a magic string would leak the eval format.
+CHAT_SYSTEM = (
+    "You are a helpful assistant. Answer the user directly, in the same language as the "
+    "question, and stop when the answer is complete."
+)
 
 
 def repetition(ids: list[int]) -> tuple[float, bool]:
@@ -48,6 +64,34 @@ def repetition(ids: list[int]) -> tuple[float, bool]:
         else:
             seen.add(gram)
     return duplicates / total, duplicates > 0
+
+
+def duplicate_completion_rate(completions: list[list[int]]) -> float:
+    """Fraction of completions that repeat an earlier completion, token for token.
+
+    Set-level, so a 4-token reply counts even though it has no 16-gram to judge.
+    """
+    seen: set[tuple[int, ...]] = set()
+    duplicates = 0
+    for ids in completions:
+        key = tuple(ids)
+        if key in seen:
+            duplicates += 1
+        else:
+            seen.add(key)
+    return duplicates / len(completions) if completions else 0.0
+
+
+def completion_flags(produced: list[int]) -> dict[str, Any]:
+    """Per-reply metrics; a reply below one 16-gram is short, not a clean 0.0."""
+    short = len(produced) < K
+    duplicate, repeated = repetition(produced)
+    return {
+        "tokens": len(produced),
+        "short": short,
+        "rep16": None if short else round(duplicate, 4),
+        "repeated16": None if short else repeated,
+    }
 
 
 def decode(
@@ -90,25 +134,35 @@ def reply(
     text = tok.decode(produced, skip_special_tokens=False)
     for marker in ("<|end|>", "<|user|>", "<|system|>"):
         text = text.split(marker, 1)[0]
-    duplicate, repeated = repetition(produced)
+    flags = completion_flags(produced)
     return {
         "text": text.strip(),
-        "tokens": len(produced),
         "stopped": saw_end,
         "ran_into_role": saw_user,
-        "rep16": round(duplicate, 4),
-        "repeated16": repeated,
+        "ids": produced,
+        **flags,
     }
 
 
 def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The gate: short/repeat/duplicate rates plus the median length, never the mean.
+
+    A budget-hit is a loop, not a long answer, so its length is the harness limit and the
+    mean rises with the loop count. The median stays at the budget and exposes it.
+    """
     n = max(1, len(rows))
+    judged = [row for row in rows if row["rep16"] is not None]
+    judged_n = max(1, len(judged))
     return {
         "prompts": len(rows),
         "stop_rate": round(sum(row["stopped"] for row in rows) / n, 4),
-        "repetition_rate_16": round(sum(row["rep16"] for row in rows) / n, 4),
-        "any_repeat_rate": round(sum(row["repeated16"] for row in rows) / n, 4),
-        "mean_tokens": round(sum(row["tokens"] for row in rows) / n, 1),
+        "short_rate": round(sum(row["short"] for row in rows) / n, 4),
+        "duplicate_completion_rate": round(
+            duplicate_completion_rate([row["ids"] for row in rows]), 4
+        ),
+        "repetition_rate_16": round(sum(row["rep16"] for row in judged) / judged_n, 4),
+        "any_repeat_rate": round(sum(row["repeated16"] for row in judged) / judged_n, 4),
+        "median_tokens": round(statistics.median(row["tokens"] for row in rows), 1),
     }
 
 
@@ -116,7 +170,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "sft_merged.toml")
     parser.add_argument("--checkpoint", type=Path, default=ROOT / "runs/sft_merged/ckpt.pt")
-    parser.add_argument("--prompts", type=Path, default=ROOT / "data-merged" / "chat_heldout.jsonl")
+    parser.add_argument("--prompts", type=Path, default=ROOT / "data-chat" / "chat_heldout.jsonl")
     parser.add_argument(
         "--tasks", type=Path, default=ROOT / "data-agentic" / "tasks" / "tasks.jsonl"
     )
@@ -132,7 +186,8 @@ def main() -> None:
     #: The optimizer state makes the checkpoint 4.1 GB; only the weights are needed.
     checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     model = DormouseModel(config.model)
-    model.load_state_dict(checkpoint["model"])
+    #: The base checkpoint has no `head.*`; the format head keeps its zero `up`.
+    warm_start(model, checkpoint["model"])
     del checkpoint
     model.to(args.device)
     model.eval()
@@ -156,9 +211,11 @@ def main() -> None:
     for row in rows[: args.n]:
         message = row["messages"]
         user = message[0]["content"]
-        system = next((m["content"] for m in message[:1] if m["role"] == "system"), None)
-        prompt_messages = ([{"role": "system", "content": system}] if system else []) + [
-            {"role": "user", "content": user}
+        #: The dataset's own system turns are dropped: the eval asks every prompt the
+        #: same way, so a system message in the corpus cannot choose part of the score.
+        prompt_messages = [
+            {"role": "system", "content": CHAT_SYSTEM},
+            {"role": "user", "content": user},
         ]
         result = reply(
             model,

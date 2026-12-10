@@ -35,7 +35,7 @@ from ..model.block import Block
 from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
-from .checkpoint import FILENAME, corpus_stamp, load, rng_state, save
+from .checkpoint import FILENAME, corpus_stamp, load, rng_state, save, warm_start
 from .ema import WeightAverage
 from .gate import BaseGate
 from .gradclip import PerParamClip
@@ -175,7 +175,7 @@ class Trainer:
         model.prepare_keystore(config.train.batch * config.train.pack_docs, config.model.seq_len)
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
-            model.load_state_dict(load(initial).model)
+            warm_start(model, load(initial).model)
         if config.train.grad_checkpoint:
             #: A checkpointed block rebuilds its forward graph in the backward. A cached
             #: ternary code is a tensor the first forward built and the recompute would

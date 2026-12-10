@@ -25,6 +25,7 @@ from dormouse_train.train.checkpoint import (
     realign_optimizer,
     save,
     truncate_journal,
+    warm_start,
 )
 from dormouse_train.train.gradclip import PerParamClip
 
@@ -661,6 +662,37 @@ def test_resume_identity_covers_the_table_shape() -> None:
 
     for key in (("model", "vocab"), ("model", "format_rank"), ("model", "format_vocab")):
         assert key in _RESUME_KEYS, f"{key} is not part of the resume identity"
+
+
+FACTORED = replace(SMALL, embed_rank=4)
+
+
+def test_warm_start_accepts_a_missing_format_head() -> None:
+    """The base has no `head.*`; a zero `up` keeps the correction exact at step 0."""
+    torch.manual_seed(0)
+    base = DormouseModel(FACTORED)
+    target = DormouseModel(replace(FACTORED, format_rank=8, format_vocab=72))
+    warm_start(target, base.state_dict())
+    assert torch.equal(target.embed.a, base.embed.a)
+    assert torch.count_nonzero(target.head.up.weight) == 0
+
+
+def test_warm_start_refuses_an_unexpected_key() -> None:
+    torch.manual_seed(0)
+    model = DormouseModel(FACTORED)
+    state = model.state_dict()
+    state["mystery.weight"] = torch.zeros(1)
+    with pytest.raises(LoudError, match="unexpected"):
+        warm_start(model, state)
+
+
+def test_warm_start_refuses_a_missing_table_factor() -> None:
+    torch.manual_seed(0)
+    model = DormouseModel(FACTORED)
+    state = model.state_dict()
+    state.pop("embed.a")
+    with pytest.raises(LoudError, match="missing"):
+        warm_start(model, state)
 
 
 def test_a_vocabulary_mismatch_is_refused(tmp_path) -> None:

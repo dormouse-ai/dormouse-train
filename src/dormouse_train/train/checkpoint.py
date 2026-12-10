@@ -45,6 +45,7 @@ __all__ = [
     "save",
     "stamp_structure",
     "truncate_journal",
+    "warm_start",
 ]
 
 #: Bump when the payload's meaning changes; old files are then refused.
@@ -409,6 +410,30 @@ def _read_checkpoint(source: Path) -> Checkpoint:
         rng=cast(dict[str, Any] | None, raw.get("rng")),
         optimizer=cast(dict[str, Any], raw["optimizer"]),
     )
+
+
+def warm_start(model: nn.Module, state: dict[str, Any]) -> None:
+    """Load a base checkpoint into a model that may carry a brand-new output head.
+
+    A format run adds `head.*` on top of the base shape, so those keys are legitimately
+    absent from the base checkpoint and keep their construction values (`up` is zero,
+    which makes the correction exactly zero at step 0). Any other absence would train a
+    parameter from its random init, and an unexpected key means the checkpoint holds a
+    different model; both are refused instead of loaded silently.
+    """
+    result = model.load_state_dict(state, strict=False)
+    missing = [key for key in result.missing_keys if not key.startswith("head.")]
+    if missing:
+        raise LoudError(
+            f"warm start is missing {len(missing)} parameter(s): {', '.join(missing[:5])}",
+            "the checkpoint is for a different shape; only a new `head.*` may be absent",
+        )
+    if result.unexpected_keys:
+        raise LoudError(
+            f"warm start has {len(result.unexpected_keys)} unexpected parameter(s): "
+            f"{', '.join(result.unexpected_keys[:5])}",
+            "the checkpoint holds parameters this model does not; it is another shape",
+        )
 
 
 def stamp_structure(path: str | Path, structure: dict[str, Any]) -> None:
