@@ -89,9 +89,7 @@ def test_the_exit_code_field_is_used_when_present() -> None:
 
 def test_the_tui_exit_prefix_is_parsed_and_stripped() -> None:
     """The TUI writes `exit N\n<output>` as the content; the model must not see it twice."""
-    live = serve.render_messages(
-        [{"role": "tool", "tool_call_id": "c1", "content": TUI_CONTENT}]
-    )
+    live = serve.render_messages([{"role": "tool", "tool_call_id": "c1", "content": TUI_CONTENT}])
     assert live == [{"role": "user", "content": "Tool result (exit 2):\n" + TUI_OUTPUT}]
 
 
