@@ -136,6 +136,8 @@ def load_config(path: str | Path) -> Config:
             ),
             factor_bits=(_int(model, "model", "factor_bits") if "factor_bits" in model else 2),
             embed_rank=(_int(model, "model", "embed_rank") if "embed_rank" in model else 0),
+            format_rank=(_int(model, "model", "format_rank") if "format_rank" in model else 0),
+            format_vocab=(_int(model, "model", "format_vocab") if "format_vocab" in model else 0),
             rope=_bool(model, "model", "rope") if "rope" in model else True,
             ffn_act=_str(model, "model", "ffn_act") if "ffn_act" in model else "swiglu",
             memory_ffn_rows=(

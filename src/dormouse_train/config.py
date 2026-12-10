@@ -82,6 +82,14 @@ class ModelConfig:
     #: `>0` stores the token table as `a[vocab, rank] @ b[rank, d_model]`; the head
     #: reuses the same two factors. `0` keeps the dense tied `nn.Embedding`.
     embed_rank: int = 0
+    #: Width of a separate residual output head, `logits = tied(h) + sigmoid(gate) ·
+    #: up(down(h))` with `up` zero-initialised. `0` builds nothing and the model is the
+    #: tied one; `>0` teaches a format without moving the shared table.
+    format_rank: int = 0
+    #: Logits the correction head may emit. Zero means the base's own vocabulary; a larger
+    #: value lets the head answer with tokens the base was never trained on, which is what
+    #: a single-token end marker needs when the base's table predates it.
+    format_vocab: int = 0
     #: BitNet v2 activation width for the attention output and FFN down projections:
     #: `0` keeps full precision, `4` rotates with a Hadamard transform and quantises
     #: the activation to INT4 with a per-token absmean scale.

@@ -36,7 +36,11 @@ from dormouse_train.data.sft import assistant_mask, render_chat  # noqa: E402
 
 #: The training tree's tokenizer is the base 32k vocabulary every checkpoint can index.
 #: `app/tokenizer32k.json` adds five ids above 32768, which the 138M base cannot embed.
-TOKENIZER = ROOT / "tokenizer32k.json"
+#: `tokenizer32k_special.json` is the same base vocabulary plus five ids above 32768.
+#: The correction head can emit those ids, so the end marker is one decision instead of
+#: five; a marker of five ordinary tokens is the product of five probabilities, which is
+#: how the first chat attempt reached zero stops at a loss of one point nine.
+TOKENIZER = ROOT / "tokenizer32k_special.json"
 MAX_DOC_TOKENS = 8192
 ROLES = {"system", "user", "assistant"}
 ROLE_ALIAS = {"system": "system", "user": "user", "assistant": "assistant", "gpt": "assistant"}

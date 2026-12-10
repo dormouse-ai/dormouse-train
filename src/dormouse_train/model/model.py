@@ -48,10 +48,10 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint
 
 from ..config import ModelConfig, expand_pattern, switch_deepest
-from . import lowbit_mm
-from . import actstore, embed, hbit, local, loops, passes, scan, scratchpad, tape
+from . import actstore, embed, hbit, local, loops, lowbit_mm, passes, scan, scratchpad, tape
 from .block import Block, RMSNorm
 from .delta import DeltaExperts, load_balance_loss
+from .format_head import FormatHead
 from .keystore import KeyStore, causal_ngram
 from .loops import LoopGates
 from .loss import LOSS_CHUNK
@@ -258,7 +258,7 @@ class DormouseModel(LossMixin, nn.Module):
             hbit.apply_to_blocks(self.blocks, config.hbit_bits)
         self.norm = RMSNorm(config.d_model)
         self.embed: nn.Embedding | embed.FactoredEmbedding
-        self.head: nn.Linear | embed.FactoredHead
+        self.head: nn.Module
         if config.embed_rank:
             self.embed = embed.FactoredEmbedding(config.vocab, config.embed_rank, config.d_model)
             self.head = embed.FactoredHead(self.embed)
@@ -267,6 +267,18 @@ class DormouseModel(LossMixin, nn.Module):
             nn.init.normal_(self.embed.weight, std=1.0 / math.sqrt(config.d_model))
             self.head = nn.Linear(config.d_model, config.vocab, bias=False)
             self.head.weight = self.embed.weight
+        if config.format_rank:
+            #: The format correction wraps the tied head, so every path that scores
+            #: through `model.head` carries it without a second call site. The base
+            #: head keeps its share of the module tree out of the wrapper, so the
+            #: checkpoint holds the shared table once.
+            self.head = FormatHead(
+                self.head,
+                config.format_rank,
+                config.d_model,
+                config.format_vocab or config.vocab,
+                (config.format_vocab or config.vocab) - config.vocab,
+            )
         if self.mtp.mode == "separate" and self.mtp_tokens:
             #: Untied by definition: the fallback exists because forcing one logits
             #: distribution to serve every horizon cost next-token BPB. Each extra
