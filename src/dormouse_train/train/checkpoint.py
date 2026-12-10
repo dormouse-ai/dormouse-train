@@ -12,10 +12,12 @@ refused by name instead of being half-restored.
 from __future__ import annotations
 
 import dataclasses
+import fcntl
 import hashlib
 import json
 import os
 import pickle
+import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +34,10 @@ __all__ = [
     "FILENAME",
     "VERSION",
     "Checkpoint",
+    "copy_atomic",
     "load",
+    "restore_rng",
+    "rng_state",
     "save",
     "stamp_structure",
     "truncate_journal",
@@ -47,6 +52,35 @@ FILENAME = "ckpt.pt"
 
 
 _CORPUS_EDGE = 1 << 20
+
+
+def _fsync_directory(path: Path) -> None:
+    """Flush a directory entry so a rename survives a power loss, not only a crash."""
+    handle = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
+def copy_atomic(source: str | Path, destination: str | Path) -> Path:
+    """Copy a file into place with a rename, so a reader never sees half a copy."""
+    origin = Path(source)
+    target = Path(destination)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    os.close(handle)
+    temporary = Path(name)
+    try:
+        shutil.copy2(origin, temporary)
+        with temporary.open("rb") as copied:
+            os.fsync(copied.fileno())
+        os.replace(temporary, target)
+        _fsync_directory(target.parent)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return target
 
 
 @dataclass(frozen=True)
@@ -73,6 +107,11 @@ class Checkpoint:
     #: encodes. A self-modification run writes it so a resume can prove the checkpoint
     #: rebuilds the shape it was trained as, not a silently different one.
     structure: dict[str, Any] | None = None
+    #: The process RNG state at the save. The loop draws from the global generator when
+    #: loop-depth sampling picks a pass count or a bf16 master is stochastically rounded;
+    #: without this a resume restarts the stream and the first resumed step is a different
+    #: draw (measured: 10.5706 vs 10.7284 at the same window and weights).
+    rng: dict[str, Any] | None = None
 
 
 def corpus_stamp(path: str | Path) -> dict[str, Any]:
@@ -92,6 +131,25 @@ def corpus_stamp(path: str | Path) -> dict[str, Any]:
     return {"size": size, "digest": digest.hexdigest()}
 
 
+def rng_state() -> dict[str, Any]:
+    """The generators a training step draws from, as a checkpoint payload.
+
+    The CUDA state is taken only when this process has already initialized the card: a
+    CPU run must not create a context on a shared GPU just to write a checkpoint.
+    """
+    state: dict[str, Any] = {"torch": torch.get_rng_state()}
+    if torch.cuda.is_initialized():
+        state["cuda"] = torch.cuda.get_rng_state_all()
+    return state
+
+
+def restore_rng(state: dict[str, Any]) -> None:
+    """Put a saved `rng_state` back, so the next draw continues the interrupted stream."""
+    torch.set_rng_state(state["torch"])
+    if "cuda" in state and torch.cuda.is_initialized():
+        torch.cuda.set_rng_state_all(state["cuda"])
+
+
 def save(
     path: str | Path,
     *,
@@ -103,6 +161,7 @@ def save(
     average: dict[str, Any] | None = None,
     clip: dict[str, Any] | None = None,
     structure: dict[str, Any] | None = None,
+    rng: dict[str, Any] | None = None,
 ) -> Path:
     """Write `ckpt.pt`, creating its directory; return the path written."""
     target = Path(path)
@@ -129,48 +188,104 @@ def save(
         **({"param_clip": clip} if clip is not None else {}),
         #: The structural history a self-modification run needs to rebuild this shape.
         **({"structure": structure} if structure is not None else {}),
+        #: Every generator the step draws from, taken at this instant.
+        **({"rng": rng} if rng is not None else {}),
     }
     # Write beside the target, then rename: a crash mid-write leaves the previous
     # checkpoint whole instead of a truncated file the run cannot resume from.
-    handle, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
-    os.close(handle)
-    temporary = Path(name)
+    #
+    # Two saves run by two processes interleaved their renames and left `ckpt.step` at
+    # 59 beside weights at step 999. The directory lock serialises them; the fsync order
+    # makes one save durable before the other starts.
+    lock = os.open(target.parent, os.O_RDONLY)
     try:
-        torch.save(payload, temporary)
-        #: A health check must not load 900 MB of weights to learn the step, so the step
-        #: is stamped beside the checkpoint. Both files are written beside their target
-        #: and renamed, so a crash cannot leave a step newer than its checkpoint.
-        stamp = target.parent / "ckpt.step"
-        stamp_tmp = target.parent / f".{stamp.name}.tmp"
-        stamp_tmp.write_text(str(step), encoding="utf-8")
-        os.replace(temporary, target)
-        os.replace(stamp_tmp, stamp)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        handle, name = tempfile.mkstemp(
+            dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+        )
+        os.close(handle)
+        temporary = Path(name)
+        try:
+            torch.save(payload, temporary)
+            #: The bytes must reach the disk before the rename publishes them: a rename
+            #: that lands while the data is still in the page cache is a checkpoint the
+            #: next boot has never heard of.
+            with temporary.open("rb") as weights:
+                os.fsync(weights.fileno())
+            os.replace(temporary, target)
+            _fsync_directory(target.parent)
+            #: A health check must not load 900 MB of weights to learn the step, so the
+            #: step is stamped beside the checkpoint. Written and flushed after the
+            #: weights are in place, so a crash can leave a stamp newer than the weights
+            #: but never a renamed sum of two saves.
+            stamp = target.parent / "ckpt.step"
+            stamp_tmp = target.parent / f".{stamp.name}.tmp"
+            with stamp_tmp.open("w", encoding="utf-8") as marker:
+                marker.write(str(step))
+                marker.flush()
+                os.fsync(marker.fileno())
+            os.replace(stamp_tmp, stamp)
+            _fsync_directory(target.parent)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+    finally:
+        os.close(lock)
     return target
 
 
 def truncate_journal(path: str | Path, step: int) -> None:
-    """Drop journal events at or after `step` so a resume does not repeat them.
+    """Start a new journal segment at `step` without rewriting the live file.
 
     A crash can journal step N after its checkpoint is written; resuming from the
     checkpoint then re-runs N and would append it a second time.
+
+    Rewriting the live file in place lost every record a concurrent writer appended
+    between the read and the `os.replace` (measured: 4000 written, 809 kept, 3191 lost).
+    Instead the live file is moved aside whole and a new file is created whose first
+    record names it. Nothing is rewritten, so nothing can be lost; the reader follows the
+    chain and drops the records at or after `step`, which is the only truncation meant.
     """
     target = Path(path)
     if not target.exists():
         return
-    keep = [record for record in Journal.open(target).records if not _at_or_after(record, step)]
-    text = "".join(json.dumps(record, sort_keys=True) + "\n" for record in keep)
-    handle, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
-    os.close(handle)
-    temporary = Path(name)
+    if not any(_at_or_after(record, step) for record in Journal.open(target).records):
+        return
+    segments: list[str] = []
+    #: `os.replace` is atomic: any bytes a writer already appended stay in the renamed
+    #: file, and a writer that opened the path afterwards creates a fresh one, which is
+    #: moved aside in turn rather than replaced.
+    segment = _segment(target)
+    os.replace(target, segment)
+    segments.append(segment.name)
+    handle: int | None = None
+    for _ in range(4):
+        try:
+            handle = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            break
+        except FileExistsError:
+            racer = _segment(target)
+            os.replace(target, racer)
+            segments.append(racer.name)
+    if handle is None:
+        raise LoudError(
+            f"another process keeps creating {target} while it is being resumed",
+            "stop the other writer: two processes appending one journal is the corruption",
+        )
+    marker = json.dumps({"kind": "resume", "from": segments, "step": step}, sort_keys=True)
     try:
-        temporary.write_text(text, encoding="utf-8")
-        os.replace(temporary, target)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+        os.write(handle, (marker + "\n").encode("utf-8"))
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+    _fsync_directory(target.parent)
+
+
+def _segment(path: Path) -> Path:
+    """A fresh sibling name to move a journal file to."""
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".seg")
+    os.close(handle)
+    return Path(name)
 
 
 def _at_or_after(record: dict[str, Any], step: int) -> bool:
@@ -231,9 +346,30 @@ def load(path: str | Path) -> Checkpoint:
             "run tools/migrate_checkpoint.py on it: the optimizer state is compatible, "
             "the payload layout is not",
         )
+    step = cast(int, raw["step"])
+    #: `ckpt.step` and `ckpt.pt` must describe one save. Two concurrent saves once left
+    #: the marker at 59 beside weights at 999, and the run resumed 940 steps into the
+    #: past. A save now writes both in one order; a pair that still disagrees by more
+    #: than a step is two different saves and neither can be trusted.
+    marker = source.parent / "ckpt.step"
+    if marker.exists():
+        try:
+            stamped = int(marker.read_text(encoding="utf-8").strip())
+        except (ValueError, OSError) as exc:
+            raise LoudError(
+                f"step marker {marker} is unreadable: {exc}",
+                "restore both files from a copy; a checkpoint whose step is unknown "
+                "cannot be resumed",
+            ) from exc
+        if abs(stamped - step) > 1:
+            raise LoudError(
+                f"checkpoint {source} holds step {step} but {marker.name} says {stamped}",
+                "the weights and the step marker disagree by more than one step: they "
+                "are not the same save. Restore both from a copy, or retrain",
+            )
     return Checkpoint(
         version=cast(int, version),
-        step=cast(int, raw["step"]),
+        step=step,
         param_names=raw.get("param_names"),
         corpus=raw.get("corpus"),
         config=cast(dict[str, Any], raw["config"]),
@@ -241,6 +377,7 @@ def load(path: str | Path) -> Checkpoint:
         model_avg=cast(dict[str, Any] | None, raw.get("model_average")),
         param_clip=cast(dict[str, Any] | None, raw.get("param_clip")),
         structure=cast(dict[str, Any] | None, raw.get("structure")),
+        rng=cast(dict[str, Any] | None, raw.get("rng")),
         optimizer=cast(dict[str, Any], raw["optimizer"]),
     )
 

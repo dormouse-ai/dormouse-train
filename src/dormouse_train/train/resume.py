@@ -19,7 +19,14 @@ from dormouse_core.journal import Journal
 
 from ..config import Config
 from ..model.model import DormouseModel
-from .checkpoint import FILENAME, corpus_stamp, load, realign_optimizer, truncate_journal
+from .checkpoint import (
+    FILENAME,
+    corpus_stamp,
+    load,
+    realign_optimizer,
+    restore_rng,
+    truncate_journal,
+)
 from .ema import WeightAverage
 from .gradclip import PerParamClip
 
@@ -151,6 +158,13 @@ def _changed_config(saved: dict[str, Any], config: Config) -> list[str]:
     return changes
 
 
+def _draws_randomly(config: Config) -> bool:
+    """True when a step reads the process RNG, not only `(seed, step)`."""
+    return config.model.loop_depth_sampling or (
+        config.train.optimizer == "adamw8bit" and config.train.shadow_dtype == "bf16"
+    )
+
+
 def preflight(out: Path, *, resume: bool, init_from: str | Path | None) -> None:
     """Refuse a run directory whose journal or checkpoint the run would overwrite."""
     checkpoint_path = out / FILENAME
@@ -207,6 +221,18 @@ def restore(
             "resume with the config that wrote the checkpoint, or start a "
             "new run in another directory",
         )
+    if checkpoint.rng is None:
+        if _draws_randomly(config):
+            #: The step draws pass counts or rounding decisions from the process
+            #: generator. A file written before the state was recorded resumes on a
+            #: restarted stream, which is a different trajectory from the first step.
+            raise LoudError(
+                f"checkpoint {checkpoint_path} holds no RNG state",
+                "resuming would restart the draws; start a new run: the state cannot be "
+                "reconstructed from the weights",
+            )
+    else:
+        restore_rng(checkpoint.rng)
     model.load_state_dict(checkpoint.model)
     if average is not None and checkpoint.model_avg is not None:
         average.load_state(checkpoint.model_avg)

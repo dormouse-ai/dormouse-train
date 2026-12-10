@@ -18,7 +18,6 @@ of the activation memory.
 from __future__ import annotations
 
 import os
-import shutil
 import time
 from pathlib import Path
 
@@ -28,6 +27,7 @@ from dormouse_core.journal import Journal
 
 from ..config import Config
 from ..data.bin import TokenBin
+from ..data.replay import ReplayMix
 from ..data.sft import SFTBin
 from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from ..model import lowbit_mm
@@ -35,8 +35,9 @@ from ..model.block import Block
 from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
-from .checkpoint import FILENAME, corpus_stamp, load, rng_state, save
+from .checkpoint import FILENAME, copy_atomic, corpus_stamp, load, rng_state, save
 from .ema import WeightAverage
+from .gate import BaseGate
 from .gradclip import PerParamClip
 from .graph import GraphStep
 from .resume import preflight, restore
@@ -289,6 +290,28 @@ class Trainer:
                 reset_optimizer=self.reset_optimizer,
             )
 
+        #: The base held-out gate is armed before the first step, so its baseline is the
+        #: pretrained model's own number, not one measured after the run already moved.
+        #: Every measurement is journaled; a trip raises and stops the run where it stands.
+        gate: BaseGate | None = None
+        if config.train.gate_every > 0:
+            if config.data.base_heldout is None:
+                raise LoudError(
+                    "train.gate_every > 0 but data.base_heldout is missing",
+                    "config validation should have refused this; point data.base_heldout "
+                    "at the base run's held-out bin",
+                )
+            gate = BaseGate(
+                model,
+                TokenBin(config.data.base_heldout, config.data.dtype),
+                batches=config.train.eval_batches,
+                batch=config.train.batch,
+                seq_len=config.model.seq_len,
+                seed=config.train.seed,
+                device=self.device,
+            )
+            gate.start(journal, step=start)
+
         if config.train.torch_compile:
             # The chunked loss is the whole forward and backward, so compiling it is
             # compiling the step. dynamic=False: batch and window never change.
@@ -378,7 +401,7 @@ class Trainer:
             )
 
         sft = config.data.kind == "sft"
-        train_bin: TokenBin | SFTBin
+        train_bin: TokenBin | SFTBin | ReplayMix
         heldout_bin: TokenBin | SFTBin
         if sft:
             train_bin = SFTBin.from_tokenizer(
@@ -387,6 +410,18 @@ class Trainer:
             heldout_bin = SFTBin.from_tokenizer(
                 config.data.heldout, config.data.tokenizer, config.data.dtype
             )
+            if config.data.replay_fraction > 0.0:
+                if config.data.replay is None:
+                    raise LoudError(
+                        "data.replay_fraction > 0 but data.replay is missing",
+                        "config validation should have refused this; point data.replay at "
+                        "the pretraining token stream",
+                    )
+                train_bin = ReplayMix(
+                    train_bin,
+                    TokenBin(config.data.replay, config.data.dtype),
+                    config.data.replay_fraction,
+                )
             counters.enable(
                 "sft_mask",
                 counter="sft_tokens",
@@ -464,7 +499,7 @@ class Trainer:
             masks: list[torch.Tensor] = []
             for micro in range(config.train.accum):
                 window = step * config.train.accum + micro
-                if isinstance(train_bin, SFTBin):
+                if isinstance(train_bin, (SFTBin, ReplayMix)):
                     mx, my, mm = train_bin.batch_masked(
                         window, config.train.batch, span, config.train.seed
                     )
@@ -615,6 +650,8 @@ class Trainer:
                 keystore_gate_grad=store_grad,
             )
             done = step + 1
+            if gate is not None and done % config.train.gate_every == 0:
+                gate.check(done, journal)
             if done % config.train.eval_every == 0 or done == total:
                 #: The captured graph's private pool is no longer needed once the
                 #: last training step is written. Eval on a shared card can then use
@@ -790,7 +827,9 @@ class Trainer:
                     #: One file is all a resume needs; a pass curve at intermediate steps
                     #: needs the artifact, not the final weights. Env-gated so an ordinary
                     #: run pays no disk for copies nobody measured.
-                    shutil.copy2(saved, out / f"ckpt_step{done}.pt")
+                    #: Copy to a temp name and rename: a curve reader that opens the
+                    #: final name must never see a half-written artifact.
+                    copy_atomic(saved, out / f"ckpt_step{done}.pt")
         body = sum(
             parameter.numel()
             for name, parameter in model.named_parameters()
