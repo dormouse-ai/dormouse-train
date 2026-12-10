@@ -1,16 +1,19 @@
-# 138M: the size the calendar can actually train.
+# 191M measured: the size the calendar can actually train. The file name keeps the
+# old 138M label, which was a hand formula, not a measurement.
 #
 # 717M saw 0.56 tokens per parameter, 13% of what scaling calls for in two days.
-# 138M with 3B tokens sees 21.6, and at the measured 45k tokens/s that is 18.5 h.
+# 191M with 3B tokens sees 15.7, and at the measured 45k tokens/s that is 18.5 h.
 # Same stack: ternary body, block 0 at 4 bits, residual one-pass form, nvfp4
 # forward, graph, packing, fused 8-bit Adam.
 #
-#   embed       32,768 * 768                 = 25,165,824
-#   per layer    4*768^2 + 3*768*3072        =  9,437,184
-#   12 layers                               = 113,246,208
-#   total                                   ~ 138,412,032
-#   chinchilla 20 tok/param                 =   2.77 B tokens
-#   planned 3.0 B                           =  21.7 tok/param
+#   measured by DormouseModel(load_config(...)).parameters():
+#   total                                     = 191,351,292  (32,768-vocab base)
+#   the old hand formula (~138,412,032) counted one FFN per block and a 25M dense
+#   embedding. Each block builds moe_shared=1 plus moe_experts=1, i.e. two SwiGLU
+#   FFNs (169.9M over 12 blocks), and the table is factored at rank 128 (4.3M), so
+#   the real count is 53M higher.
+#   chinchilla 20 tok/param                 =   3.83 B tokens
+#   planned 3.0 B                           =  15.7 tok/param
 [model]
 layers = 12
 d_model = 768

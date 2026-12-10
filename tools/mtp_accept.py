@@ -39,14 +39,12 @@ def main(argv: list[str] | None = None) -> int:
     seen = [0] * (config.model.mtp_tokens + 1)
     with torch.no_grad():
         for index in range(args.batches):
-            x, y = data.eval_batch(
-                index, config.train.batch, config.model.seq_len
-            )
+            x, y = data.eval_batch(index, config.train.batch, config.model.seq_len)
             x, y = x.to(device), y.to(device)
             logits = model.head(model._hidden(x))
             for shift in range(config.model.mtp_tokens + 1):
                 if shift:
-                    predicted = logits[:, : -shift].argmax(dim=-1)
+                    predicted = logits[:, :-shift].argmax(dim=-1)
                     truth = y[:, shift:]
                 else:
                     predicted = logits.argmax(dim=-1)

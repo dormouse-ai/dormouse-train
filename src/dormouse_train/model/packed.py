@@ -25,6 +25,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 import torch
+from dormouse_core.errors import LoudError
 from torch.nn import functional
 
 __all__ = [
@@ -38,6 +39,7 @@ __all__ = [
     "ternary_codes",
     "ternary_matmul",
     "transposed_codes",
+    "transposed_int4_codes",
     "unpack_int4",
     "unpack_ternary",
 ]
@@ -183,25 +185,61 @@ def int4_codes(module: Any, slot: str, shadow: torch.Tensor) -> tuple[torch.Tens
     """The packed nibbles of `shadow` and its per-32-weight scale, cached."""
     from . import quant
 
-    def build() -> tuple[torch.Tensor, torch.Tensor]:
-        from .lowbit import E2M1_LEVELS, INT4_GROUP
-
-        rows = shadow.detach().reshape(-1, INT4_GROUP)
-        scale = (rows.abs().amax(dim=1, keepdim=True) / 6.0).clamp_min(1e-8)
-        levels = torch.tensor(E2M1_LEVELS, dtype=torch.float32, device=shadow.device)
-        index = (
-            (rows.abs().unsqueeze(-1) / scale.unsqueeze(-1) - levels.view(1, 1, -1))
-            .abs()
-            .argmin(-1)
-        )
-        nibble = index.to(torch.uint8) | ((rows < 0).to(torch.uint8) << 3)
-        return pack_int4(nibble.reshape(shadow.shape)), scale.reshape(
-            *shadow.shape[:-1], shadow.shape[-1] // INT4_GROUP
-        )
-
     return cast(
         tuple[torch.Tensor, torch.Tensor],
-        quant.cached_read(module, f"packed4/{slot}", (shadow,), build),
+        quant.cached_read(module, f"packed4/{slot}", (shadow,), lambda: _int4_pack(shadow)),
+    )
+
+
+def _int4_pack(shadow: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Nibbles of `shadow` and the per-32 absmax scale they were cut with."""
+    from .lowbit import E2M1_LEVELS, INT4_GROUP
+
+    if shadow.shape[-1] % INT4_GROUP:
+        raise LoudError(
+            f"int4 packing needs k % {INT4_GROUP} == 0, got {shadow.shape[-1]}",
+            "the packed read applies one scale to each group of 32 weights",
+        )
+    rows = shadow.detach().reshape(-1, INT4_GROUP)
+    scale = (rows.abs().amax(dim=1, keepdim=True) / 6.0).clamp_min(1e-8)
+    levels = torch.tensor(E2M1_LEVELS, dtype=torch.float32, device=shadow.device)
+    index = (
+        (rows.abs().unsqueeze(-1) / scale.unsqueeze(-1) - levels.view(1, 1, -1))
+        .abs()
+        .argmin(-1)
+    )
+    nibble = index.to(torch.uint8) | ((rows < 0).to(torch.uint8) << 3)
+    return pack_int4(nibble.reshape(shadow.shape)), scale.reshape(
+        *shadow.shape[:-1], shadow.shape[-1] // INT4_GROUP
+    )
+
+
+def transposed_int4_codes(
+    module: Any, slot: str, shadow: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Packed nibbles of `shadow.T`, for a factor stored `[in, rank]`: `x @ shadow`.
+
+    `int4_matmul` contracts `x @ code.T`, so a `[in, rank]` factor has to be packed
+    transposed or the read is `x @ shadow.T`. A square factor is refused: at
+    `in == rank` the transposed product has the same shape as the intended one, so a
+    shape coincidence would quietly be a different function.
+    """
+    from . import quant
+
+    if shadow.shape[0] == shadow.shape[1]:
+        raise LoudError(
+            f"int4 factor {slot!r} at {tuple(shadow.shape)} is square",
+            "the packed read transposes the factor and a square factor cannot be "
+            "checked for orientation; use the dense read for a square factor",
+        )
+    return cast(
+        tuple[torch.Tensor, torch.Tensor],
+        quant.cached_read(
+            module,
+            f"packed4T/{slot}",
+            (shadow,),
+            lambda: _int4_pack(shadow.T.contiguous()),
+        ),
     )
 
 

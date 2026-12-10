@@ -1,4 +1,4 @@
-"""Block-wise 8-bit AdamW (Dettmers et al. 2022), with bitsandbytes when it loads.
+"""Block-wise 8-bit AdamW (Dettmers et al. 2022).
 
 AdamW keeps two fp32 moments per parameter: 8 bytes that outlive every step and, at
 1B parameters, 9.2 GB of the device budget. The paper quantises each moment to int8
@@ -7,14 +7,13 @@ parameter instead of 8 — a 4x cut, exact for sizes that are a multiple of the 
 proportionally worse for small tensors, which `state_bytes` reports rather than hides. A
 step dequantises the block, applies the AdamW update, and quantises the new moments back.
 
-WHICH ENGINE. `bitsandbytes.optim.AdamW8bit` is used when the package imports and the
-parameters are on CUDA; its quantisation is a kernel, so it is the fast path. On CPU,
-or when the installed wheel does not cover the card, the torch implementation below
-runs. The trainer journals `optimizer_engine`, so a run never claims the fused path it
-did not get.
+WHICH ENGINE. There is one engine: the torch implementation below. It runs on CPU
+and CUDA, which is what the numerical tests cover. A `bitsandbytes` arm existed but
+was never reachable here (the package is not a dependency) and it dropped the decay
+partition, so it was removed rather than kept untested.
 
 EXACTNESS. The fp32 path is unchanged; this module only replaces the moment storage.
-The decode is `code * absmax / 127`, the same symmetric range bitsandbytes uses.
+The decode is `code * absmax / 127`, the same symmetric range the paper uses.
 """
 
 from __future__ import annotations
@@ -28,6 +27,7 @@ from torch.optim import Optimizer
 
 from ..config import Config
 from .muon import BETAS, WEIGHT_DECAY
+from .rowlr import GROWN_VOCAB, body_rate, checkpoint_rows, configure, scale_rows
 
 __all__ = [
     "BLOCK_SIZE",
@@ -252,6 +252,16 @@ class AdamW8Bit(Optimizer):
         #: `loop` is the reference arm and the rollback, `batched` is the chunked
         #: `_foreach` update, `triton` is the one-kernel-per-parameter update.
         self.mode = mode
+        #: The grown token-table rows move at their own absolute rate; `configure` sets
+        #: these three, and they stay inert when the table was never grown.
+        self.row_lr = 0.0
+        self.row_table: nn.Parameter | None = None
+        self.row_from = GROWN_VOCAB
+        self.row_cap = 0.0
+        #: The median the cap was measured from; kept beside it so a resume can refuse
+        #: a table whose recomputed median would move the clamp by more than 1%.
+        self.row_median = 0.0
+        self.row_saved = False
         self._coeff: torch.Tensor | None = None
         self._seed: torch.Tensor | None = None
         self._host_coeff: torch.Tensor = torch.empty(0)
@@ -260,6 +270,27 @@ class AdamW8Bit(Optimizer):
         self._seed_rows: list[torch.Tensor] = []
         #: Rounding seed for the Triton arm; fixed so a run is reproducible.
         self.seed = 0x5EED
+
+    def state_dict(self) -> dict[str, Any]:
+        """The base moments plus the row clamp, so a resume keeps the same cap."""
+        state = super().state_dict()
+        if self.row_table is not None:
+            state["row"] = {
+                "row_from": self.row_from,
+                "row_cap": self.row_cap,
+                "row_median": self.row_median,
+            }
+        return state
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        """Restore the base moments and the row clamp written beside them."""
+        row = state_dict.get("row")
+        if isinstance(row, dict):
+            self.row_from = int(row["row_from"])
+            self.row_cap = float(row["row_cap"])
+            self.row_median = float(row["row_median"])
+            self.row_saved = True
+        super().load_state_dict(state_dict)
 
     @torch.no_grad()
     def materialize(self) -> None:
@@ -290,12 +321,26 @@ class AdamW8Bit(Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
+        before = None
+        if self.row_table is not None:
+            before = checkpoint_rows(self.row_table, self.row_from)
         if self.mode == "triton":
             self._step_fused()
         elif self.mode == "batched":
             self._step_batched()
         else:
             self._step_per_parameter()
+        if self.row_table is not None and self.row_lr:
+            #: Relative to the schedule's current body rate, so the rows keep their own
+            #: absolute rate while the body decays.
+            rate = body_rate(self)
+            scale_rows(
+                self.row_table,
+                self.row_from,
+                before,
+                self.row_lr / rate if rate > 0 else 1.0,
+                self.row_cap,
+            )
         return loss
 
     @torch.no_grad()
@@ -567,18 +612,6 @@ def take_8bit_steps() -> int:
     return seen
 
 
-def _bnb(params: list[nn.Parameter], lr: float) -> Optimizer | None:
-    """`bitsandbytes.optim.AdamW8bit` when it loads, else None."""
-    try:
-        import bitsandbytes.optim as bnb
-    except (ImportError, OSError):
-        return None
-    try:
-        return bnb.AdamW8bit(params, lr=lr, betas=BETAS, weight_decay=WEIGHT_DECAY)  # type: ignore[no-any-return]
-    except (RuntimeError, OSError):
-        return None
-
-
 def build_8bit(model: nn.Module, config: Config) -> Optimizer:
     """Build the same AdamW that `build_optimizer` builds, with 8-bit moments.
 
@@ -603,10 +636,6 @@ def build_8bit(model: nn.Module, config: Config) -> Optimizer:
             "train.trainable selected a slice that matches nothing"
         )
     device = params[0].device
-    if device.type == "cuda":
-        fused = _bnb(params, config.train.lr)
-        if fused is not None:
-            return fused
     #: The Triton arm is the measured fast path (0.05 s against the loop's 1.5 s at the
     #: 1.605B shape). The CPU path stays on the reference loop: it is the arm the
     #: numerical tests compare against, and it is not what the card is waiting for.
@@ -618,4 +647,6 @@ def build_8bit(model: nn.Module, config: Config) -> Optimizer:
             mode = "batched"
         else:
             mode = "triton"
-    return AdamW8Bit(groups, lr=config.train.lr, betas=ADAMW_BETAS, mode=mode)
+    optimizer = AdamW8Bit(groups, lr=config.train.lr, betas=ADAMW_BETAS, mode=mode)
+    configure(optimizer, model, config.train.row_lr)
+    return optimizer

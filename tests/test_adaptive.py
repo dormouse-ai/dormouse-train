@@ -438,6 +438,9 @@ def test_the_spectral_bound_caps_every_looped_matrix() -> None:
             vocab=32768,
             seq_len=16,
             loop_passes=2,
+            #: The cap is off by default; this test is about the cap, so it asks for it.
+            loop_spectral=0.9,
+            weight_qat="none",
         )
     )
     for block in model.blocks:
@@ -900,6 +903,9 @@ def test_delta_experts_are_wired_and_carry_aux_loss() -> None:
         loop_passes=3,
         delta_experts=8,
         delta_rank=8,
+        #: Read every expert, so an expert with no gradient means the wiring dropped it
+        #: rather than the router leaving it unvisited for this batch.
+        delta_topk=8,
     )
     model = DormouseModel(config).train()
     assert model.experts is not None
@@ -907,15 +913,21 @@ def test_delta_experts_are_wired_and_carry_aux_loss() -> None:
     y = torch.randint(0, 1000, (1, 16))
     value = model.loss(x, y)
     value.backward()
-    gradients = [p.grad for p in model.experts.parameters() if p.grad is not None]
-    assert gradients and all(float(g.abs().sum()) >= 0 for g in gradients)
+    for name in ("down", "up"):
+        gradient = getattr(model.experts, name).grad
+        assert gradient is not None, f"{name} received no gradient at all"
+        for expert in range(config.delta_experts):
+            norm = float(gradient[expert].norm())
+            assert norm > 0.0, f"expert {expert} of {name} received an all-zero gradient"
+    router = model.experts.router.weight.grad
+    assert router is not None and float(router.norm()) > 0.0, "the router received no gradient"
 
 
 def test_delta_experts_parse_from_the_config(tmp_path) -> None:
     """A key that is not parsed is a config that silently does nothing."""
     from dormouse_train.config_load import load_config
 
-    body = Path("configs/depth_c3x12_sparse.toml").read_text()
+    body = Path("configs/archive/depth_c3x12_sparse.toml").read_text()
     (tmp_path / "c.toml").write_text(
         body.replace('out = "runs/depth_c3x12_sparse"', f'out = "{tmp_path}/run"')
     )
@@ -930,7 +942,7 @@ def test_random_depth_is_refused_with_a_captured_graph(tmp_path) -> None:
 
     from dormouse_train.config_load import load_config
 
-    body = Path("configs/train_v2_sparse.toml").read_text()
+    body = Path("configs/archive/train_v2_sparse.toml").read_text()
     body = body.replace('out = "runs/v2_sparse"', f'out = "{tmp_path}/run"')
     body = body.replace("[model]", "[model]\nloop_depth_sampling = true", 1)
     target = tmp_path / "c.toml"
@@ -943,7 +955,7 @@ def test_pass_attention_parses_from_the_config(tmp_path) -> None:
     """A flag that the model reads but the parser drops is a flag that does nothing."""
     from dormouse_train.config_load import load_config
 
-    body = Path("configs/train_v2_sparse.toml").read_text()
+    body = Path("configs/archive/train_v2_sparse.toml").read_text()
     body = body.replace('out = "runs/v2_sparse"', f'out = "{tmp_path}/run"')
     body = body.replace("[model]", "[model]\npass_attention = true", 1)
     path = tmp_path / "c.toml"
@@ -956,7 +968,7 @@ def test_pass_film_is_identity_at_initialisation(tmp_path) -> None:
     from dormouse_train.config_load import load_config
     from dormouse_train.model.model import DormouseModel
 
-    body = Path("configs/train_v2_sparse.toml").read_text()
+    body = Path("configs/archive/train_v2_sparse.toml").read_text()
     body = body.replace('out = "runs/v2_sparse"', f'out = "{tmp_path}/run"')
     body = body.replace("[model]", "[model]\nloop_pass_film = true", 1)
     path = tmp_path / "c.toml"
@@ -972,7 +984,7 @@ def test_pass_mix_is_the_plain_loop_at_initialisation(tmp_path) -> None:
     from dormouse_train.config_load import load_config
     from dormouse_train.model.model import DormouseModel
 
-    body = Path("configs/train_v2_sparse.toml").read_text()
+    body = Path("configs/archive/train_v2_sparse.toml").read_text()
     body = body.replace('out = "runs/v2_sparse"', f'out = "{tmp_path}/run"')
     body = body.replace("[model]", "[model]\nloop_pass_mix = true", 1)
     path = tmp_path / "c.toml"
@@ -988,7 +1000,7 @@ def test_halt_head_predicts_from_the_configured_flag(tmp_path) -> None:
     from dormouse_train.config_load import load_config
     from dormouse_train.model.model import DormouseModel
 
-    body = Path("configs/train_v2_sparse.toml").read_text()
+    body = Path("configs/archive/train_v2_sparse.toml").read_text()
     body = body.replace('out = "runs/v2_sparse"', f'out = "{tmp_path}/run"')
     body = body.replace("[model]", "[model]\nloop_halt_head = true", 1)
     path = tmp_path / "c.toml"
@@ -1005,7 +1017,7 @@ def test_high_precision_blocks_are_built_from_the_config(tmp_path) -> None:
     from dormouse_train.model.lowbit import NativeInt4Linear
     from dormouse_train.model.model import DormouseModel
 
-    body = Path("configs/ab_hi4.toml").read_text()
+    body = Path("configs/archive/ab_hi4.toml").read_text()
     body = body.replace('out = "runs/ab_hi4"', f'out = "{tmp_path}/run"')
     path = tmp_path / "c.toml"
     path.write_text(body)

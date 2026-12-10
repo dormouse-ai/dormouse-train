@@ -279,7 +279,7 @@ def test_gradient_checkpointing_matches_the_hybrid_eager_step() -> None:
 
 
 def test_the_shipped_18_layer_pattern_is_14_kda_and_4_gqa() -> None:
-    config_path = Path(__file__).parents[1] / "configs" / "train_100m_v2_kda_gqa.toml"
+    config_path = Path(__file__).parents[1] / "configs" / "archive" / "train_100m_v2_kda_gqa.toml"
     model = tomllib.loads(config_path.read_text(encoding="utf-8"))["model"]
     pattern = tuple(model["attn_pattern"])
     assert len(pattern) == model["layers"] == 18
@@ -460,7 +460,7 @@ def test_the_masterpiece_checkpoint_has_a_finite_sft_backward() -> None:
     checkpoint = root / "runs" / "masterpiece" / "ckpt.pt"
     if not checkpoint.exists():
         pytest.skip("runs/masterpiece/ckpt.pt is not present")
-    config = load_config(root / "configs" / "sft_masterpiece.toml")
+    config = load_config(root / "configs" / "archive" / "sft_masterpiece.toml")
     torch.manual_seed(1)
     model = DormouseModel(config.model, grad_checkpoint=False)
     model.load_state_dict(load(checkpoint).model)

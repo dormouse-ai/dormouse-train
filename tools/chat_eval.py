@@ -1,9 +1,17 @@
 """Greedy chat evaluation of the merged SFT checkpoint.
 
 No judge. The numbers are stop-token rate and the fraction of duplicate 16-grams among
-the tokens a reply produced; the samples are printed verbatim so a human can read them.
+all the 16-grams the replies produced, pooled over the set rather than averaged per
+reply; the samples are printed verbatim so a human can read them.
 The last block is the same chat prompts after a completed tool episode, because tool SFT
 can teach the format and destroy conversation.
+
+A chat result is accepted only as `short_rate`, `repetition_rate_16`,
+`any_repeat_rate`, `duplicate_completion_rate` and the median length. Never report the
+mean length of a set that contains budget-hits: a loop that hits the token budget is not
+a long answer, and averaging it hides the loop inside a plausible number. On Dec 10 the
+stop-rows run reported `mean_tokens 62.1` over 12 budget-hits; the median was 96 and 12
+of 13 judged replies repeated a 16-gram.
 
     python tools/chat_eval.py --config configs/sft_merged.toml \
         --checkpoint runs/sft_merged/ckpt.pt --label merged
@@ -13,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import sys
 from pathlib import Path
 from typing import Any
@@ -23,19 +32,32 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools" / "agentic"))
 
+from evaluate import SYSTEM, AgentSession  # noqa: E402
+from protocol import serialize_tool_call  # noqa: E402
+
 from dormouse_train.config_load import load_config  # noqa: E402
 from dormouse_train.data.sft import render_chat  # noqa: E402
 from dormouse_train.model.model import DormouseModel  # noqa: E402
-from evaluate import AgentSession, SYSTEM  # noqa: E402
-from protocol import serialize_tool_call  # noqa: E402
+from dormouse_train.train.checkpoint import warm_start  # noqa: E402
 
 K = 16
 
+#: The instructions every held-out prompt is asked under. No terminator and no marker:
+#: the model stops by learning `<|end|>`, and a magic string would leak the eval format.
+CHAT_SYSTEM = (
+    "You are a helpful assistant. Answer the user directly, in the same language as the "
+    "question, and stop when the answer is complete."
+)
 
-def repetition(ids: list[int]) -> tuple[float, bool]:
-    """Fraction of 16-gram occurrences that repeat an earlier one; any-repeat flag."""
+
+def repetition_counts(ids: list[int]) -> tuple[int, int]:
+    """Duplicate 16-gram occurrences and total 16-grams in one reply.
+
+    The pair is what lets the set rate pool grams instead of averaging per-reply rates:
+    a 20-token reply offers 5 grams, a 192-token reply offers 177.
+    """
     if len(ids) < K:
-        return 0.0, False
+        return 0, 0
     seen: set[tuple[int, ...]] = set()
     duplicates = 0
     total = 0
@@ -46,10 +68,46 @@ def repetition(ids: list[int]) -> tuple[float, bool]:
             duplicates += 1
         else:
             seen.add(gram)
-    return duplicates / total, duplicates > 0
+    return duplicates, total
 
 
-def decode(session: AgentSession, logits: torch.Tensor, tok: Any, end_ids: list[int], budget: int) -> tuple[list[int], bool, bool]:
+def repetition(ids: list[int]) -> tuple[float, bool]:
+    """Fraction of 16-gram occurrences that repeat an earlier one; any-repeat flag."""
+    duplicates, total = repetition_counts(ids)
+    return (duplicates / total if total else 0.0, duplicates > 0)
+
+
+def duplicate_completion_rate(completions: list[list[int]]) -> float | None:
+    """Fraction of completions that repeat an earlier completion, or None when empty.
+
+    Set-level, so a 4-token reply counts even though it has no 16-gram to judge.
+    """
+    seen: set[tuple[int, ...]] = set()
+    duplicates = 0
+    for ids in completions:
+        key = tuple(ids)
+        if key in seen:
+            duplicates += 1
+        else:
+            seen.add(key)
+    return duplicates / len(completions) if completions else None
+
+
+def completion_flags(produced: list[int]) -> dict[str, Any]:
+    """Per-reply metrics; a reply below one 16-gram is short, not a clean 0.0."""
+    short = len(produced) < K
+    duplicate, repeated = repetition(produced)
+    return {
+        "tokens": len(produced),
+        "short": short,
+        "rep16": None if short else round(duplicate, 4),
+        "repeated16": None if short else repeated,
+    }
+
+
+def decode(
+    session: AgentSession, logits: torch.Tensor, tok: Any, end_ids: list[int], budget: int
+) -> tuple[list[int], bool, bool]:
     """Greedy decode; return (ids, saw_end, saw_user)."""
     produced: list[int] = []
     saw_end = False
@@ -71,43 +129,78 @@ def decode(session: AgentSession, logits: torch.Tensor, tok: Any, end_ids: list[
     return produced, saw_end, saw_user
 
 
-def reply(model: DormouseModel, config: Any, tok: Any, messages: list[dict[str, str]], end_ids: list[int], budget: int) -> dict[str, Any]:
+def reply(
+    model: DormouseModel,
+    config: Any,
+    tok: Any,
+    messages: list[dict[str, str]],
+    end_ids: list[int],
+    budget: int,
+) -> dict[str, Any]:
     prompt = render_chat(messages)
     ids = tok.encode(prompt, add_special_tokens=False).ids[-int(config.model.seq_len) :]
     session = AgentSession(model, max_seq=int(config.model.seq_len), batch=1)
-    logits = session.prefill(torch.tensor([ids], device="cuda"))
+    #: The model's own device, not a literal: the CPU rehearsal runs this file.
+    logits = session.prefill(torch.tensor([ids], device=next(model.parameters()).device))
     produced, saw_end, saw_user = decode(session, logits, tok, end_ids, budget)
     text = tok.decode(produced, skip_special_tokens=False)
     for marker in ("<|end|>", "<|user|>", "<|system|>"):
         text = text.split(marker, 1)[0]
-    duplicate, repeated = repetition(produced)
+    flags = completion_flags(produced)
     return {
         "text": text.strip(),
-        "tokens": len(produced),
         "stopped": saw_end,
         "ran_into_role": saw_user,
-        "rep16": round(duplicate, 4),
-        "repeated16": repeated,
+        "ids": produced,
+        **flags,
     }
+
+
+def _rate(part: int, whole: int) -> float | None:
+    """A rate over zero items is unknown, not zero."""
+    return round(part / whole, 4) if whole else None
 
 
 def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    n = max(1, len(rows))
+    """The gate: short/repeat/duplicate rates plus the median length, never the mean.
+
+    A budget-hit is a loop, not a long answer, so its length is the harness limit and the
+    mean rises with the loop count. The median stays at the budget and exposes it.
+    """
+    judged = [row for row in rows if row["rep16"] is not None]
+    #: Pooled grams, not the mean of per-reply rates: a 20-token reply has 5 grams and a
+    #: 192-token reply has 177, so averaging replies lets the short one dominate.
+    duplicate_grams = sum(repetition_counts(row["ids"])[0] for row in judged)
+    grams = sum(repetition_counts(row["ids"])[1] for row in judged)
+    duplicate = duplicate_completion_rate([row["ids"] for row in rows])
     return {
         "prompts": len(rows),
-        "stop_rate": round(sum(row["stopped"] for row in rows) / n, 4),
-        "repetition_rate_16": round(sum(row["rep16"] for row in rows) / n, 4),
-        "any_repeat_rate": round(sum(row["repeated16"] for row in rows) / n, 4),
-        "mean_tokens": round(sum(row["tokens"] for row in rows) / n, 1),
+        "stop_rate": _rate(sum(row["stopped"] for row in rows), len(rows)),
+        "short_rate": _rate(sum(row["short"] for row in rows), len(rows)),
+        "duplicate_completion_rate": None if duplicate is None else round(duplicate, 4),
+        "repetition_rate_16": _rate(duplicate_grams, grams),
+        "any_repeat_rate": _rate(sum(row["repeated16"] for row in judged), len(judged)),
+        #: An empty set has no median. 0.0 would claim every reply was zero tokens; a
+        #: renderer prints `—` for the absence.
+        "median_tokens": (
+            round(statistics.median([row["tokens"] for row in rows]), 1) if rows else None
+        ),
     }
+
+
+def summary_lines(summary: dict[str, Any]) -> list[str]:
+    """One `key: value` line per metric; a missing median is `—`, not a length."""
+    return [f"- {key}: {'—' if value is None else value}" for key, value in summary.items()]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "sft_merged.toml")
     parser.add_argument("--checkpoint", type=Path, default=ROOT / "runs/sft_merged/ckpt.pt")
-    parser.add_argument("--prompts", type=Path, default=ROOT / "data-merged" / "chat_heldout.jsonl")
-    parser.add_argument("--tasks", type=Path, default=ROOT / "data-agentic" / "tasks" / "tasks.jsonl")
+    parser.add_argument("--prompts", type=Path, default=ROOT / "data-chat" / "chat_heldout.jsonl")
+    parser.add_argument(
+        "--tasks", type=Path, default=ROOT / "data-agentic" / "tasks" / "tasks.jsonl"
+    )
     parser.add_argument("--n", type=int, default=30)
     parser.add_argument("--post-tool", type=int, default=10)
     parser.add_argument("--tokens", type=int, default=192)
@@ -120,7 +213,8 @@ def main() -> None:
     #: The optimizer state makes the checkpoint 4.1 GB; only the weights are needed.
     checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     model = DormouseModel(config.model)
-    model.load_state_dict(checkpoint["model"])
+    #: The base checkpoint has no `head.*`; the format head keeps its zero `up`.
+    warm_start(model, checkpoint["model"])
     del checkpoint
     model.to(args.device)
     model.eval()
@@ -144,16 +238,28 @@ def main() -> None:
     for row in rows[: args.n]:
         message = row["messages"]
         user = message[0]["content"]
-        system = next((m["content"] for m in message[:1] if m["role"] == "system"), None)
-        prompt_messages = ([{"role": "system", "content": system}] if system else []) + [
-            {"role": "user", "content": user}
+        #: The dataset's own system turns are dropped: the eval asks every prompt the
+        #: same way, so a system message in the corpus cannot choose part of the score.
+        prompt_messages = [
+            {"role": "system", "content": CHAT_SYSTEM},
+            {"role": "user", "content": user},
         ]
-        result = reply(model, config, tok, prompt_messages + [{"role": "assistant", "content": ""}], end_ids, args.tokens)
+        result = reply(
+            model,
+            config,
+            tok,
+            [*prompt_messages, {"role": "assistant", "content": ""}],
+            end_ids,
+            args.tokens,
+        )
         result["prompt"] = user
         chat_rows.append(result)
         with (out / "chat_eval.partial.jsonl").open("a") as handle:
             handle.write(json.dumps(result, ensure_ascii=False) + "\n")
-        print(f"[chat {len(chat_rows)}/{args.n}] stop={result['stopped']} rep={result['rep16']}", flush=True)
+        print(
+            f"[chat {len(chat_rows)}/{args.n}] stop={result['stopped']} rep={result['rep16']}",
+            flush=True,
+        )
 
     tasks = [json.loads(line) for line in args.tasks.read_text().splitlines() if line.strip()]
     task = next(item for item in tasks if item["split"] == "heldout")
@@ -168,7 +274,18 @@ def main() -> None:
     after = []
     for row in rows[args.n : args.n + args.post_tool]:
         user = row["messages"][0]["content"]
-        result = reply(model, config, tok, prefix + [{"role": "user", "content": user}, {"role": "assistant", "content": ""}], end_ids, args.tokens)
+        result = reply(
+            model,
+            config,
+            tok,
+            [
+                *prefix,
+                {"role": "user", "content": user},
+                {"role": "assistant", "content": ""},
+            ],
+            end_ids,
+            args.tokens,
+        )
         result["prompt"] = user
         after.append(result)
         print(f"[after-tool {len(after)}/{args.post_tool}] stop={result['stopped']}", flush=True)
@@ -187,18 +304,19 @@ def main() -> None:
         "",
         "## held-out chat",
         "",
-        json.dumps(payload["chat"]),
+        *summary_lines(payload["chat"]),
         "",
         "## after a tool episode",
         "",
-        json.dumps(payload["after_tool"]),
+        *summary_lines(payload["after_tool"]),
         "",
     ]
     for group, items in (("chat", chat_rows), ("after-tool", after)):
         lines += [f"## {group} samples", ""]
         for index, item in enumerate(items):
             lines += [
-                f"### {index + 1}. stop={item['stopped']} rep16={item['rep16']} tokens={item['tokens']}",
+                f"### {index + 1}. stop={item['stopped']} rep16={item['rep16']} "
+                f"tokens={item['tokens']}",
                 "",
                 "**user**",
                 "",

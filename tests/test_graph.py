@@ -438,7 +438,9 @@ def _tiny_config(tmp_path: Path, config: ModelConfig = SMALL, **overrides: objec
     settings.update(overrides)
     return Config(
         model=config,
-        data=DataConfig(train=train, heldout=heldout, tokenizer=data / "tokenizer.json"),
+        data=DataConfig(
+            train=train, heldout=heldout, tokenizer=data / "tokenizer.json", dtype="uint16"
+        ),
         train=TrainConfig(**settings),  # type: ignore[arg-type]
     )
 

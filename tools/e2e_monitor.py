@@ -6,7 +6,7 @@ a `counters` event every 1000 steps, and samples per-parameter gradient maxima f
 parameters whose name ends in `.scale` (the known spike site) every 50 steps.
 
 Usage: PYTHONPATH=src:../core/src:../dormouse-kernels/src python tools/e2e_monitor.py \
-           train --config configs/e2e_production.toml [--steps N] [--resume]
+           train --config configs/archive/e2e_production.toml [--steps N] [--resume]
 """
 
 from __future__ import annotations

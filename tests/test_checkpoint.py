@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,7 +17,16 @@ from dormouse_core.errors import LoudError
 
 from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
 from dormouse_train.model.model import DormouseModel
-from dormouse_train.train.checkpoint import VERSION, Checkpoint, load, realign_optimizer, save
+from dormouse_train.train.checkpoint import (
+    VERSION,
+    Checkpoint,
+    copy_atomic,
+    load,
+    realign_optimizer,
+    save,
+    truncate_journal,
+    warm_start,
+)
 from dormouse_train.train.gradclip import PerParamClip
 
 SMALL = ModelConfig(
@@ -315,6 +330,327 @@ def test_realigning_refuses_a_changed_name_set() -> None:
         realign_optimizer(ckpt, model, optimizer)
 
 
+def test_a_step_marker_that_disagrees_is_refused(tmp_path: Path) -> None:
+    """`ckpt.step` at 59 beside weights at 999 is not one save, and neither is trusted.
+
+    Two saves interleaved their renames and produced exactly that pair; a resume from
+    it silently replayed 940 steps.
+    """
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    path = save(
+        tmp_path / "ckpt.pt",
+        model=model,
+        optimizer=optimizer,
+        step=999,
+        config=tiny_config(tmp_path),
+    )
+    (tmp_path / "ckpt.step").write_text("59", encoding="utf-8")
+    with pytest.raises(LoudError, match="step 999") as error:
+        load(path)
+    assert "says 59" in str(error.value)
+
+
+def test_a_one_step_marker_difference_is_tolerated(tmp_path: Path) -> None:
+    """The marker is written after the weights; a crash may leave it one step ahead."""
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    path = save(
+        tmp_path / "ckpt.pt",
+        model=model,
+        optimizer=optimizer,
+        step=10,
+        config=tiny_config(tmp_path),
+    )
+    (tmp_path / "ckpt.step").write_text("11", encoding="utf-8")
+    assert load(path).step == 10
+
+
+def test_truncate_keeps_a_record_appended_during_the_rewrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A concurrent append must survive: the old code rewrote the live file and lost it.
+
+    The hook appends exactly between the read the old code did and its `os.replace`,
+    which is the window the audit measured: 4000 written, 809 kept, 3191 lost.
+    """
+    from dormouse_train.train import checkpoint as module
+
+    path = tmp_path / "run.jsonl"
+    path.write_text(
+        "".join(json.dumps({"kind": "step", "step": index}) + "\n" for index in range(10)),
+        encoding="utf-8",
+    )
+    real = module.Journal
+    done = {"value": False}
+
+    class Racing:
+        @classmethod
+        def open(cls, target: str | Path) -> object:
+            journal = real.open(target)
+            if not done["value"]:
+                done["value"] = True
+                with Path(target).open("a", encoding="utf-8") as handle:
+                    handle.write(
+                        json.dumps({"kind": "step", "step": 5, "note": "concurrent"}) + "\n"
+                    )
+            return journal
+
+    monkeypatch.setattr(module, "Journal", Racing)
+    truncate_journal(path, 8)
+    monkeypatch.undo()
+
+    records = real.open(path).records
+    assert sorted(int(record["step"]) for record in records) == [0, 1, 2, 3, 4, 5, 5, 6, 7]
+    assert [record for record in records if record.get("note") == "concurrent"], (
+        "the record appended during the rewrite was discarded"
+    )
+
+
+def test_truncate_keeps_every_byte_and_the_reader_drops_the_replayed_steps(
+    tmp_path: Path,
+) -> None:
+    """Nothing is renamed or rewritten; the boundary is one record inside the file."""
+    from dormouse_core.journal import Journal
+
+    path = tmp_path / "run.jsonl"
+    path.write_text(
+        "".join(json.dumps({"kind": "step", "step": index}) + "\n" for index in range(10)),
+        encoding="utf-8",
+    )
+    truncate_journal(path, 8)
+
+    raw = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [record["step"] for record in raw[:-1]] == list(range(10)), (
+        "truncation deleted records from disk"
+    )
+    assert raw[-1] == {"kind": "resume", "step": 8}
+    assert [record["step"] for record in Journal.open(path).records] == list(range(8))
+
+
+def test_a_crash_during_truncation_leaves_the_journal_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kill between the two filesystem operations must not orphan the chain.
+
+    The earlier design moved `run.jsonl` aside and created the head afterwards; a kill
+    in that window left no journal at all (140 bytes orphaned in a segment) and the next
+    resume started fresh. Here the only operation is an append, and a killed append
+    leaves the records before it untouched.
+    """
+    from dormouse_core.journal import Journal
+
+    from dormouse_train.train import checkpoint as module
+
+    path = tmp_path / "run.jsonl"
+    path.write_text(
+        "".join(json.dumps({"kind": "step", "step": index}) + "\n" for index in range(10)),
+        encoding="utf-8",
+    )
+    real_write = os.write
+
+    def dying(fd: int, data: bytes) -> int:
+        if data.startswith(b'{"kind": "resume"'):
+            raise OSError("killed")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(module.os, "write", dying)
+    with pytest.raises(OSError, match="killed"):
+        truncate_journal(path, 8)
+    monkeypatch.undo()
+
+    assert path.exists(), "the journal disappeared in the window"
+    assert [record["step"] for record in Journal.open(path).records] == list(range(10)), (
+        "the journal was orphaned or lost records"
+    )
+
+
+def test_the_checkpoint_copy_is_atomic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reader of `ckpt_stepN.pt` must see the old copy or the whole new one."""
+    from dormouse_train.train import checkpoint as module
+
+    source = tmp_path / "ckpt.pt"
+    source.write_bytes(b"whole")
+    destination = tmp_path / "ckpt_step1.pt"
+    destination.write_bytes(b"old")
+
+    def broken(origin: object, target: object, *args: object, **kwargs: object) -> None:
+        Path(str(target)).write_bytes(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(module.shutil, "copy2", broken)
+    with pytest.raises(OSError, match="disk full"):
+        copy_atomic(source, destination)
+    assert destination.read_bytes() == b"old"
+    assert [item.name for item in tmp_path.iterdir() if "tmp" in item.name] == []
+
+
+_RACER = """\
+import sys, time
+from pathlib import Path
+
+go, done, target = (Path(item) for item in sys.argv[1:4])
+while not go.exists():
+    time.sleep(0.001)
+with target.open("a", encoding="utf-8") as handle:
+    handle.write('{"kind": "step", "step": 5, "note": "racer"}\\n')
+done.write_text("x")
+"""
+
+
+def test_a_writer_that_opens_the_head_never_loses_or_corrupts_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The head must never be observable empty.
+
+    Two processes: the writer appends a record the moment it can open the path, and the
+    truncation appends its marker. Creating the head first and writing the marker into it
+    afterwards let the writer land at offset 0 and the marker overwrite the record; the
+    test forces exactly that interleaving. Appending the marker leaves the writer's
+    record in place either way.
+    """
+    from dormouse_core.journal import Journal
+
+    from dormouse_train.train import checkpoint as module
+
+    path = tmp_path / "run.jsonl"
+    path.write_text(
+        "".join(json.dumps({"kind": "step", "step": index}) + "\n" for index in range(10)),
+        encoding="utf-8",
+    )
+    go = tmp_path / "go"
+    done = tmp_path / "done"
+    script = tmp_path / "racer.py"
+    script.write_text(_RACER, encoding="utf-8")
+    child = subprocess.Popen([sys.executable, str(script), str(go), str(done), str(path)])
+    real_write = os.write
+    triggered = {"value": False}
+
+    def coordinated(fd: int, data: bytes) -> int:
+        if not triggered["value"] and data.startswith(b'{"kind": "resume"'):
+            triggered["value"] = True
+            go.write_text("x", encoding="utf-8")
+            for _ in range(3000):
+                if done.exists():
+                    break
+                time.sleep(0.001)
+        return real_write(fd, data)
+
+    monkeypatch.setattr(module.os, "write", coordinated)
+    try:
+        truncate_journal(path, 8)
+    finally:
+        child.wait(timeout=30)
+    assert triggered["value"], "the test never reached the marker write"
+    first = path.read_text(encoding="utf-8").splitlines()[0]
+    assert json.loads(first) == {"kind": "step", "step": 0}, (
+        "the head was replaced; the original first record is gone"
+    )
+    records = Journal.open(path).records
+    assert sorted(
+        int(record["step"]) for record in records if record.get("note") != "racer"
+    ) == list(range(8))
+    assert [int(record["step"]) for record in records if record.get("note") == "racer"] == [5], (
+        "the record written while the head was being created was lost"
+    )
+
+
+def test_the_checkpoint_copy_is_written_under_the_save_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy must be made while the directory lock is held, or it can hold another save."""
+    from dormouse_train.train import checkpoint as module
+
+    seen: dict[str, bool] = {}
+    real = module.copy_atomic
+
+    def spy(source: str | Path, destination: str | Path) -> Path:
+        handle = os.open(Path(destination).parent, os.O_RDONLY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            seen["locked"] = True
+        finally:
+            os.close(handle)
+        return real(source, destination)
+
+    monkeypatch.setattr(module, "copy_atomic", spy)
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    destination = tmp_path / "ckpt_step3.pt"
+    save(
+        tmp_path / "ckpt.pt",
+        model=model,
+        optimizer=optimizer,
+        step=3,
+        config=tiny_config(tmp_path),
+        copy_to=destination,
+    )
+    assert seen.get("locked"), "the copy ran outside the save's directory lock"
+    assert load(destination).step == 3
+
+
+def test_load_holds_the_directory_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A load must not read the weights between a save's two publishes."""
+    from dormouse_train.train import checkpoint as module
+
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    path = save(
+        tmp_path / "ckpt.pt",
+        model=model,
+        optimizer=optimizer,
+        step=3,
+        config=tiny_config(tmp_path),
+    )
+    real_load = module.torch.load
+    seen: dict[str, bool] = {}
+
+    def spy(source: str | Path, *args: object, **kwargs: object) -> object:
+        handle = os.open(Path(source).parent, os.O_RDONLY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            seen["locked"] = True
+        finally:
+            os.close(handle)
+        return real_load(source, *args, **kwargs)
+
+    monkeypatch.setattr(module.torch, "load", spy)
+    assert load(path).step == 3
+    assert seen.get("locked"), "load read the weights without the directory lock"
+
+
+def test_a_failed_step_stamp_leaves_the_previous_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Weights are published before the marker; a marker failure must roll the pair back."""
+    from dormouse_train.train import checkpoint as module
+
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    path = save(
+        tmp_path / "ckpt.pt",
+        model=model,
+        optimizer=optimizer,
+        step=3,
+        config=tiny_config(tmp_path),
+    )
+    real_replace = os.replace
+
+    def failing(source: str | Path, destination: str | Path) -> None:
+        if str(source).endswith(".ckpt.step.tmp"):
+            raise OSError("disk full")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(module.os, "replace", failing)
+    with pytest.raises(OSError, match="disk full"):
+        save(path, model=model, optimizer=optimizer, step=10, config=tiny_config(tmp_path))
+    monkeypatch.undo()
+    assert load(path).step == 3
+    assert [item.name for item in tmp_path.iterdir() if item.name.endswith(".bak")] == []
+
+
 def test_resume_identity_covers_the_table_shape() -> None:
     """A vocabulary change must be refused before the weights are touched.
 
@@ -326,6 +662,37 @@ def test_resume_identity_covers_the_table_shape() -> None:
 
     for key in (("model", "vocab"), ("model", "format_rank"), ("model", "format_vocab")):
         assert key in _RESUME_KEYS, f"{key} is not part of the resume identity"
+
+
+FACTORED = replace(SMALL, embed_rank=4)
+
+
+def test_warm_start_accepts_a_missing_format_head() -> None:
+    """The base has no `head.*`; a zero `up` keeps the correction exact at step 0."""
+    torch.manual_seed(0)
+    base = DormouseModel(FACTORED)
+    target = DormouseModel(replace(FACTORED, format_rank=8, format_vocab=72))
+    warm_start(target, base.state_dict())
+    assert torch.equal(target.embed.a, base.embed.a)
+    assert torch.count_nonzero(target.head.up.weight) == 0
+
+
+def test_warm_start_refuses_an_unexpected_key() -> None:
+    torch.manual_seed(0)
+    model = DormouseModel(FACTORED)
+    state = model.state_dict()
+    state["mystery.weight"] = torch.zeros(1)
+    with pytest.raises(LoudError, match="unexpected"):
+        warm_start(model, state)
+
+
+def test_warm_start_refuses_a_missing_table_factor() -> None:
+    torch.manual_seed(0)
+    model = DormouseModel(FACTORED)
+    state = model.state_dict()
+    state.pop("embed.a")
+    with pytest.raises(LoudError, match="missing"):
+        warm_start(model, state)
 
 
 def test_a_vocabulary_mismatch_is_refused(tmp_path) -> None:

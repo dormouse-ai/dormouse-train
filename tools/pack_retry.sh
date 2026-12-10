@@ -6,7 +6,7 @@
 # checkpoint resumes from it instead of retraining; a run that died before its first
 # checkpoint leaves its partial journal in `.failed/` and starts clean.
 #
-#     tools/pack_retry.sh p2 configs/packed_p2.toml 2000 [profile-steps]
+#     tools/pack_retry.sh p2 configs/archive/packed_p2.toml 2000 [profile-steps]
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONPATH=src:../core/src:../dormouse-kernels/src

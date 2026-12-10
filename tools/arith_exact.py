@@ -5,7 +5,7 @@ the prompt and compares the final `answer:` line, with the trace exact match rep
 beside it: a model can carry every column and still miss the last digit, and the two
 numbers say different things.
 
-    python tools/arith_exact.py --config configs/virtual_vs_real_v.toml \
+    python tools/arith_exact.py --config configs/archive/virtual_vs_real_v.toml \
         --ckpt runs/virtual_vs_real/v/ckpt.pt --tasks 200 --max-width 3
 """
 
@@ -18,13 +18,13 @@ from pathlib import Path
 
 import torch
 from tokenizers import Tokenizer
+from verified.tasks import Task, make_task
+from verified.verify import verify
 
 from dormouse_train.config_load import load_config
 from dormouse_train.model.decode import DecodeSession
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.train.checkpoint import load
-from verified.tasks import Task, make_task
-from verified.verify import verify
 
 SPLIT_BIT = 1 << 62
 KIND_SHIFT = 58
@@ -84,7 +84,7 @@ def decode(
     device = next(model.parameters()).device
     ids = tokenizer.encode(prompt + "\n").ids
     if leading_eos:
-        ids = [0] + ids
+        ids = [0, *ids]
     ids = torch.tensor([ids], device=device)
     session = DecodeSession(model)
     session.prefill(ids)
@@ -140,15 +140,11 @@ def main() -> None:
         "by_op": {
             op: {
                 "tasks": sum(row["op"] == op for row in rows),
-                "answer_exact": sum(
-                    bool(row["answer_exact"]) for row in rows if row["op"] == op
-                ),
+                "answer_exact": sum(bool(row["answer_exact"]) for row in rows if row["op"] == op),
             }
             for op in ("add", "sub", "mul")
         },
-        "omega": None
-        if model.loop_omega is None
-        else model.loop_omega.detach().tolist(),
+        "omega": None if model.loop_omega is None else model.loop_omega.detach().tolist(),
         "samples": rows[:8],
     }
     print(json.dumps(summary, indent=2))

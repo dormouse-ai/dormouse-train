@@ -38,7 +38,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from protocol import SYSTEM, parse_tool_call, render_messages, serialize_tool_call  # noqa: E402
+from protocol import (  # noqa: E402
+    SYSTEM,
+    parse_tool_call,
+    render_messages,
+    render_tool_result,
+    serialize_tool_call,
+)
 from sandbox import Sandbox  # noqa: E402
 from sft import _encode as encode_chat  # noqa: E402
 
@@ -209,6 +215,11 @@ def _tool_text(
         return 1, f"{type(exc).__name__}: {exc}"
 
 
+def result_turn(exit_code: int, output: str) -> dict[str, str]:
+    """The user turn a tool result becomes; the same text the SFT corpus carries."""
+    return {"role": "user", "content": render_tool_result(exit_code, output)}
+
+
 def _workspace_fingerprint(workspace: Path) -> str:
     """Hash every file so a read-only step cannot masquerade as progress."""
     digest = hashlib.sha256()
@@ -229,10 +240,17 @@ def _decode(
     max_new: int,
     generator: torch.Generator,
     graph: bool,
-) -> tuple[str, bool]:
-    """Sample from `logits`; return (text, saw_end_token)."""
+) -> tuple[str, bool, int, str]:
+    """Sample from `logits`; return (text, saw_end_token, tokens, stopped_by).
+
+    `stopped_by` is `model` when the model chose `<|end|>`, `harness` when it wrote
+    the `<|user|>` boundary, and `budget` when `max_new` tokens ran out first. A
+    checkpoint whose vocabulary cannot express the end id can only ever report
+    `budget`; the record says so instead of calling the turn a stop.
+    """
     produced: list[int] = []
     saw_end = False
+    stopped_by = "budget"
     for _ in range(max_new):
         scores = logits[0, -1].float()
         if temperature <= 0:
@@ -244,8 +262,10 @@ def _decode(
         tail = tokenizer.decode(produced[-8:], skip_special_tokens=False)
         if "<|end|>" in tail:
             saw_end = True
+            stopped_by = "model"
             break
         if "<|user|>" in tail:
+            stopped_by = "harness"
             break
         session.token.copy_(torch.tensor([[nxt]], device=logits.device))
         with torch.no_grad():
@@ -259,7 +279,7 @@ def _decode(
         text = text.split("<|end|>", 1)[0]
     if "<|user|>" in text:
         text = text.split("<|user|>", 1)[0]
-    return text, saw_end
+    return text, saw_end, len(produced), stopped_by
 
 
 def _checker(task: dict[str, Any], workspace: Path) -> tuple[int, str]:
@@ -291,6 +311,7 @@ def episode(
     keep: bool,
     graph: bool,
     cache_prefill: bool,
+    device: str = "cuda",
 ) -> dict[str, Any]:
     workspace = WORK / label / task["id"] / f"s{sample:03d}"
     sandbox = Sandbox(workspace)
@@ -302,7 +323,7 @@ def episode(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    generator = torch.Generator(device="cuda").manual_seed(seed)
+    generator = torch.Generator(device=device).manual_seed(seed)
     messages: list[dict[str, str]] = [
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": task["prompt"]},
@@ -315,6 +336,8 @@ def episode(
     loop_detected = False
     no_progress = False
     context_overflow = False
+    tokens_out = 0
+    stopped_by = "budget"
     repeat_calls = 0
     last_call: tuple[str, str] | None = None
     repeat_run = 0
@@ -322,7 +345,7 @@ def episode(
     unchanged = 0
     started = time.time()
     session = AgentSession(model, max_seq=int(config.model.seq_len), batch=1)
-    if graph:
+    if graph and device.startswith("cuda"):
         torch.cuda.empty_cache()
         with torch.no_grad():
             session.capture()
@@ -338,18 +361,21 @@ def episode(
         #: Off around the prefill it reads each matrix once and frees it; the captured
         #: single-row step keeps its packed 2-bit codes, which are two orders smaller.
         quant.set_code_cache(cache_prefill)
-        torch.cuda.empty_cache()
-        logits = session.prefill(torch.tensor([ids], device="cuda"))
+        if device.startswith("cuda"):
+            torch.cuda.empty_cache()
+        logits = session.prefill(torch.tensor([ids], device=device))
         quant.set_code_cache(True)
-        text, end = _decode(
+        text, end, produced, turn_stop = _decode(
             session,
             logits,
             tokenizer,
             temperature=temperature,
             max_new=max_new,
             generator=generator,
-            graph=graph,
+            graph=graph and device.startswith("cuda"),
         )
+        tokens_out += produced
+        stopped_by = turn_stop
         saw_end = saw_end or end
         ends.append(end)
         raw_turns.append(text)
@@ -377,7 +403,7 @@ def episode(
         code, output = _tool_text(name, arguments, workspace, sandbox)
         calls.append({"tool": name, "arguments": arguments, "exit": code, "output": output[:800]})
         messages.append({"role": "assistant", "content": lead + "\n" + block})
-        messages.append({"role": "user", "content": f"Tool result (exit {code}):\n{output}"})
+        messages.append(result_turn(code, output))
         fingerprint = _workspace_fingerprint(workspace)
         if fingerprint == last_fingerprint:
             unchanged += 1
@@ -404,6 +430,9 @@ def episode(
         "valid_tool_calls": len(calls),
         "valid_tool_call": bool(calls),
         "stopped": saw_end,
+        "stopped_by": stopped_by,
+        "budget_ended": stopped_by == "budget",
+        "tokens_out": tokens_out,
         "clean_finish": terminated and bool(ends) and ends[-1],
         "loop_detected": loop_detected,
         "no_progress": no_progress,
@@ -423,6 +452,101 @@ def episode(
     if not keep:
         shutil.rmtree(workspace, ignore_errors=True)
     return record
+
+
+def load_model(
+    config_path: Path, checkpoint: Path, device: str = "cuda"
+) -> tuple[DormouseModel, Any, Any]:
+    """Load a checkpoint on `device`; returns (model, tokenizer, config).
+
+    CPU inference is the demo path when the card is busy, so the load is shared by the
+    scorer and the best-of-N driver rather than repeated in each entry point.
+    """
+    from dormouse_train.train.checkpoint import warm_start
+
+    config = load_config(str(config_path))
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    model = DormouseModel(config.model).to(device)
+    #: The base checkpoint has no `head.*`; the format head keeps its zero `up`, and any
+    #: other missing or unexpected key is still refused.
+    warm_start(model, state["model"])
+    del state
+    if device.startswith("cuda"):
+        torch.cuda.empty_cache()
+    model.eval()
+    #: Capacity dispatch pads every expert to `mean + 6 sigma` slots, so a one-token
+    #: decode reads eight rows and loses the packed 2-bit path (enabled only at m=1),
+    #: which materialises a fp32 copy of the whole FFN. With one expert and top-1 the
+    #: exact slot count is the token count, so the same math fits m=1 and captures.
+    from dormouse_train.model.moe import MoEFFN
+
+    for module in model.modules():
+        if isinstance(module, MoEFFN) and module.experts == 1 and module.top_k == 1:
+
+            def _exact(tokens: int, module: MoEFFN = module) -> int:
+                return max(1, tokens)
+
+            module._slots = _exact  # type: ignore[method-assign]
+    from tokenizers import Tokenizer
+
+    tokenizer = Tokenizer.from_file(str(config.data.tokenizer))
+    return model, tokenizer, config
+
+
+def summary_totals(path: Path) -> tuple[set[tuple[str, int]], int, int]:
+    """Done pairs and `(episodes, resolved)` over every line in the label file.
+
+    The label file is the whole set: a resumed session appends, so a total from this
+    session's counters would describe a fragment while `meta` names the file.
+    """
+    done_pairs: set[tuple[str, int]] = set()
+    episodes = 0
+    resolved = 0
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        done_pairs.add((str(row.get("task")), int(row.get("sample", -1))))
+        episodes += 1
+        resolved += 1 if row.get("resolved") else 0
+    return done_pairs, episodes, resolved
+
+
+def family_totals(path: Path, tasks: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Per-family counts over the whole label file, the same set `episodes` describes.
+
+    The selected tasks name every family and its task count; the file supplies the
+    episodes and resolved tasks, so a resumed session cannot report a one-session slice.
+    """
+    by_id = {str(task["id"]): str(task["family"]) for task in tasks}
+    families = sorted({str(task["family"]) for task in tasks})
+    stats = {
+        family: {"episodes": 0, "resolved": 0, "tasks": 0, "tasks_resolved_any": 0}
+        for family in families
+    }
+    resolved_tasks: dict[str, set[str]] = {}
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        family = str(row.get("family") or by_id.get(str(row.get("task")), "?"))
+        entry = stats.setdefault(
+            family, {"episodes": 0, "resolved": 0, "tasks": 0, "tasks_resolved_any": 0}
+        )
+        entry["episodes"] += 1
+        if row.get("resolved"):
+            entry["resolved"] += 1
+            resolved_tasks.setdefault(family, set()).add(str(row.get("task")))
+    for family, entry in stats.items():
+        entry["tasks"] = sum(1 for task in tasks if str(task["family"]) == family)
+        entry["tasks_resolved_any"] = len(resolved_tasks.get(family, ()))
+    return stats
 
 
 def main() -> None:
@@ -446,6 +570,7 @@ def main() -> None:
     parser.add_argument("--stop-on-success", action="store_true")
     parser.add_argument("--low-memory", action="store_true")
     parser.add_argument("--cache-prefill", action="store_true")
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--out", type=Path, default=OUT)
     args = parser.parse_args()
@@ -463,56 +588,30 @@ def main() -> None:
     if not tasks:
         raise SystemExit("no tasks selected")
 
-    config = load_config(str(args.config))
-    state = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-    model = DormouseModel(config.model).to("cuda")
-    model.load_state_dict(state["model"])
-    del state
-    torch.cuda.empty_cache()
-    model.eval()
-    #: Capacity dispatch pads every expert to `mean + 6 sigma` slots, so a one-token
-    #: decode reads eight rows and loses the packed 2-bit path (enabled only at m=1),
-    #: which materialises a fp32 copy of the whole FFN. With one expert and top-1 the
-    #: exact slot count is the token count, so the same math fits m=1 and captures.
-    from dormouse_train.model.moe import MoEFFN
-
-    for module in model.modules():
-        if isinstance(module, MoEFFN) and module.experts == 1 and module.top_k == 1:
-
-            def _exact(tokens: int, module: MoEFFN = module) -> int:
-                return max(1, tokens)
-
-            module._slots = _exact  # type: ignore[method-assign]
-    from tokenizers import Tokenizer
-
-    tokenizer = Tokenizer.from_file(str(config.data.tokenizer))
+    device = args.device
+    model, tokenizer, config = load_model(args.config, args.checkpoint, device)
     seq_len = int(config.model.seq_len)
-    #: Compile the fused KDA kernel for the largest window once, and build the weight
-    #: code caches, before the first scored episode (otherwise the first task pays it).
-    warm = torch.randint(0, int(config.model.vocab), (1, 1024), device="cuda")
-    quant.set_code_cache(args.cache_prefill)
-    AgentSession(model, max_seq=seq_len, batch=1).prefill(warm)
-    quant.set_code_cache(True)
-    torch.cuda.synchronize()
-    del warm
-    torch.cuda.empty_cache()
+    if device.startswith("cuda"):
+        #: Compile the fused KDA kernel for the largest window once, and build the weight
+        #: code caches, before the first scored episode (otherwise the first task pays it).
+        warm = torch.randint(0, int(config.model.vocab), (1, 1024), device="cuda")
+        quant.set_code_cache(args.cache_prefill)
+        AgentSession(model, max_seq=seq_len, batch=1).prefill(warm)
+        quant.set_code_cache(True)
+        torch.cuda.synchronize()
+        del warm
+        torch.cuda.empty_cache()
 
     OUT.mkdir(parents=True, exist_ok=True)
     summary_path = OUT / f"{args.label}.jsonl"
-    done_pairs: set[tuple[str, int]] = set()
     mode = "w"
+    done_pairs: set[tuple[str, int]] = set()
     if args.resume and summary_path.exists():
-        for line in summary_path.read_text().splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            done_pairs.add((str(row.get("task")), int(row.get("sample", -1))))
+        done_pairs, _, _ = summary_totals(summary_path)
         mode = "a"
     started = time.time()
     done = 0
     resolved = 0
-    families: dict[str, dict[str, int]] = {}
     with summary_path.open(mode) as sink:
         for task in tasks:
             task_resolved = False
@@ -534,30 +633,23 @@ def main() -> None:
                     keep=args.keep,
                     graph=not args.no_graph,
                     cache_prefill=args.cache_prefill,
+                    device=device,
                 )
                 sink.write(json.dumps(record) + "\n")
                 sink.flush()
                 done += 1
                 resolved += int(record["resolved"])
                 task_resolved = task_resolved or record["resolved"]
-                stats = families.setdefault(
-                    task["family"], {"episodes": 0, "resolved": 0, "tasks": 0}
-                )
-                stats["episodes"] += 1
-                stats["resolved"] += int(record["resolved"])
                 if done % 10 == 0 or done == len(tasks) * args.samples:
                     print(
                         f"{done} resolved={resolved} ({time.time() - started:.0f}s)",
                         flush=True,
                     )
-            stats = families.setdefault(task["family"], {"episodes": 0, "resolved": 0, "tasks": 0})
-            stats["tasks"] += 1
-            if task_resolved:
-                families[task["family"]]["tasks_resolved_any"] = (
-                    families[task["family"]].get("tasks_resolved_any", 0) + 1
-                )
             if args.stop_on_success and task_resolved:
                 continue
+    #: `episodes` and `pass_at_1` describe the label file, not only this session:
+    #: a resumed run must not report a fragment as the whole set.
+    _, episodes, resolved_total = summary_totals(summary_path)
     meta = {
         "label": args.label,
         "checkpoint": str(args.checkpoint),
@@ -567,10 +659,10 @@ def main() -> None:
         "samples": args.samples,
         "temperature": args.temperature,
         "max_steps": args.max_steps,
-        "episodes": done,
-        "resolved": resolved,
-        "pass_at_1": resolved / max(1, done),
-        "families": families,
+        "episodes": episodes,
+        "resolved": resolved_total,
+        "pass_at_1": resolved_total / episodes if episodes else None,
+        "families": family_totals(summary_path, tasks),
         "seconds": round(time.time() - started, 1),
     }
     (OUT / f"{args.label}.json").write_text(json.dumps(meta, indent=1))

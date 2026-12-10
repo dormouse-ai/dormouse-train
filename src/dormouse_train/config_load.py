@@ -73,6 +73,20 @@ def _flag(table: dict[str, object], key: str, default: bool) -> bool:
     return _bool(table, "antihalluc", key) if key in table else default
 
 
+def _shadow_dtype(train: dict[str, object]) -> str:
+    """The master-weight store: bf16 in the product, fp32 only as an omitted legacy key."""
+    if "shadow_dtype" not in train:
+        return "fp32"
+    value = _str(train, "train", "shadow_dtype")
+    if value == "fp32":
+        raise LoudError(
+            "train.shadow_dtype='fp32' is not a product mode",
+            "the product stores bf16 master weights and needs optimizer='adamw8bit'; "
+            "fp32 is a test-local reference and cannot be selected by a config",
+        )
+    return value
+
+
 def _str_list(table: dict[str, object], section: str, key: str) -> tuple[str, ...]:
     """Return one TOML array of strings as a tuple."""
     value = _field(table, section, key)
@@ -119,7 +133,16 @@ def load_config(path: str | Path) -> Config:
             d_ffn=_int(model, "model", "d_ffn"),
             vocab=_int(model, "model", "vocab"),
             seq_len=_int(model, "model", "seq_len"),
-            weight_qat=(_str(model, "model", "weight_qat") if "weight_qat" in model else "none"),
+            #: The product builds ternary or int4 weights; a config that omits the key
+            #: gets the ternary arm, and the dense reference needs `train.research`.
+            weight_qat=(
+                _str(model, "model", "weight_qat") if "weight_qat" in model else "ternary_native"
+            ),
+            weight_bits_schedule=(
+                _str(model, "model", "weight_bits_schedule")
+                if "weight_bits_schedule" in model
+                else ""
+            ),
             lowbit_mode=(_str(model, "model", "lowbit_mode") if "lowbit_mode" in model else "off"),
             lowbit_backward=(
                 _str(model, "model", "lowbit_backward") if "lowbit_backward" in model else "off"
@@ -189,8 +212,9 @@ def load_config(path: str | Path) -> Config:
             loop_self_distill=(
                 _float(model, "model", "loop_self_distill") if "loop_self_distill" in model else 0.0
             ),
+            #: The cap is off unless a file asks for it, as the dataclass documents.
             loop_spectral=(
-                _float(model, "model", "loop_spectral") if "loop_spectral" in model else 1.0
+                _float(model, "model", "loop_spectral") if "loop_spectral" in model else 0.0
             ),
             loop_start_frac=(
                 _float(model, "model", "loop_start_frac") if "loop_start_frac" in model else 0.25
@@ -373,9 +397,7 @@ def load_config(path: str | Path) -> Config:
                 _bool(model, "model", "loop_pass_film") if "loop_pass_film" in model else False
             ),
             loop_pass_signal=(
-                _str(model, "model", "loop_pass_signal")
-                if "loop_pass_signal" in model
-                else "off"
+                _str(model, "model", "loop_pass_signal") if "loop_pass_signal" in model else "off"
             ),
             pass_attention=(
                 _bool(model, "model", "pass_attention") if "pass_attention" in model else False
@@ -406,6 +428,11 @@ def load_config(path: str | Path) -> Config:
             tokenizer=_path(data, "data", "tokenizer"),
             dtype=_str(data, "data", "dtype"),
             kind=_str(data, "data", "kind") if "kind" in data else "pretrain",
+            replay=_optional_path(data, "data", "replay"),
+            replay_fraction=(
+                _float(data, "data", "replay_fraction") if "replay_fraction" in data else 0.0
+            ),
+            base_heldout=_optional_path(data, "data", "base_heldout"),
         ),
         train=TrainConfig(
             tokens=_int(train, "train", "tokens"),
@@ -431,14 +458,19 @@ def load_config(path: str | Path) -> Config:
             ),
             init_from=_optional_path(train, "train", "init_from"),
             optimizer=_str(train, "train", "optimizer") if "optimizer" in train else "adamw",
+            #: Read explicitly for the same reason as `trainable`: a config that sets the
+            #: grown rows' rate and is parsed as 0.0 trains them at the body's rate.
+            row_lr=(_float(train, "train", "row_lr") if "row_lr" in train else 0.0),
             #: Without this line the field parses as its default and a run that names a
             #: frozen slice silently trains every weight. This project has shipped four
             #: mechanisms whose config key was read nowhere; the test in
             #: `tests/test_freeze.py` pins the round trip.
             trainable=_str(train, "train", "trainable") if "trainable" in train else "all",
-            shadow_dtype=(
-                _str(train, "train", "shadow_dtype") if "shadow_dtype" in train else "fp32"
-            ),
+            #: `fp32` is a test-local reference, not a product mode: a config that names
+            #: it is refused here. An omitted key keeps the legacy default so the archive
+            #: still loads; every shipped config states bf16 explicitly.
+            shadow_dtype=_shadow_dtype(train),
+            research=(_bool(train, "train", "research") if "research" in train else False),
             lr_muon=_float(train, "train", "lr_muon") if "lr_muon" in train else 2.5e-4,
             lr_adamw=_float(train, "train", "lr_adamw") if "lr_adamw" in train else 2e-4,
             omega=_float(train, "train", "omega") if "omega" in train else 4.0,
@@ -452,7 +484,7 @@ def load_config(path: str | Path) -> Config:
                 _bool(train, "train", "torch_compile") if "torch_compile" in train else False
             ),
             #: A file that predates the defaults keeps its old run shape; the production
-            #: config names both explicitly, and the dataclass carries the new default.
+            #: config names both explicitly, and the dataclass default is the same off.
             cuda_graph=_bool(train, "train", "cuda_graph") if "cuda_graph" in train else False,
             pack_docs=_int(train, "train", "pack_docs") if "pack_docs" in train else 1,
             param_clip=(_float(train, "train", "param_clip") if "param_clip" in train else 4.0),
@@ -468,6 +500,7 @@ def load_config(path: str | Path) -> Config:
                 else 0.5
             ),
             gate_lr=(_float(train, "train", "gate_lr") if "gate_lr" in train else 1.0e-2),
+            gate_every=(_int(train, "train", "gate_every") if "gate_every" in train else 0),
         ),
         antihalluc=AntiHallucConfig(
             eval=_flag(anti, "eval", False),

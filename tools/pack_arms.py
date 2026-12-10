@@ -5,7 +5,7 @@ through the real `Trainer` (journal, held-out BPB, checkpoint) and then profiles
 steps of the same model to report the one number a step-time argument is not allowed to
 estimate: the CUDA kernel launches per step, counted from the profiler's own trace.
 
-    python tools/pack_arms.py --config configs/packed_p2.toml --steps 2000 \\
+    python tools/pack_arms.py --config configs/archive/packed_p2.toml --steps 2000 \\
         --out runs/packed/p2 --profile-steps 3
 
 The summary is written to `<out>/summary.json`; `runs/packed/report.md` collects them.

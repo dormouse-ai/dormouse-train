@@ -1,13 +1,15 @@
+# `%h` is the home of the user the unit runs as (sehaxe). A checkout elsewhere
+# means editing the two `%h` lines below; nothing else is machine-specific.
 [Unit]
 Description=dormouse flagship 100M loop2 pretrain
 After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/sehaxe/dormouse2/train
+WorkingDirectory=%h/dormouse2/train
 Environment=PYTHONPATH=src:../core/src:../dormouse-kernels/src
 Environment=PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-ExecStart=/home/sehaxe/dormouse2/app/.venv-cuda/bin/python -m dormouse_train.cli train --config configs/train_100m_loop2.toml --resume
+ExecStart=%h/dormouse2/app/.venv-cuda/bin/python -m dormouse_train.cli train --config configs/train_100m_loop2.toml --resume
 Restart=on-failure
 RestartSec=30
 

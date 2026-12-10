@@ -35,10 +35,13 @@ def _rows(label: str) -> list[dict[str, Any]]:
     return unique
 
 
+def _rate(part: int, whole: int) -> float | None:
+    """A rate over zero items is unknown, not zero."""
+    return round(part / whole, 4) if whole else None
+
+
 def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     total = len(rows)
-    if not total:
-        return {"total": 0}
     resolved = sum(1 for row in rows if row.get("resolved"))
     valid = sum(1 for row in rows if row.get("valid_tool_call"))
     stopped = sum(1 for row in rows if row.get("stopped"))
@@ -47,15 +50,21 @@ def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "total": total,
         "resolved": resolved,
-        "pass_rate": round(resolved / total, 4),
+        "pass_rate": _rate(resolved, total),
         "valid_tool_call": valid,
-        "valid_rate": round(valid / total, 4),
+        "valid_rate": _rate(valid, total),
         "stopped": stopped,
-        "stop_rate": round(stopped / total, 4),
-        "mean_steps": round(sum(steps) / total, 2),
-        "mean_seconds": round(sum(seconds) / total, 2),
+        "stop_rate": _rate(stopped, total),
+        "mean_steps": round(sum(steps) / total, 2) if total else None,
+        "mean_seconds": round(sum(seconds) / total, 2) if total else None,
         "tokens_out": sum(int(row.get("tokens_out") or 0) for row in rows),
     }
+
+
+def _shown(summary: dict[str, Any], key: str, spec: str = "{}") -> str:
+    """The metric, or `—` when there are no rows to compute it from."""
+    value = summary.get(key)
+    return "—" if value is None else spec.format(value)
 
 
 def _families(rows: list[dict[str, Any]]) -> list[str]:
@@ -95,7 +104,8 @@ def _sample(label: str, kind: str) -> str:
 def _isolation() -> list[str]:
     """Capture the proof, not a claim: default service plus our own data directory."""
     commands = [
-        "ps -eo pid,args | grep '[o]pencode' | grep -v 'aft\\|cortexkit\\|magic-context\\|tools/agentic' | head -12",
+        "ps -eo pid,args | grep '[o]pencode' | "
+        "grep -v 'aft\\|cortexkit\\|magic-context\\|tools/agentic' | head -12",
         "opencode service status",
         "ls -la /tmp/opencode/lo-data/opencode/opencode.db",
         "ss -ltnp | grep -E ':(8124|8125|8126|8127)'",
@@ -131,6 +141,8 @@ def main() -> None:
     for task in tasks:
         families[task["family"]] = families.get(task["family"], 0) + 1
     heldout = sum(1 for task in tasks if task["split"] == "heldout")
+    train_bin = ROOT / "data-agentic" / "train.bin"
+    train_bin_size = train_bin.stat().st_size if train_bin.exists() else 0
     lines = [
         "# Agentic trajectories and SFT",
         "",
@@ -147,11 +159,11 @@ def main() -> None:
         "## Base model",
         "",
         f"- trajectories: {base.get('total', 0)}",
-        f"- resolved: {base.get('resolved', 0)} ({base.get('pass_rate', 0):.1%})",
-        f"- emitted a valid tool call: {base.get('valid_tool_call', 0)} "
-        f"({base.get('valid_rate', 0):.1%})",
-        f"- stopped: {base.get('stopped', 0)} ({base.get('stop_rate', 0):.1%})",
-        f"- mean steps {base.get('mean_steps', 0)}, mean {base.get('mean_seconds', 0)} s",
+        f"- resolved: {_shown(base, 'resolved')} ({_shown(base, 'pass_rate', '{:.1%}')})",
+        f"- emitted a valid tool call: {_shown(base, 'valid_tool_call')} "
+        f"({_shown(base, 'valid_rate', '{:.1%}')})",
+        f"- stopped: {_shown(base, 'stopped')} ({_shown(base, 'stop_rate', '{:.1%}')})",
+        f"- mean steps {_shown(base, 'mean_steps')}, mean {_shown(base, 'mean_seconds')} s",
         f"- sample reply: `{_sample(args.base, 'text')}`",
         f"- 64-token probe: {sum(1 for row in _rows('base-probe') if row.get('resolved'))} "
         f"resolved of {len(_rows('base-probe'))}",
@@ -165,11 +177,11 @@ def main() -> None:
         "## Distillation trajectories (stronger local model)",
         "",
         f"- trajectories: {distill.get('total', 0)}",
-        f"- resolved: {distill.get('resolved', 0)} ({distill.get('pass_rate', 0):.1%})",
-        f"- emitted a valid tool call: {distill.get('valid_tool_call', 0)} "
-        f"({distill.get('valid_rate', 0):.1%})",
-        f"- stopped: {distill.get('stopped', 0)} ({distill.get('stop_rate', 0):.1%})",
-        f"- mean steps {distill.get('mean_steps', 0)}, mean {distill.get('mean_seconds', 0)} s",
+        f"- resolved: {_shown(distill, 'resolved')} ({_shown(distill, 'pass_rate', '{:.1%}')})",
+        f"- emitted a valid tool call: {_shown(distill, 'valid_tool_call')} "
+        f"({_shown(distill, 'valid_rate', '{:.1%}')})",
+        f"- stopped: {_shown(distill, 'stopped')} ({_shown(distill, 'stop_rate', '{:.1%}')})",
+        f"- mean steps {_shown(distill, 'mean_steps')}, mean {_shown(distill, 'mean_seconds')} s",
         f"- sample call: `{_sample(args.distill, 'tool')}`",
         "",
         "| family | rollouts | resolved | rate |",
@@ -178,16 +190,16 @@ def main() -> None:
         "",
         "## SFT bin",
         "",
-        f"- tokens: {meta.get('tokens', 0)}",
-        f"- supervised tokens: {meta.get('supervised_tokens', 0)} "
-        f"({meta.get('supervised_fraction', 0):.2%})",
-        f"- documents: {meta.get('documents', 0)}",
+        f"- tokens: {_shown(meta, 'tokens')}",
+        f"- supervised tokens: {_shown(meta, 'supervised_tokens')} "
+        f"({_shown(meta, 'supervised_fraction', '{:.2%}')})",
+        f"- documents: {_shown(meta, 'documents')}",
         f"- source: {meta.get('label')} (distillation={meta.get('distillation')}), "
         f"teacher {meta.get('teacher')}",
-        f"- held-out tokens: {meta.get('heldout_tokens', 0)} from "
-        f"{meta.get('heldout_documents', 0)} trajectories",
+        f"- held-out tokens: {_shown(meta, 'heldout_tokens')} from "
+        f"{_shown(meta, 'heldout_documents')} trajectories",
         f"- tokenizer sha256: {meta.get('tokenizer_sha', '')}",
-        f"- train.bin size: {(ROOT / 'data-agentic' / 'train.bin').stat().st_size if (ROOT / 'data-agentic' / 'train.bin').exists() else 0} bytes",
+        f"- train.bin size: {train_bin_size} bytes",
         f"- target gap: 200,000,000 planned tokens vs {meta.get('tokens', 0)} here; "
         f"this is a pilot corpus, not the stage-3 budget",
         "",
@@ -201,7 +213,19 @@ def main() -> None:
     ]
     lines.extend(_isolation())
     args.out.write_text("\n".join(lines) + "\n")
-    print(json.dumps({"base": base, "distill": distill, "sft": {k: meta.get(k) for k in ("tokens", "supervised_fraction", "documents", "heldout_tokens")}}, indent=1))
+    print(
+        json.dumps(
+            {
+                "base": base,
+                "distill": distill,
+                "sft": {
+                    k: meta.get(k)
+                    for k in ("tokens", "supervised_fraction", "documents", "heldout_tokens")
+                },
+            },
+            indent=1,
+        )
+    )
 
 
 if __name__ == "__main__":

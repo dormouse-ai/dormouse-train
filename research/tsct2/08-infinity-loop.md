@@ -57,7 +57,7 @@ converge early and pay nothing, hard tokens pay until the residual is small.
   optimizer step, which is the precondition for contraction.
 - `tools/jacobian_norm.py` - the measuring instrument, forward-only because the backward
   through the KDA scan is non-finite even where the training loss stays finite.
-- `configs/train_tsct_spectral.toml` - the run that tests whether the cap moves `||J||`
+- `configs/archive/train_tsct_spectral.toml` - the run that tests whether the cap moves `||J||`
   below one on a real checkpoint.
 
 ### What comes next

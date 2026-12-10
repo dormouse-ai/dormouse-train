@@ -87,9 +87,7 @@ def main() -> None:
     counts = tuple(int(part) for part in args.passes.split(",") if part)
     extend(model, max(counts))
     device = torch.device(
-        ("cuda" if torch.cuda.is_available() else "cpu")
-        if args.device == "auto"
-        else args.device
+        ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
     )
     model = model.to(device)
 

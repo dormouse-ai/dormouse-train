@@ -21,6 +21,6 @@ data-agentic-old/
 data-agentic-clean/
 data-agentic-special/
 data-chat/
-data-merged/*.bin
-data-merged/*.json
-data-merged/*.jsonl
+#: The merged chat corpus is tracked: it is one point two megabytes, it is what the
+#: adapter config points at, and three tests validate that config. A clone without it
+#: could not validate the configuration the demo runs.

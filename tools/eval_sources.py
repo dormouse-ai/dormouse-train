@@ -6,7 +6,7 @@ without re-downloading anything. A source whose loss sits far above the others i
 part of the mixture; a source far below is padding the average.
 
     python tools/eval_sources.py --ckpt runs/flagship_100m_v2mix/ckpt.pt \
-        --config configs/train_100m_v2mix.toml
+        --config configs/archive/train_100m_v2mix.toml
 """
 
 from __future__ import annotations

@@ -18,6 +18,7 @@ from dormouse_train.data.manifest import check_manifest
 from dormouse_train.data.sft import SFTBin
 from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from dormouse_train.model.model import DormouseModel
+from dormouse_train.preflight import preflight
 from dormouse_train.train.checkpoint import FILENAME, load
 from dormouse_train.train.trainer import Trainer
 
@@ -32,6 +33,16 @@ def _parser() -> argparse.ArgumentParser:
     for name in ("plan", "smoke", "doctor"):
         command = commands.add_parser(name)
         command.add_argument("--config", type=Path, required=True)
+    confirm = commands.add_parser("preflight")
+    confirm.add_argument("--config", type=Path, required=True)
+    confirm.add_argument(
+        "--yes", action="store_true", help="skip the prompt; the block still prints and journals"
+    )
+    confirm.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="proceed on a dirty tree; the dirty list is journalled with the block",
+    )
     train = commands.add_parser("train")
     train.add_argument("--config", type=Path, required=True)
     train.add_argument("--steps", type=int, default=None, help="absolute step budget")
@@ -139,6 +150,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"stale: no step for {report.age_s:.0f}s (limit {report.stale_after:.0f}s)")
             return 1
         return 0
+    if args.command == "preflight":
+        return preflight(args.config, yes=args.yes, allow_dirty=args.allow_dirty)
     config = load_config(args.config)
     if args.command == "plan":
         print(json.dumps(dataclasses.asdict(config), default=str, indent=2))

@@ -21,24 +21,28 @@ jobs:
         with:
           enable-cache: true
 
-      # The engine depends on two sibling repositories. `dormouse-core` is public and installs
-      # from a tag; `dormouse-kernels` is private and needs a token secret. When the secret is
-      # absent the kernels stay out and the paths that need them skip, which is what a machine
-      # without Triton sees.
+      # The engine depends on two sibling repositories, and `uv.lock` records both as editable
+      # path sources. A frozen install needs `dormouse-core` on disk at the tag the lock was
+      # resolved against, so CI clones it next to the checkout instead of rewriting the manifest.
+      # `dormouse-kernels` is private and not installed by the frozen sync: with the token it
+      # comes from the pinned tag, and without it the kernels tests skip, which is what a
+      # machine without Triton sees.
       #
-      # Everything below runs inside the project venv that `uv sync` creates. The previous
-      # version installed the siblings into the system interpreter with `uv pip install
-      # --system`, which the runner refuses as externally managed, so the job failed before it
-      # reached a single test.
+      # Everything below runs inside the project venv that `uv sync --frozen` creates, from the
+      # versions `uv.lock` pins.
+      - name: siblings
+        run: |
+          if [ -d ../core/.git ]; then
+            git -C ../core fetch --depth 1 origin refs/tags/v0.1.0
+            git -C ../core checkout --detach FETCH_HEAD
+          else
+            git clone --depth 1 --branch v0.1.0 https://github.com/dormouse-ai/dormouse-core ../core
+          fi
       - name: install
         env:
           KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
         run: |
-          # CI has no sibling checkouts. The dependencies stay declared; only their path sources
-          # are replaced by the tags, so `uv sync` resolves them like any other package.
-          sed -i '/dormouse-core = { path/d; /dormouse-kernels = { path/d' pyproject.toml
-          uv add --no-sync "dormouse-core @ git+https://github.com/dormouse-ai/dormouse-core@v0.1.0"
-          uv sync --extra dev --no-install-package dormouse-kernels
+          uv sync --frozen --extra dev --no-install-package dormouse-kernels
           if [ -n "${KERNELS_TOKEN}" ]; then
             uv pip install "git+https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels@v0.1.0"
           else
@@ -78,17 +82,23 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+      - name: siblings
+        run: |
+          if [ -d ../core/.git ]; then
+            git -C ../core fetch --depth 1 origin refs/tags/v0.1.0
+            git -C ../core checkout --detach FETCH_HEAD
+          else
+            git clone --depth 1 --branch v0.1.0 https://github.com/dormouse-ai/dormouse-core ../core
+          fi
       - name: install
         env:
           KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
         run: |
-          # CI has no sibling checkouts. The dependencies stay declared; only their path sources
-          # are replaced by the tags, so `uv sync` resolves them like any other package.
-          sed -i '/dormouse-core = { path/d; /dormouse-kernels = { path/d' pyproject.toml
-          uv add --no-sync "dormouse-core @ git+https://github.com/dormouse-ai/dormouse-core@v0.1.0"
-          uv sync --extra dev --no-install-package dormouse-kernels
+          uv sync --frozen --extra dev --no-install-package dormouse-kernels
           if [ -n "${KERNELS_TOKEN}" ]; then
             uv pip install "git+https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels@v0.1.0"
+          else
+            echo "KERNELS_TOKEN absent: the kernels-backed tests will skip"
           fi
       - name: gpu tests
         run: uv run python -m pytest tests -m gpu

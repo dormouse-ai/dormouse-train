@@ -36,16 +36,20 @@ from . import lowbit_mm, packed, scalars
 __all__ = [
     "NativeTernaryLinear",
     "cached_ternarized",
+    "current_width",
     "deferred_scale",
     "native_ternarize",
     "note_ste_backward",
     "prepare",
+    "refresh_scales",
     "scale_for_rms",
     "scale_grads",
     "set_code_cache",
+    "set_width",
     "take_ste_backward",
     "ternarized",
     "ternary_codes",
+    "width_quantized",
 ]
 
 #: Straight-through backwards issued since the last read; zeroed by `take_ste_backward`.
@@ -63,6 +67,23 @@ _deferred = False
 #: Decision boundary for the ternary code. `absmean` is BitNet's, `gaussian` is the
 #: MSE-optimal boundary for a Gaussian weight, measured at +1.5 dB SQNR on our matrices.
 _THRESHOLD_MODE = "absmean"
+
+#: The width an annealed body reads. `2` is the shipped ternary arm and the default, so a
+#: model without a schedule is unchanged; `3` and `4` read the uniform per-row code.
+_width = 2
+
+
+def set_width(bits: int) -> None:
+    """Set the weight width every ternarised projection reads; refuse a width we cannot read."""
+    global _width
+    if bits not in (2, 3, 4):
+        raise ValueError(f"weight width {bits} is not 2, 3 or 4")
+    _width = bits
+
+
+def current_width() -> int:
+    """Return the width in force, so a journal can prove which one ran."""
+    return _width
 
 
 def _threshold(shadow: torch.Tensor) -> torch.Tensor:
@@ -171,6 +192,70 @@ def ternary_codes(shadow: torch.Tensor) -> torch.Tensor:
 def ternarized(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     """Return the only forward read of a ternarised matrix: `scale·{-1,0,+1}`."""
     return cast("torch.Tensor", _TernarySTE.apply(shadow, scale, ternary_codes(shadow)))
+
+
+class _WidthSTE(torch.autograd.Function):
+    """Forward a wider uniform code; straight-through to the shadow.
+
+    The 3- and 4-bit reads cannot pass through `_TernarySTE`, whose alphabet is three
+    levels; they get the same contract in their own node. The backward reports itself to
+    the same counter, so a width change that quietly detaches the shadow is a missing
+    `ternary_ste_bwd` report instead of a silent stop.
+    """
+
+    @staticmethod
+    def forward(shadow: torch.Tensor, code: torch.Tensor, step: torch.Tensor) -> torch.Tensor:
+        """Return `code·step`; the fp32 shadow itself reaches no GEMM."""
+        return code * step
+
+    @staticmethod
+    def setup_context(ctx: Any, inputs: tuple[Any, ...], output: Any) -> None:
+        """Save nothing: the shadow receives the incoming gradient unchanged."""
+
+    @staticmethod
+    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None]:
+        """Pass `grad` to the shadow, the straight-through estimator at every width."""
+        note_ste_backward()
+        return grad, None, None
+
+
+def _uniform_codes(shadow: torch.Tensor, bits: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the per-row symmetric uniform code and step for `bits` bits."""
+    qmax = (1 << (bits - 1)) - 1
+    rows = shadow.detach().reshape(-1, shadow.shape[-1])
+    step = rows.abs().mean(dim=1, keepdim=True).clamp_min(scalars.scalar(1e-8, shadow)) / qmax
+    code = (rows / step).round().clamp(-qmax, qmax)
+    return code.reshape(shadow.shape), step.reshape(*shadow.shape[:-1], 1)
+
+
+def width_quantized(shadow: torch.Tensor, bits: int) -> torch.Tensor:
+    """Return the `bits`-wide read of a shadow, with a straight-through backward.
+
+    Four and three bits read a per-row absmean step and symmetric uniform levels; the
+    three-level alphabet cannot express either grid. Two bits is the shipped ternary
+    read and stays in `ternarized`, where the learnable scale lives.
+    """
+    if bits == 2:
+        raise ValueError("width_quantized is the 3- and 4-bit read; two bits is ternarized")
+    code, step = _uniform_codes(shadow, bits)
+    return cast("torch.Tensor", _WidthSTE.apply(shadow, code, step))
+
+
+def refresh_scales(model: nn.Module) -> int:
+    """Re-derive every ternary layer's learnable scale from its shadow; return the count.
+
+    A width change re-reads the shadow with a new alphabet, so the scale fitted to the
+    previous read no longer matches. `scale_for_rms` is the same rule that initialises the
+    ternary arm: it makes the read's RMS the shadow's, which is what the tail needs at the
+    moment it takes over.
+    """
+    count = 0
+    with torch.no_grad():
+        for module in model.modules():
+            if isinstance(module, NativeTernaryLinear):
+                module.scale.copy_(scale_for_rms(module.weight))
+                count += 1
+    return count
 
 
 def set_code_cache(enabled: bool) -> None:
@@ -380,6 +465,12 @@ class NativeTernaryLinear(nn.Linear):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Run `nn.Linear`'s contract on the ternary code, never on the fp32 shadow."""
+        if _width != 2:
+            #: The packed and low-bit kernels read the two-bit alphabet, so an annealed
+            #: width takes the dense projection over its own code.
+            wide = width_quantized(self.weight, _width)
+            read = wide if wide.dtype == x.dtype else wide.to(x.dtype)
+            return functional.linear(x, read, self.bias)
         if packed.enabled_for(x):
             return packed.ternary_matmul(
                 x, packed.ternary_codes(self, "weight", self.weight), self.scale

@@ -41,9 +41,7 @@ def test_full_gates_are_exactly_the_reference() -> None:
     assert model.selfcost is not None
     with torch.no_grad():
         model.selfcost.logits.fill_(40.0)
-        model.loss(
-            torch.randint(0, 128, (1, 16)), torch.randint(0, 128, (1, 16))
-        )
+        model.loss(torch.randint(0, 128, (1, 16)), torch.randint(0, 128, (1, 16)))
     assert float(model.selfcost.expected_cost()) == 0.0
 
 
@@ -57,9 +55,7 @@ def test_parameter_term_is_charged_once_and_passes_are_half_price() -> None:
     assert abs(cost.reference_cost - expected_reference) < 1e-6
     with torch.no_grad():
         cost.logits.fill_(-40.0)
-        model.loss(
-            torch.randint(0, 128, (1, 16)), torch.randint(0, 128, (1, 16))
-        )
+        model.loss(torch.randint(0, 128, (1, 16)), torch.randint(0, 128, (1, 16)))
     #: One stem block by one pass: params[0] + 0.5 * 1 * flops[0].
     floor = cost.params[0] + 0.5 * cost.flops[0]
     assert abs(float(cost.expected_cost()) - (floor / cost.reference_cost - 1.0)) < 1e-6

@@ -38,9 +38,9 @@ run_arm() {
   return 1
 }
 
-run_arm p1 configs/packed_p1.toml "$STEPS"
-run_arm p2 configs/packed_p2.toml "$STEPS"
-run_arm p3 configs/packed_p3.toml "$STEPS"
-run_arm b8 configs/packed_b8.toml "$CONTROL_STEPS"
-run_arm b16 configs/packed_b16.toml "$CONTROL_STEPS"
-run_arm p2graph configs/packed_p2graph.toml "$GRAPH_STEPS"
+run_arm p1 configs/archive/packed_p1.toml "$STEPS"
+run_arm p2 configs/archive/packed_p2.toml "$STEPS"
+run_arm p3 configs/archive/packed_p3.toml "$STEPS"
+run_arm b8 configs/archive/packed_b8.toml "$CONTROL_STEPS"
+run_arm b16 configs/archive/packed_b16.toml "$CONTROL_STEPS"
+run_arm p2graph configs/archive/packed_p2graph.toml "$GRAPH_STEPS"

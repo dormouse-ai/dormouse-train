@@ -294,7 +294,9 @@ def _state(
     module: Any, key: str, c: int, device: torch.device | None = None
 ) -> tuple[torch.Tensor, torch.Tensor, list[bool]]:
     """`([shift, inv], row amax bits, [seeded])` for one call site, kept on the module."""
-    slots = module.__dict__.setdefault("_fp4_shift", {})
+    slots: dict[str, tuple[torch.Tensor, torch.Tensor, list[bool]]] = module.__dict__.setdefault(
+        "_fp4_shift", {}
+    )
     entry = slots.get(key)
     if entry is None:
         device = torch.device("cuda") if device is None else device

@@ -9,7 +9,7 @@ layer group at a time as ternary (the BitNet rule: `round(w / mean|w|)`) and rep
 damage. Nothing is trained and no weights are changed on disk.
 
     python tools/sensitivity.py --ckpt runs/flagship_100m_v2mix/ckpt.pt \
-        --config configs/train_100m_v2mix.toml --tokens 1024
+        --config configs/archive/train_100m_v2mix.toml --tokens 1024
 """
 
 from __future__ import annotations

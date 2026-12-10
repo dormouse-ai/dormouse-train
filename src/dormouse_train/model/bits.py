@@ -15,7 +15,7 @@ The accounting is deliberately conservative:
 * norms, gates and biases stay at 16 bits;
 * `scale_overhead` covers per-group fp16 scales and container headers.
 
-    python -m dormouse_train.model.bits configs/train_100m_tsct.toml
+    python -m dormouse_train.model.bits configs/archive/train_100m_tsct.toml
 """
 
 from __future__ import annotations
@@ -25,7 +25,21 @@ from typing import Any
 
 from torch import nn
 
-__all__ = ["Buckets", "bits_per_parameter", "buckets_of", "file_size_mb"]
+__all__ = [
+    "Buckets",
+    "bits_per_parameter",
+    "buckets_of",
+    "file_size_mb",
+    "weight_bits_for",
+]
+
+#: Matrix weights stored at the policy's width; a dense body is 16-bit.
+WEIGHT_BITS = {"ternary_native": 2, "int4_native": 4}
+
+
+def weight_bits_for(weight_qat: str | None) -> int:
+    """Stored bits per matrix weight for a `weight_qat` policy; dense is 16."""
+    return 16 if weight_qat is None else WEIGHT_BITS.get(weight_qat, 16)
 
 
 @dataclass(frozen=True)

@@ -19,6 +19,44 @@ from pathlib import Path
 __all__ = ["main"]
 
 
+def _cmdline(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode()
+    except OSError:
+        return ""
+
+
+def _is_trainer(pid: int) -> bool:
+    """Whether `pid` runs a dormouse trainer entry point, not a pid the kernel reused.
+
+    The command line is the cheap first check; `_start_time` is the identity that is
+    re-read before the signal, because argv can be inherited or faked.
+    """
+    words = _cmdline(pid).split()
+    for index, word in enumerate(words):
+        if Path(word).name in {"dorm", "dorm-train"}:
+            return True
+        if (
+            word == "-m"
+            and index + 1 < len(words)
+            and words[index + 1].split(".")[0] == "dormouse_train"
+        ):
+            return True
+        #: `python …/src/dormouse_train/cli.py train`
+        if Path(word).name == "cli.py" and "dormouse_train" in Path(word).parts:
+            return True
+    return False
+
+
+def _start_time(pid: int) -> str | None:
+    """The kernel's start time for `pid` (field 22), which changes when a pid is reused."""
+    try:
+        after_name = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+    return after_name[19] if len(after_name) > 19 else None
+
+
 def tokens_at(step: int, per_step: int) -> int:
     """Tokens seen after `step` steps."""
     return step * per_step
@@ -38,12 +76,43 @@ def main(argv: list[str] | None = None) -> int:
     if not journal.exists():
         print(f"no journal at {journal}", file=sys.stderr)
         return 2
+    if not Path(f"/proc/{args.pid}").exists():
+        print(f"the training process {args.pid} is gone", file=sys.stderr)
+        return 1
+    #: A pid is not an identity: the target may have exited and the kernel handed its
+    #: number to an unrelated process, which would then receive SIGTERM. Refusing to
+    #: signal anything that does not name a trainer is the only safe default.
+    if not _is_trainer(args.pid):
+        print(
+            f"pid {args.pid} is not a dormouse trainer "
+            f"({_cmdline(args.pid).strip()[:120] or 'no command line'}): refusing to signal "
+            f"it. The start time recorded at launch is the identity, not the pid",
+            file=sys.stderr,
+        )
+        return 2
+    started = _start_time(args.pid)
+    if started is None:
+        print(f"cannot read the start time of pid {args.pid}", file=sys.stderr)
+        return 1
     requested_at = 0.0
     target_step = args.tokens // args.per_step
     print(f"stop at step {target_step} ({args.tokens / 1e9:.2f}B tokens)", flush=True)
     while True:
         if not Path(f"/proc/{args.pid}").exists():
             print("the training process is gone before the budget", file=sys.stderr)
+            return 1
+        if _start_time(args.pid) != started:
+            print(
+                f"pid {args.pid} now belongs to a different process (start time changed): "
+                "refusing to signal it",
+                file=sys.stderr,
+            )
+            return 1
+        if not _is_trainer(args.pid):
+            print(
+                f"pid {args.pid} no longer runs a trainer: refusing to signal it",
+                file=sys.stderr,
+            )
             return 1
         step = 0
         try:

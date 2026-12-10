@@ -30,18 +30,19 @@ from ..data.bin import TokenBin
 from ..data.replay import ReplayMix
 from ..data.sft import SFTBin
 from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
-from ..model import lowbit_mm
+from ..model import lowbit_mm, quant
 from ..model.block import Block
 from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
-from .checkpoint import FILENAME, copy_atomic, corpus_stamp, load, rng_state, save
+from .checkpoint import FILENAME, corpus_stamp, load, rng_state, save, warm_start
+from .code_identity import code_identity
 from .ema import WeightAverage
 from .gate import BaseGate
 from .gradclip import PerParamClip
 from .graph import GraphStep
 from .resume import preflight, restore
-from .schedule import lr_at
+from .schedule import bits_at, lr_at, parse_bits_schedule
 from .step import train_step
 from .wiring import wire
 
@@ -77,6 +78,9 @@ class Trainer:
         resume: bool = False,
         reset_optimizer: bool = False,
         init_from: str | Path | None = None,
+        config_path: str | Path | None = None,
+        allow_code_drift: bool = False,
+        allow_row_cap_drift: bool = False,
     ) -> None:
         """Bind one config; `steps` overrides the budget, `resume` continues `ckpt.pt`.
 
@@ -115,6 +119,12 @@ class Trainer:
         self.steps = steps
         self.resume = resume
         self.init_from = init_from
+        #: The file the parsed config came from; None when a test or caller built one.
+        self.config_path = config_path
+        #: Explicit escapes for a checkpoint written by a different tree or a table whose
+        #: row median moved; both are refusals by default and named in the journal.
+        self.allow_code_drift = allow_code_drift
+        self.allow_row_cap_drift = allow_row_cap_drift
         #: Filled by `build()`; `run` is the caller that also steps them.
         self.model: DormouseModel | None = None
         self.optimizer: torch.optim.Optimizer | None = None
@@ -151,6 +161,9 @@ class Trainer:
         lowbit_mm.set_mode(config.model.lowbit_mode)
         lowbit_mm.set_backward(config.model.lowbit_backward)
         lowbit_mm.set_stats(lowbit_mm.enabled())
+        #: The annealed width is a process global like the arithmetic mode: a second run in
+        #: one process must not inherit the first one's step width.
+        quant.set_width(2)
         torch.manual_seed(config.train.seed)
         model = DormouseModel(
             config.model,
@@ -172,7 +185,7 @@ class Trainer:
         model.prepare_keystore(config.train.batch * config.train.pack_docs, config.model.seq_len)
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
-            model.load_state_dict(load(initial).model)
+            warm_start(model, load(initial, allow_code_drift=self.allow_code_drift).model)
         if config.train.grad_checkpoint:
             #: A checkpointed block rebuilds its forward graph in the backward. A cached
             #: ternary code is a tensor the first forward built and the recompute would
@@ -231,6 +244,20 @@ class Trainer:
                 f"the budget is {total} steps",
                 "raise train.tokens above one step's token count, or pass --steps",
             )
+        schedule = (
+            parse_bits_schedule(config.model.weight_bits_schedule)
+            if config.model.weight_bits_schedule
+            else ()
+        )
+        if schedule and bits_at(schedule, total - 1, total) != 2:
+            #: The ternary tail rounds to zero steps at this budget. A schedule that never
+            #: reaches ternary is a failure, not a configuration: refuse before step 0.
+            raise LoudError(
+                f"weight_bits_schedule {config.model.weight_bits_schedule!r} never reaches "
+                f"ternary in {total} steps",
+                "the ternary tail rounds to zero steps: lengthen the run, or move the last "
+                "boundary earlier",
+            )
         out = config.train.out
         out.mkdir(parents=True, exist_ok=True)
         journal = Journal.open(out / "run.jsonl")
@@ -260,9 +287,9 @@ class Trainer:
             #: The file anchor is known before the first step: the quantised artifact is a
             #: function of the built modules, not of the weights. The memory anchor needs
             #: one real step, so it is set below.
-            from ..model.bits import buckets_of, file_size_mb
+            from ..model.bits import buckets_of, file_size_mb, weight_bits_for
 
-            weight_bits = {"ternary_native": 2, "int4_native": 4}.get(config.model.weight_qat, 16)
+            weight_bits = weight_bits_for(config.model.weight_qat)
             model.selfcost.set_cost(
                 file_mb=file_size_mb(
                     buckets_of(model),
@@ -288,6 +315,8 @@ class Trainer:
                 journal=journal,
                 device=self.device,
                 reset_optimizer=self.reset_optimizer,
+                allow_code_drift=self.allow_code_drift,
+                allow_row_cap_drift=self.allow_row_cap_drift,
             )
 
         #: The base held-out gate is armed before the first step, so its baseline is the
@@ -326,9 +355,9 @@ class Trainer:
                 target=config.model.loop_spectral,
             )
         if config.train.max_file_mb:
-            from ..model.bits import buckets_of, file_size_mb
+            from ..model.bits import buckets_of, file_size_mb, weight_bits_for
 
-            weight_bits = {"ternary_native": 2, "int4_native": 4}.get(config.model.weight_qat, 16)
+            weight_bits = weight_bits_for(config.model.weight_qat)
             size = file_size_mb(
                 buckets_of(model),
                 weight_bits=weight_bits,
@@ -342,6 +371,16 @@ class Trainer:
                     "budget; a design that misses the budget is wrong before training starts",
                 )
         counters = wire(config, model, engine=engine, clip=clip, device=self.device)
+        ternary_weights = config.model.weight_qat == "ternary_native"
+        if config.train.grad_checkpoint or not ternary_weights:
+            #: The counter must follow the mechanism, not the other way round. The wiring
+            #: enables `code_cache` for every run, but the cache is off under
+            #: `grad_checkpoint` (above) and a non-ternary model builds no ternary codes at
+            #: all. Leaving the counter enabled then fails the run's own report check with
+            #: "enabled but never reported" - a mechanism the trainer disabled while the
+            #: journal still claimed to watch it.
+            counters.enabled.discard("code_cache")
+            counters.required.pop("code_cache", None)
         if bound is not None:
             #: The bound returned a count and nothing read it: a configured mechanism with
             #: no report is indistinguishable from an inert one. `checked` is the proof it
@@ -354,8 +393,15 @@ class Trainer:
         #: Identity of the token stream, taken once, journalled and checkpointed. A rebuild in
         #: place keeps the path and changes every window, so a path is not an identity.
         corpus = corpus_stamp(config.data.train)
+        #: The code that is running, before any step: a checkpoint whose tree hash is not
+        #: in a commit cannot be reproduced from the repository, and this run's tree was a
+        #: hand-assembled hybrid.
+        identity = code_identity(config, config_path=self.config_path, device=str(self.device))
         journal.write(
             "start",
+            git_head=identity["git"]["head"],
+            git_dirty=[row["path"] for row in identity["git"]["dirty_tracked"]],
+            config_sha=identity["config"]["sha256"] or identity["config"]["canonical_sha256"],
             tokens=config.train.tokens,
             corpus=corpus,
             batch=config.train.batch,
@@ -374,12 +420,19 @@ class Trainer:
             torch_compile=config.train.torch_compile,
             cuda_graph=config.train.cuda_graph,
             init_from=None if initial is None else str(initial),
+            weight_bits_schedule=config.model.weight_bits_schedule or None,
             #: From the built model, not the config dict: a field the builder ignored
             #: reads as zero here instead of pretending the run had the mechanism.
             mtp_tokens=model.mtp_tokens,
             mtp_mode=model.mtp.mode if model.mtp_tokens else None,
             mtp_weights=list(model.mtp.normalized) if model.mtp_tokens else None,
         )
+        journal.write("code_identity", **identity)
+        self.code = {
+            "tree_sha256": identity["tree"]["sha256"],
+            "head": identity["git"]["head"],
+            "dirty": bool(identity["git"]["dirty_tracked"]),
+        }
 
         graph = None
         if config.train.cuda_graph:
@@ -421,11 +474,13 @@ class Trainer:
                     train_bin,
                     TokenBin(config.data.replay, config.data.dtype),
                     config.data.replay_fraction,
+                    counters=counters,
                 )
             counters.enable(
                 "sft_mask",
                 counter="sft_tokens",
-                why="the loss covers assistant turns only",
+                why="the loss is the mean over scored targets: assistant turns, plus the "
+                "replay rows when the mix is on",
             )
         else:
             train_bin = TokenBin(config.data.train, config.data.dtype)
@@ -453,6 +508,7 @@ class Trainer:
                     step=step,
                     config=config,
                     corpus=corpus,
+                    code=getattr(self, "code", None),
                     average=(average.state() if average is not None and average.updates else None),
                     clip=(clip.state() if clip is not None else None),
                     rng=rng_state(),
@@ -468,6 +524,23 @@ class Trainer:
                     )
                 )
             model.set_loop_progress(step / total)
+            step_width: int | None = None
+            if schedule:
+                step_width = bits_at(schedule, step, total)
+                if step_width != quant.current_width():
+                    quant.set_width(step_width)
+                    if step_width == 2:
+                        #: The tail re-reads the shadow with the ternary alphabet; refit the
+                        #: scale that alphabet multiplies, from the shadow the wider phase
+                        #: left, so the first ternary step is not judged against a stale one.
+                        quant.refresh_scales(model)
+                key = f"weight_bits_{step_width}"
+                if key not in counters.enabled:
+                    counters.enable(
+                        key,
+                        why=f"the schedule read {step_width}-bit weights at some step",
+                    )
+                counters.count(key)
             fraction = lr_at(
                 step,
                 total,
@@ -605,6 +678,7 @@ class Trainer:
                 loss=round(result.loss, 6),
                 grad_norm=round(result.grad_norm, 6),
                 lr=lr,
+                weight_bits=step_width,
                 step_s=round(step_s, 4),
                 tok_s=round(result.tokens / step_s, 1),
                 tokens=result.tokens,
@@ -703,7 +777,7 @@ class Trainer:
                     reset_alpha_clamped(model)
 
                 memory = None
-                gate = None
+                mlp_gate = None
                 if config.model.memory_ffn_rows:
                     #: Cumulative over the run: the collapse question is about what the
                     #: trained model has been selecting, not one eval batch.
@@ -725,7 +799,7 @@ class Trainer:
                     if gates:
                         hist = sum((gate.gate_hist for gate in gates[1:]), gates[0].gate_hist)
                         count = sum(gate.gate_count for gate in gates)
-                        gate = gate_stats(hist, count)
+                        mlp_gate = gate_stats(hist, count)
                 #: The projection share of the step. The numerator is the low-bit calls'
                 #: own forward FLOPs; a checkpointed segment runs its forward twice (the
                 #: replay is the second), so the raw count is halved before dividing by
@@ -747,11 +821,9 @@ class Trainer:
                 if model.selfcost is not None:
                     #: Re-read the measured anchors at the eval boundary. File cannot move
                     #: without a structural delete; memory is the run's peak so far.
-                    from ..model.bits import buckets_of, file_size_mb
+                    from ..model.bits import buckets_of, file_size_mb, weight_bits_for
 
-                    weight_bits = {"ternary_native": 2, "int4_native": 4}.get(
-                        config.model.weight_qat, 16
-                    )
+                    weight_bits = weight_bits_for(config.model.weight_qat)
                     model.selfcost.set_cost(
                         mem_mb=(
                             torch.cuda.max_memory_allocated(self.device) / 2**20
@@ -799,7 +871,7 @@ class Trainer:
                         else None
                     ),
                     memory=memory,
-                    gate=gate,
+                    gate=mlp_gate,
                     keystore=eval_store,
                 )
             if (
@@ -812,24 +884,27 @@ class Trainer:
                 measured = calibrate_lipschitz(model, config.model.loop_lipschitz, self.device)
                 journal.write("lipschitz", step=done, measured=round(measured, 4))
             if done % config.train.ckpt_every == 0 or done == total:
-                saved = save(
+                save(
                     checkpoint_path,
                     model=model,
                     optimizer=optimizer,
                     step=done,
                     config=config,
                     corpus=corpus,
+                    code=getattr(self, "code", None),
                     average=(average.state() if average is not None and average.updates else None),
                     clip=(clip.state() if clip is not None else None),
                     rng=rng_state(),
-                )
-                if os.environ.get("DORMOUSE_CKPT_COPY", ""):
                     #: One file is all a resume needs; a pass curve at intermediate steps
                     #: needs the artifact, not the final weights. Env-gated so an ordinary
-                    #: run pays no disk for copies nobody measured.
-                    #: Copy to a temp name and rename: a curve reader that opens the
-                    #: final name must never see a half-written artifact.
-                    copy_atomic(saved, out / f"ckpt_step{done}.pt")
+                    #: run pays no disk for copies nobody measured. The save writes it
+                    #: under its own lock, so a copy can never hold another save's step.
+                    copy_to=(
+                        out / f"ckpt_step{done}.pt"
+                        if os.environ.get("DORMOUSE_CKPT_COPY", "")
+                        else None
+                    ),
+                )
         body = sum(
             parameter.numel()
             for name, parameter in model.named_parameters()

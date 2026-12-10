@@ -31,7 +31,7 @@ def main() -> None:
         resolved = sum(int(row["resolved"]) for row in rows)
         any_task = sum(1 for values in by_task.values() if any(row["resolved"] for row in values))
         per_family: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
-        for task, values in by_task.items():
+        for _task, values in by_task.items():
             family = values[0]["family"]
             stats = per_family[family]
             stats[0] += 1
@@ -39,8 +39,10 @@ def main() -> None:
             stats[2] += len(values)
             stats[3] += int(sum(int(row["resolved"]) for row in values))
         print(f"\n== {path} ==")
-        print(f"tasks {tasks}  episodes {episodes}  resolved episodes {resolved} "
-              f"({resolved / max(1, episodes):.1%})")
+        print(
+            f"tasks {tasks}  episodes {episodes}  resolved episodes {resolved} "
+            f"({resolved / max(1, episodes):.1%})"
+        )
         print(f"tasks with >=1 resolved {any_task}/{tasks} = {any_task / max(1, tasks):.1%}")
         print("family      tasks  pass_any  episodes  resolved_ep")
         for family, (count, any_ok, eps, ok) in sorted(per_family.items()):

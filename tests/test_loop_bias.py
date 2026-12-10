@@ -41,7 +41,12 @@ def tiny_config(out: Path) -> Config:
     """A config with the loop on and no files behind it."""
     return Config(
         model=ModelConfig(**SMALL),  # type: ignore[arg-type]
-        data=DataConfig(train=Path("train.bin"), heldout=Path("heldout.bin"), tokenizer=Path("t")),
+        data=DataConfig(
+            train=Path("train.bin"),
+            heldout=Path("heldout.bin"),
+            tokenizer=Path("t"),
+            dtype="uint16",
+        ),
         train=TrainConfig(
             tokens=1000,
             batch=1,

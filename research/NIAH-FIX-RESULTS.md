@@ -53,7 +53,7 @@ its training range (0.02-0.45) never placed the fact there, so it has no local r
 
 Pilot state: 2 KDA x 8 heads x 64 x 64 x 4 B = 256 KiB. The plan's 2 MB is the 18L
 target (14 x 9 x 64 x 64 x 4 B); 8 MB is 4x that, and on the pilot 4x is 1 MiB via
-`head_dim=128` (`configs/long256k_state4x.toml`). Arm B trains 1,200 steps at 2k from
+`head_dim=128` (`configs/archive/long256k_state4x.toml`). Arm B trains 1,200 steps at 2k from
 the base with every non-attention tensor loaded and 44 attention/loop tensors dropped
 and reported. Loss and 2k NIAH are in the run log; the state path is unchanged
 qualitatively (same decay, same single-seam erasure).

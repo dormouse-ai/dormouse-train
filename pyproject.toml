@@ -23,13 +23,23 @@ dorm-train = "dormouse_train.cli:main"
 
 [project.optional-dependencies]
 dev = [
+  "datasets>=5.2",
+  # A developer install must run `mypy` and the kernel tests, so the kernel package belongs in
+  # `dev`. The `kernels` extra stays the runtime-only opt-in for an install that does no
+  # typechecking; it resolves from the public wheel, while `[tool.uv.sources]` points this one at
+  # the sibling checkout so the typing marker and sources are the ones being edited.
+  "dormouse-kernels",
   "mypy>=1.18",
   "pytest>=8.0",
   "pytest-cov>=6.0",
   "ruff>=0.14",
 ]
-#: The fused Triton path is optional: without it the engine uses the eager path.
-kernels = ["dormouse-kernels"]
+#: The fused Triton path is optional: without it the engine uses the eager path. The wheel is
+#: read from a public release asset so a clean checkout resolves the extra without a registry
+#: entry or a token; `[tool.uv.sources]` points development at the sibling checkout instead.
+kernels = [
+  "dormouse-kernels @ https://github.com/dormouse-ai/dormouse-train/releases/download/v0.2.1/dormouse_kernels-0.1.0-py3-none-any.whl",
+]
 
 [project.urls]
 Homepage = "https://github.com/dormouse-ai/dormouse-train"
@@ -60,6 +70,9 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 [tool.ruff.lint.per-file-ignores]
 # Greek letters are the equation's notation, not prose typos.
 "src/dormouse_train/model/kda.py" = ["RUF002"]
+# The script inserts the sibling checkouts into sys.path before importing the package, so
+# its imports cannot sit at the top of the file.
+"tools/depth_reason.py" = ["E402"]
 
 [tool.mypy]
 python_version = "3.13"
@@ -81,7 +94,7 @@ disable_error_code = ["no-untyped-def", "untyped-decorator", "type-arg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-ra"
 markers = ["gpu: requires CUDA"]
 
 [tool.coverage.report]

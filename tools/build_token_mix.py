@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 from tokenizers import Tokenizer
+from verify_corpus import decoded_bytes
 
 CHUNK = 8 << 20
 
@@ -120,10 +121,38 @@ def main() -> None:
     parser.add_argument("--tokens", type=int, default=2_000_000_000)
     parser.add_argument("--heldout-tokens", type=int, default=1_000_000)
     parser.add_argument("--chunk-bytes", type=int, default=CHUNK)
+    parser.add_argument(
+        "--eos-token",
+        type=int,
+        default=None,
+        help="added-token id appended to every document; requires --no-cut",
+    )
+    parser.add_argument(
+        "--no-cut",
+        action="store_true",
+        help="write the last document whole instead of truncating it at the budget",
+    )
+    parser.add_argument(
+        "--allow-short",
+        action="store_true",
+        help="stop when the sources run dry instead of refusing the shortfall",
+    )
+    parser.add_argument("--decode-jobs", type=int, default=1, help="processes for bytes/token")
+    parser.add_argument("--name", default="mix-hard-15web")
     args = parser.parse_args()
+    if args.eos_token is not None and not args.no_cut:
+        raise SystemExit("--eos-token needs --no-cut: a cut document loses its marker")
 
     args.out.mkdir(parents=True, exist_ok=True)
     tokenizer = Tokenizer.from_file(str(args.tokenizer))
+    if args.eos_token is not None:
+        if not 0 <= args.eos_token < 2**16:
+            raise SystemExit(f"--eos-token {args.eos_token} does not fit uint16")
+        if args.eos_token not in tokenizer.get_added_tokens_decoder():
+            raise SystemExit(
+                f"--eos-token {args.eos_token} is not an added token in {args.tokenizer}: "
+                "this is the wrong tokenizer for a boundary corpus"
+            )
     rows = shares_of(args.manifest)
     total_share = sum(share for _, share, _ in rows)
     if abs(total_share - 1.0) > 1e-6:
@@ -137,13 +166,28 @@ def main() -> None:
     written = 0
     held = 0
     dry_served = 0
-    train_bytes = 0
+    train_docs = 0
+    held_docs = 0
+
+    def with_marker(ids: np.ndarray) -> np.ndarray:
+        """Append the boundary marker, refusing a document that already contains it."""
+        if args.eos_token is None:
+            return ids
+        if np.any(ids == args.eos_token):
+            raise SystemExit(
+                f"a source document already contains id {args.eos_token}: "
+                "it cannot also be a boundary"
+            )
+        return np.append(ids, np.uint16(args.eos_token))
 
     train = (args.out / "train.bin").open("wb")
     heldout = (args.out / "heldout.bin").open("wb")
     try:
         while written < args.tokens:
             if not active:
+                if args.allow_short:
+                    print(f"sources ran dry at {written:,} of {args.tokens:,} train tokens")
+                    break
                 raise SystemExit(f"sources ran out at {written:,} of {args.tokens:,} train tokens")
             name = pick(sources, active, served, written - dry_served)
             item = sources[name].next()
@@ -151,14 +195,14 @@ def main() -> None:
                 active.remove(name)
                 dry_served += served[name]
                 continue
-            ids, raw_bytes = item
+            ids = with_marker(item[0])
             need = args.tokens - written
-            if ids.size <= need:
+            if ids.size <= need or args.no_cut:
                 train.write(ids.tobytes())
                 written += int(ids.size)
                 served[name] += int(ids.size)
                 train_served[name] += int(ids.size)
-                train_bytes += raw_bytes
+                train_docs += 1
             else:
                 #: The last train document is cut to hit the token budget exactly; its
                 #: remainder is dropped, so the held-out stream still starts at a boundary.
@@ -166,10 +210,13 @@ def main() -> None:
                 served[name] += need
                 train_served[name] += need
                 written = args.tokens
-                train_bytes += len(tokenizer.decode(ids[:need].tolist()).encode("utf-8"))
+                train_docs += 1
 
         while held < args.heldout_tokens:
             if not active:
+                if args.allow_short:
+                    print(f"sources ran dry at {held:,} of {args.heldout_tokens:,} heldout tokens")
+                    break
                 raise SystemExit(
                     f"sources ran out at {held:,} of {args.heldout_tokens:,} heldout tokens"
                 )
@@ -179,11 +226,12 @@ def main() -> None:
                 active.remove(name)
                 dry_served += served[name]
                 continue
-            ids, _ = item
+            ids = with_marker(item[0])
             heldout.write(ids.tobytes())
             held += int(ids.size)
             served[name] += int(ids.size)
             heldout_served[name] += int(ids.size)
+            held_docs += 1
     finally:
         for source in sources.values():
             source.close()
@@ -194,49 +242,59 @@ def main() -> None:
     if train_tokens != written:
         raise SystemExit(f"train.bin holds {train_tokens:,} tokens, manifest counted {written:,}")
 
-    #: The held-out bytes per token is measured by decoding the file, not inferred from
-    #: the source mix: a held-out slice of code does not carry web prose's ratio.
-    heldout_ids = np.fromfile(args.out / "heldout.bin", dtype=np.uint16)
-    decoded_bytes = sum(
-        len(tokenizer.decode(block, skip_special_tokens=False).encode("utf-8"))
-        for block in (
-            heldout_ids[start : start + 1_000_000].tolist()
-            for start in range(0, len(heldout_ids), 1_000_000)
-        )
+    #: The bytes per token is measured by decoding the file, not inferred from the
+    #: source mix: a held-out slice of code does not carry web prose's ratio. The
+    #: boundary markers are skipped so they add tokens but no source bytes.
+    train_decoded = decoded_bytes(
+        args.out / "train.bin", args.tokenizer, written, jobs=max(1, args.decode_jobs)
+    )
+    heldout_decoded = decoded_bytes(
+        args.out / "heldout.bin", args.tokenizer, held, jobs=max(1, args.decode_jobs)
     )
 
     tokenizer_sha = sha_file(args.tokenizer)
     manifest = {
         "kind": "pretrain",
         "dtype": "uint16",
-        "name": "mix-hard-15web",
+        "name": args.name,
         "tokens": written,
+        "requested_tokens": args.tokens,
+        "documents": train_docs,
+        "eos_token": args.eos_token,
+        "eos_count": train_docs if args.eos_token is not None else 0,
         "heldout_tokens": held,
-        "bytes_per_token": train_bytes / written,
+        "heldout_documents": held_docs,
+        "bytes_per_token": train_decoded / max(1, written),
         "tokenizer_sha": tokenizer_sha,
         "sources": {
             name: {"share": share, "tokens": train_served[name], "path": str(path)}
             for name, share, path in rows
         },
-        "tokenizer": str(args.tokenizer),
+        "tokenizer": str(Path(args.tokenizer).resolve()),
     }
     (args.out / "train.bin.json").write_text(json.dumps(manifest, indent=1))
     heldout_manifest = {
         "kind": "pretrain",
         "dtype": "uint16",
-        "name": "mix-hard-15web-heldout",
+        "name": f"{args.name}-heldout",
         "tokens": held,
-        "bytes_per_token": decoded_bytes / max(1, held),
+        "documents": held_docs,
+        "eos_token": args.eos_token,
+        "eos_count": held_docs if args.eos_token is not None else 0,
+        "bytes_per_token": heldout_decoded / max(1, held),
         "tokenizer_sha": tokenizer_sha,
         "sources": {
             name: {"share": share, "tokens": heldout_served[name], "path": str(path)}
             for name, share, path in rows
         },
-        "tokenizer": str(args.tokenizer),
+        "tokenizer": str(Path(args.tokenizer).resolve()),
         "derived_from": str(args.out / "train.bin.json"),
     }
     (args.out / "heldout.bin.json").write_text(json.dumps(heldout_manifest, indent=1))
+    shortfall = args.tokens - written
     print(f"wrote {written / 1e9:.2f}B tokens, heldout {held / 1e6:.1f}M")
+    if shortfall > 0:
+        print(f"short of the requested {args.tokens / 1e9:.2f}B by {shortfall / 1e9:.3f}B")
     for name, share, _ in rows:
         realized = train_served[name] / written
         print(f"{name:36s} target {share:.3f}  realized {realized:.4f}")

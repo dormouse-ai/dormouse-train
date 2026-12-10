@@ -26,7 +26,7 @@ for i in $(seq 0 $((SERVERS - 1))); do
   (
     setsid env DORMOUSE_KDA_FLA=0 PYTHONPATH="$TRAIN/src" \
       .venv/bin/python tools/serve_openai.py \
-      --config configs/sft2.toml --checkpoint runs/sft2/ckpt.pt \
+      --config configs/archive/sft2.toml --checkpoint runs/sft2/ckpt.pt \
       --port "$port" --max-tokens 64 \
       >"$LOGDIR/server-${port}.log" 2>&1 < /dev/null &
   )

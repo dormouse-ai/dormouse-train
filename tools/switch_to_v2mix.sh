@@ -29,9 +29,9 @@ print(json.load(open(sys.argv[1]))["bytes_per_token"])
 EOF
 )
 say "bytes_per_token $BPB"
-sed -i "s#^bytes_per_token = .*#bytes_per_token = $BPB#" configs/train_100m_v2mix.toml
+sed -i "s#^bytes_per_token = .*#bytes_per_token = $BPB#" configs/archive/train_100m_v2mix.toml
 
-if ! $PY -m dormouse_train.cli doctor --config configs/train_100m_v2mix.toml >> "$LOG" 2>&1; then
+if ! $PY -m dormouse_train.cli doctor --config configs/archive/train_100m_v2mix.toml >> "$LOG" 2>&1; then
   say "doctor refused the new corpus; leaving the old run in place"
   exit 1
 fi

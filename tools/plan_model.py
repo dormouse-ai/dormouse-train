@@ -1,6 +1,6 @@
 """Print a model's parameter bill, packed file budget and per-step shape without allocating it.
 
-    python tools/plan_model.py --config configs/model19b.toml
+    python tools/plan_model.py --config configs/archive/model19b.toml
 
 The model is built on the `meta` device: shapes and module classes are real, storage is
 not. That is what lets a 19B config be planned on a 16 GB card. Active parameters are the
@@ -75,11 +75,14 @@ def main() -> int:
     ternary = design.ternary - wide
     #: One fp16 scale per 32 int4 weights, one fp16 scale per ternary matrix.
     int4_scale_bits = math.ceil(wide / 32) * 16
-    matrix_scales = sum(
-        1
-        for name, p in model.named_parameters()
-        if p.dim() == 2 and not name.startswith(prefixes)
-    ) * 16
+    matrix_scales = (
+        sum(
+            1
+            for name, p in model.named_parameters()
+            if p.dim() == 2 and not name.startswith(prefixes)
+        )
+        * 16
+    )
     packed_bits = (
         ternary * 2
         + wide * 4
@@ -92,12 +95,7 @@ def main() -> int:
     )
     packed_bytes = packed_bits / 8
 
-    per_step = (
-        config.train.batch
-        * model_cfg.seq_len
-        * config.train.pack_docs
-        * config.train.accum
-    )
+    per_step = config.train.batch * model_cfg.seq_len * config.train.pack_docs * config.train.accum
     steps = config.train.tokens // per_step
     need_tok_s = config.train.tokens / (3 * 24 * 3600)
 

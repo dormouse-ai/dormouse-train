@@ -4,7 +4,7 @@ A looped model is worth its cost only if more passes mean a better answer. That 
 question about the trained map, not about the number of layers, so it is answered by
 running the same checkpoint at 1, 2, 4, 8, 16 passes on the same held-out windows.
 
-    python -m dormouse_train.tools.pass_sweep --config configs/train_loop_pure.toml \
+    python -m dormouse_train.tools.pass_sweep --config configs/archive/train_loop_pure.toml \
         --ckpt runs/loop_pure_scratch/ckpt.pt --passes 1 2 4 8 16
 """
 

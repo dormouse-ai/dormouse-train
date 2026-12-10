@@ -128,8 +128,7 @@ def main() -> None:
         "name": f"verified-mix-v{args.verified_share:g}",
         "tokens": written,
         "bytes_per_token": (
-            served["web"] * WEB_BYTES_PER_TOKEN
-            + served["verified"] * VERIFIED_BYTES_PER_TOKEN
+            served["web"] * WEB_BYTES_PER_TOKEN + served["verified"] * VERIFIED_BYTES_PER_TOKEN
         )
         / written,
         "sources": {

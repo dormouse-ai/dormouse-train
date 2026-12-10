@@ -5,7 +5,7 @@ windows. The aggregate curve cannot say whether a 0.005 gap is above the window-
 noise, so this scores every window at both budgets and reports the mean difference with
 its standard error.
 
-    python tools/pass_delta.py --config configs/passsig_p1.toml \
+    python tools/pass_delta.py --config configs/archive/passsig_p1.toml \
         --ckpt runs/passsig/p1/ckpt.pt --low 2 --high 8 --windows 32
 """
 

@@ -1,6 +1,6 @@
 """Four diagnostics of whether a checkpoint reads its context.
 
-    python tools/eyes.py --ckpt runs/eyes/ckpt.pt --config configs/eyes_production.toml
+    python tools/eyes.py --ckpt runs/eyes/ckpt.pt --config configs/archive/eyes_production.toml
 
 Every number is reported on the same held-out windows:
 

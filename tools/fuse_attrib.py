@@ -9,7 +9,7 @@ is a budget, not a guess.
 Device-independent: the same ATen calls run on the CPU and the card (the CPU only
 adds decompositions for `linalg_solve_triangular`, which is reported separately).
 
-    python tools/fuse_attrib.py --config configs/fuse_small.toml --seq 64
+    python tools/fuse_attrib.py --config configs/archive/fuse_small.toml --seq 64
 """
 
 from __future__ import annotations

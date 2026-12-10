@@ -1,0 +1,152 @@
+{
+ "git": {
+  "head": "ec0398c",
+  "dirty": true
+ },
+ "config": "/home/sehaxe/agent_rehearsal/sft_agent_v2_cpu.toml",
+ "base_checkpoint": "/home/sehaxe/agent_rehearsal/base.pt",
+ "trained_checkpoint": "/home/sehaxe/agent_rehearsal/run_sft/ckpt.pt",
+ "commands_issued": [
+  "/home/sehaxe/agent_rehearsal/sft_agent_v2_cpu.toml: plan",
+  "agentic/evaluate.py base --limit 3 --max-steps 4 --device cpu",
+  "dormouse_train.cli train --device cpu",
+  "agentic/evaluate.py sft --limit 3 --max-steps 4 --device cpu"
+ ],
+ "tasks": [
+  {
+   "label": "base",
+   "task": "csv-007",
+   "family": "csv",
+   "resolved": false,
+   "valid_calls": 3,
+   "stopped": true,
+   "stopped_by": "budget",
+   "commands": [
+    {
+     "tool": "shell",
+     "arguments": {
+      "command": "cat data.csv"
+     }
+    },
+    {
+     "tool": "shell",
+     "arguments": {
+      "command": "printf '%s' 'cell text' > sorted.txt && cat config.json"
+     }
+    },
+    {
+     "tool": "shell",
+     "arguments": {
+      "command": "printf '%s' 'cell text' > sorted.txt && cat config.json"
+     }
+    }
+   ]
+  },
+  {
+   "label": "base",
+   "task": "json-020",
+   "family": "json",
+   "resolved": false,
+   "valid_calls": 1,
+   "stopped": true,
+   "stopped_by": "budget",
+   "commands": [
+    {
+     "tool": "shell",
+     "arguments": {
+      "command": "cat config.json"
+     }
+    }
+   ]
+  },
+  {
+   "label": "base",
+   "task": "sort-001",
+   "family": "sort",
+   "resolved": false,
+   "valid_calls": 1,
+   "stopped": true,
+   "stopped_by": "budget",
+   "commands": [
+    {
+     "tool": "shell",
+     "arguments": {
+      "command": "cat numbers.txt; echo \"---\"; wc -l numbers.txt"
+     }
+    }
+   ]
+  },
+  {
+   "label": "sft",
+   "task": "csv-007",
+   "family": "csv",
+   "resolved": false,
+   "valid_calls": 1,
+   "stopped": true,
+   "stopped_by": "budget",
+   "commands": [
+    {
+     "tool": "shell",
+     "arguments": {
+      "command": "cat data.csv"
+     }
+    }
+   ]
+  },
+  {
+   "label": "sft",
+   "task": "json-020",
+   "family": "json",
+   "resolved": false,
+   "valid_calls": 1,
+   "stopped": true,
+   "stopped_by": "model",
+   "commands": [
+    {
+     "tool": "shell",
+     "arguments": {
+      "command": "cat config.json"
+     }
+    }
+   ]
+  },
+  {
+   "label": "sft",
+   "task": "sort-001",
+   "family": "sort",
+   "resolved": false,
+   "valid_calls": 1,
+   "stopped": true,
+   "stopped_by": "budget",
+   "commands": [
+    {
+     "tool": "shell",
+     "arguments": {
+      "command": "cat numbers.txt; echo \"---\"; wc -l numbers.txt"
+     }
+    }
+   ]
+  }
+ ],
+ "summary": {
+  "base": {
+   "episodes": 3,
+   "resolved": 0,
+   "valid_calls": 5,
+   "stopped": 3,
+   "stopped_by": [
+    "budget"
+   ]
+  },
+  "sft": {
+   "episodes": 3,
+   "resolved": 0,
+   "valid_calls": 3,
+   "stopped": 3,
+   "stopped_by": [
+    "budget",
+    "model"
+   ]
+  }
+ }
+}

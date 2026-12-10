@@ -11,7 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 __all__ = [
+    "ADDED_TOKENS",
     "ATTENTION_KINDS",
+    "CHAT_VOCAB",
     "DEFAULT_VOCAB",
     "FFN_ACTS",
     "AntiHallucConfig",
@@ -21,8 +23,6 @@ __all__ = [
     "TrainConfig",
     "expand_pattern",
     "switch_deepest",
-    "ADDED_TOKENS",
-    "CHAT_VOCAB",
 ]
 
 #: The only base vocabulary the BPE was trained to.
@@ -56,9 +56,15 @@ class ModelConfig:
     d_ffn: int
     vocab: int
     seq_len: int
-    #: `none` is the dense fp32 arm; `ternary_native` reads `scale·{-1,0,+1}` from
-    #: step 0, with the fp32 weights kept as the optimizer's shadow.
-    weight_qat: str = "none"
+    #: `ternary_native` reads `scale·{-1,0,+1}` from step 0, with the fp32 weights kept
+    #: as the optimizer's shadow; `int4_native` reads per-row INT4. `none` is the dense
+    #: reference and is refused unless `train.research` marks the run as non-product.
+    #: An omitted key gets the ternary arm, the same arm the loader hands an old file.
+    weight_qat: str = "ternary_native"
+    #: Anneal the quantised body from four bits to ternary over the run:
+    #: `"4:0.8,3:0.9,2:1.0"` reads 4 bits to 80% of the budget, 3 bits to 90%, ternary
+    #: after. Empty is the fixed `weight_qat` width. Needs `weight_qat=ternary_native`.
+    weight_bits_schedule: str = ""
     #: Arithmetic for the ternary projections' forward GEMM: `off` is the dense bf16
     #: read, `nvfp4` is an opt-in throughput arm. Four-bit activations are a different
     #: function, not a rounding of the dense one: the quantiser's own error is 11.5% L2
@@ -74,7 +80,9 @@ class ModelConfig:
     #: What a checkpointed segment stores: `bf16`, `fp8` or `fp4`. `fp4` is the E2M1
     #: grid with a bf16 scale per 32 values; it needs the per-parameter clip to survive
     #: the KDA spikes (200 finite steps at 0 BPB, 4.05 GiB against bf16's 5.13).
-    activation_store: str = "fp4"
+    #: The default stays bf16: four-bit storage needs a checkpointed segment, and most
+    #: files predate the key. `configs/production.toml` asks for fp4 explicitly.
+    activation_store: str = "bf16"
     #: `>0` stores each FFN projection as the factor pair `u·v` of that rank.
     ffn_tsct_rank: int = 0
     #: Width of the FFN factor read: `2` is ternary, `4` is per-row INT4 absmean.
@@ -180,6 +188,9 @@ class ModelConfig:
     #: per-pass scale and shift to the pass output, `adapter` adds a zero-init rank-4
     #: delta. Every arm is the exact identity at step 0.
     loop_pass_signal: str = "off"
+    #: Rank of the `adapter` signal. Four is the measured arm; sixteen asks whether a
+    #: wider delta makes the passes differ more. Ignored by `off`, `embed` and `film`.
+    loop_pass_rank: int = 4
     #: Learned mixing over earlier passes: the mHC idea at 144 numbers per model.
     #: Leading blocks kept at 4-bit weights while the rest stay ternary. The sensitivity
     #: map puts 48% of the 2-bit damage in block 0, so a few thousand extra bytes there can
@@ -428,8 +439,20 @@ class DataConfig:
     train: Path
     heldout: Path
     tokenizer: Path
-    dtype: str = "uint16"
+    #: Raw token width; required in the loader because reading a uint32 corpus as
+    #: uint16 yields silent garbage rather than an error.
+    dtype: str
     kind: str = "pretrain"
+    #: The pretraining stream sampled into every SFT window. `None` trains SFT alone.
+    #: The base distribution is what the gate measures: a format pass that forgets it
+    #: is the failure this key exists to prevent.
+    replay: Path | None = None
+    #: Fraction of each batch drawn from `replay`; the mask marks those rows
+    #: unsupervised so replay tokens teach the language, not the assistant objective.
+    replay_fraction: float = 0.0
+    #: The pretraining held-out split. The gate scores this stream, not the SFT
+    #: held-out, because the question is whether the base language survived.
+    base_heldout: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -466,10 +489,20 @@ class TrainConfig:
     #: BPB, so a run that intends to add a format must name a narrower set.
     trainable: str = "all"
     optimizer: str = "adamw"
-    #: Storage of the master weights: `fp32` is the old 4-byte shadow, `bf16` halves the
-    #: weight and gradient bill and needs stochastic rounding in the optimizer, because a
-    #: 1e-5 update is below one bf16 ulp.
+    #: A separate rate for the token-table rows a grown vocabulary appended (ids at or
+    #: above 32,768), in absolute units; 0 keeps the whole table on `lr`. A zero row has
+    #: no gradient of its own, so at a continuation rate it would not move: 2607.15232
+    #: measures fresh rows peaking above the body, and the published post-tokenizer-change
+    #: runs (2608.03494, 2610.15373) use 1e-5 or more. Refused unless the table is grown.
+    row_lr: float = 0.0
+    #: Storage of the master weights: the product is `bf16`, which halves the weight and
+    #: gradient bill and needs stochastic rounding in the optimizer, because a 1e-5 update
+    #: is below one bf16 ulp. `fp32` is a test-local reference refused by `load_config`.
     shadow_dtype: str = "fp32"
+    #: Mark a run whose arm is not the shipping product (a dense-weight control, a
+    #: test-local fp32 shadow). A config cannot select such an arm without this marker,
+    #: and the journal records it, so a research number is never read as a product one.
+    research: bool = False
     lr_muon: float = 2.5e-4
     lr_adamw: float = 2e-4
     #: FlipOpt: decay of the signed evidence EMA. The analogue of Adam's beta1,
@@ -489,12 +522,14 @@ class TrainConfig:
     #: `torch.compile(model.loss)`, the whole forward and backward.
     torch_compile: bool = False
     #: Record one step as a CUDA graph and replay it; AdamW only. Measured 4.8-12x
-    #: over the eager step on this card.
-    cuda_graph: bool = True
+    #: over the eager step on this card. Off by default: a capture fixes shapes and
+    #: refuses several loop and MoE arms, so a config asks for it explicitly.
+    cuda_graph: bool = False
     #: Documents packed end to end into one window: a step reads `pack_docs * seq_len`
     #: tokens per batch row, and every layer treats each document as its own sequence.
-    #: `1` is the unpacked path, bit for bit. Measured 5.8x tokens/s at 8 documents.
-    pack_docs: int = 8
+    #: `1` is the unpacked path, bit for bit. Measured 5.8x tokens/s at 8 documents;
+    #: the default stays 1 because SFT masks and the capture-safe arms need it.
+    pack_docs: int = 1
     #: Cap each parameter's gradient at this multiple of its own decaying maximum;
     #: `0` turns the cap off. Measured 0 BPB and a 5.13 -> 4.05 GiB peak, and it is
     #: what keeps the KDA spikes from poisoning the four-bit activation path.
@@ -513,6 +548,11 @@ class TrainConfig:
     #: Fraction of the run before the average starts; early weights are not noise
     #: around the answer, they are the wrong answer.
     weight_average_start: float = 0.5
+    #: Steps between base-held-out gate measurements; `0` turns the gate off. The
+    #: gate is the only guard that sees forgetting before the run is over: it aborts
+    #: when the pretraining held-out loss rises past the baseline by more than 2%, more
+    #: than 1.5x in one measurement, or when the tied table's norm moves more than 1%.
+    gate_every: int = 0
 
 
 @dataclass(frozen=True)

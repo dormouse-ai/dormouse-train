@@ -6,7 +6,7 @@ truncated SVD of the dense matrix, split symmetrically: `u = U_r·√S_r`, `v = 
 Every other tensor (norms, embeddings, attention projections) is copied unchanged.
 
     python tools/convert_tsct.py --src runs/flagship_100m_v2mix/ckpt.pt \
-        --config configs/train_100m_tsct_qat.toml --out runs/tsct_init/ckpt.pt
+        --config configs/archive/train_100m_tsct_qat.toml --out runs/tsct_init/ckpt.pt
 """
 
 from __future__ import annotations

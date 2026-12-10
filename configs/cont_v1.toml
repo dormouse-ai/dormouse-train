@@ -1,0 +1,101 @@
+# cont_v1: continue the 1.2B-token base run (`runs/train138m`), and let the chat format in at 5%.
+#
+# Why a continuation and not a fine-tune. The released table is the embedding table, and
+# measured, a fine-tune at 5e-5 took the heldout from 2.385 to 22.547 in 60 steps; the
+# literature (arXiv 2610.09835) puts the multiplier at 23x for a released tied head. A
+# continuation at pretraining lr is the one pass that adds tokens and the format together
+# without entering the destructive regime. Nothing here is frozen or output-scoped: it is
+# the base recipe, more tokens, and a mixture.
+#
+#   base at 1.2B tokens = 0.31x Chinchilla (3.83B) for this shape.
+#   +0.7B tokens = 1.9B = 0.50x Chinchilla, and 9.9 tok/param at 191,351,292 params.
+#   Measured, not a hand formula: each block builds two SwiGLU FFNs (moe_shared plus moe_experts).
+#   at the measured 24,700 tok/s that is 7.9 h; at the task's 23,618 it is 8.2 h.
+#
+# THE VOCABULARY. `tokenizer32k_special.json` adds five ids (32768-32772:
+# <|user|>, <|assistant|>, <|end|>, <|tool|>, <|result|>), so the table is 32,773 rows.
+# `runs/cont_v1_init.pt` is the base checkpoint with five zero rows appended; the proof
+# that ids 0-32767 are unchanged and the new rows are zero is `tools/grow_vocab.py --check`.
+#
+# THE OVER-FITTING CORNER, stated as a corner. The chat share is 5% of 0.7B = 35M tokens
+# over a 623,281-token corpus: 56 passes. Every one of those passes is the same text in the
+# same order, so a 191M model will partly memorise the chat corpus as the run goes on.
+# Ceiling: this is acceptable only while the pretraining heldout is watched at every eval
+# (2,000 steps); if heldout loss rises for two evals in a row the run is wrong and the
+# chat share drops. Upgrade path: a larger chat corpus, or 1-2 passes with replay, which
+# is the post-train recipe in research/POST-TRAIN-EVIDENCE.md.
+#
+# Everything else is byte-identical to configs/train138m.toml so the comparison is clean.
+[model]
+layers = 12
+d_model = 768
+n_heads = 12
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32773
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_form = "residual"
+loop_spectral = 0.0
+loop_no_skip = false
+activation_store = "bf16"
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/cont_v1/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "tokenizer32k_special.json"
+dtype = "uint16"
+
+[train]
+#: The run reads 700M tokens at 8,192 per step: 85,449 steps.
+tokens = 700000000
+batch = 1
+pack_docs = 4
+#: 4e-6, not the base run's 1e-5: a continuation starts near the end of the base run's
+#: own decay, and 2609.01244 puts the full-fine-tune optimum at ~3e-5 before the tied
+#: table amplifies it. 4e-6 is a continuation lr that still moves.
+lr = 4e-6
+#: The five appended rows get their own absolute rate. A row initialised at zero has no
+#: gradient of its own, and 2607.15232 measures fresh rows peaking above the body while
+#: 2608.03494/2610.15373 use 1e-5 or more after a tokenizer change. At 4e-6 the stop id
+#: would still be near zero after 45,400 exposures per row, which is a run that cannot
+#: stop. Measured on the 200-step smoke: see runs/cont_v1/rows.jsonl.
+row_lr = 1e-3
+#: 100 steps of 85,449 is 0.00117. A continuation does not need the base run's 2%.
+warmup = 0.00117
+schedule = "cosine"
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/cont_v1"
+init_from = "runs/cont_v1_init.pt"
+eval_batches = 8
+#: Pretraining heldout every 2,000 steps; the chat probe rides the same cadence and reads
+#: the checkpoint on CPU, so it never touches the card.
+eval_every = 2000
+ckpt_every = 2000
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.995
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = true
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 90

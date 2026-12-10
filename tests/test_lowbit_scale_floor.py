@@ -8,6 +8,12 @@ scaled by 0, so the projection returns zeros.
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+import textwrap
+
 import numpy as np
 import pytest
 
@@ -37,14 +43,48 @@ def test_a_tiny_row_keeps_its_scale_rather_than_zero(amax: float) -> None:
     assert divisor != rounded
 
 
-def test_the_kernel_stores_the_divisor_not_the_rounding() -> None:
-    import inspect
+#: Triton picks the interpreter when the kernel is decorated, so the kernel has to be
+#: imported in a fresh process with the flag already set. The script drives the real
+#: `quantise` launch: one row whose amax/6 rounds to zero in e4m3.
+_KERNEL_SCRIPT = textwrap.dedent(
+    """
+    import json
+    import sys
+
+    import torch
 
     from dormouse_train.model import lowbit_mm
 
-    source = inspect.getsource(lowbit_mm)
-    assert "sf32 = sf" in source, "the stored scale must be the clamped divisor"
-    assert "sf32 = s8.to(tl.float32)" not in source
+    row = torch.tensor([[0.005] + [0.0] * 63], dtype=torch.float32)
+    codes, scales = lowbit_mm.quantise(row, "fp4")
+    stored = float(scales.to(torch.float32)[0])
+    low = int(codes.view(torch.uint8)[0, 0]) & 0x0F
+    level = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)[low & 0x07]
+    json.dump({"scale": stored, "decoded": level * stored}, sys.stdout)
+    """
+)
+
+
+def test_the_kernel_stores_the_floor_and_the_row_survives_the_decode() -> None:
+    """Run the quantiser on a row too small for an e4m3 scale and read the pack back.
+
+    Storing the raw rounding stores 0.0: the codes were divided by the clamped 2^-9, so
+    the GEMM multiplies every one of them by zero and the projection vanishes.
+    """
+    pytest.importorskip("triton")
+    done = subprocess.run(
+        [sys.executable, "-c", _KERNEL_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "TRITON_INTERPRET": "1"},
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    pack = json.loads(done.stdout.strip().splitlines()[-1])
+    assert pack["scale"] == FLOOR, "the stored scale must be the clamped divisor"
+    assert pack["decoded"] == pytest.approx(3.0 * FLOOR), (
+        "the decoded row was zeroed by a zero scale"
+    )
 
 
 def test_a_normal_row_is_unchanged(amax: float = 3.0) -> None:

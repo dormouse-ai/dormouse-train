@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
 from dormouse_core.errors import LoudError
 
+from dormouse_train.config import AntiHallucConfig, DataConfig, ModelConfig, TrainConfig
 from dormouse_train.config_load import load_config
 
 
@@ -280,10 +282,19 @@ def test_an_unknown_ffn_act_is_refused(tmp_path: Path) -> None:
         load_config(write_config(tmp_path, loop={"ffn_act": '"gelu"'}))
 
 
-def test_the_quantisation_slots_default_to_the_dense_arm(tmp_path: Path) -> None:
+def test_the_quantisation_slots_default_to_the_product_arm(tmp_path: Path) -> None:
+    """There is no dense model: the product is ternary, so an omitted key means ternary."""
     config = load_config(write_config(tmp_path))
-    assert config.model.weight_qat == "none"
+    assert config.model.weight_qat == "ternary_native"
     assert config.model.ffn_tsct_rank == 0
+
+
+def test_a_dense_model_is_refused_outside_a_research_run(tmp_path: Path) -> None:
+    """`none` exists only for a measurement arm, and the arm must say so in the journal."""
+    with pytest.raises((ValueError, LoudError), match=r"research"):
+        load_config(write_config(tmp_path, weight_qat="none"))
+    config = load_config(write_config(tmp_path, weight_qat="none", train={"research": True}))
+    assert config.model.weight_qat == "none"
 
 
 def test_the_quantisation_slots_are_parsed(tmp_path: Path) -> None:
@@ -294,7 +305,7 @@ def test_the_quantisation_slots_are_parsed(tmp_path: Path) -> None:
 
 def test_an_unknown_weight_qat_is_refused(tmp_path: Path) -> None:
     path = write_config(tmp_path, weight_qat="int4")
-    with pytest.raises(ValueError, match=r"weight_qat must be none or ternary_native"):
+    with pytest.raises(LoudError, match=r"weight_qat='int4' is not a product mode"):
         load_config(path)
 
 
@@ -732,3 +743,191 @@ def test_every_table_refuses_an_unknown_key(tmp_path: Path, text: str, match: st
         handle.write(text + "\n")
     with pytest.raises(LoudError, match=match):
         load_config(path)
+
+
+def test_four_bit_weights_refuse_the_ternary_forward_gemm(tmp_path: Path) -> None:
+    """`lowbit_mode` drives the ternary codes' GEMM; a four-bit body never calls it."""
+    path = write_config(tmp_path, weight_qat="int4_native", model={"lowbit_mode": '"nvfp4"'})
+    with pytest.raises(LoudError, match=r"lowbit_mode"):
+        load_config(path)
+
+
+def test_four_bit_weights_quantise_the_ffn_factor_pair(tmp_path: Path) -> None:
+    """`ffn_tsct_rank` is not ternary-only: a four-bit body reads its factors at four bits.
+
+    `configs/train_fp4_rank256.toml` is exactly this combination. `FactorLinear` is not
+    an `nn.Linear`, so a test that only looks at `nn.Linear` never sees the pair; the
+    factors would train on their fp32 shadows while the file anchor charges them four
+    bits. Only the released head stays fp32.
+    """
+    import torch
+    from torch import nn
+
+    from dormouse_train.model.lowbit import NativeInt4Linear
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.model.tsct import NativeFactorLinear
+
+    config = load_config(
+        write_config(
+            tmp_path,
+            weight_qat="int4_native",
+            ffn_tsct_rank=16,
+            model={"factor_bits": 4},
+        )
+    )
+    model = DormouseModel(config.model)
+    mlp = model.blocks[0].mlp
+    assert isinstance(mlp.gate, NativeFactorLinear), "the ffn gate factor pair stayed fp32"
+    assert isinstance(mlp.up, NativeFactorLinear), "the ffn up factor pair stayed fp32"
+    assert isinstance(mlp.down, NativeFactorLinear), "the ffn down factor pair stayed fp32"
+    assert mlp.up.bits == 4
+    #: The read is the per-row INT4 code, not the shadow: every code lies on the
+    #: integer grid `round(w / (absmean(w)/√7))` inside [-8, 7].
+    code = mlp.up.u_code()
+    scale = mlp.up.u.detach().abs().mean(dim=-1, keepdim=True) / torch.tensor(7.0).sqrt()
+    quotient = (code / scale).detach()
+    assert torch.allclose(quotient, quotient.round(), atol=1e-4)
+    assert quotient.abs().max() <= 8.0
+    assert not torch.equal(code, mlp.up.u), "the forward read the fp32 shadow"
+    stayed = [
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, nn.Linear) and not isinstance(module, NativeInt4Linear)
+    ]
+    assert stayed == ["head"], "a dense projection other than the released head stayed fp32"
+
+
+def test_four_bit_weights_refuse_a_two_bit_factor_pair(tmp_path: Path) -> None:
+    """A four-bit body cannot be priced at two-bit factors: the pair reads four bits."""
+    path = write_config(
+        tmp_path,
+        weight_qat="int4_native",
+        ffn_tsct_rank=16,
+        model={"factor_bits": 2},
+    )
+    with pytest.raises(LoudError, match=r"factor_bits"):
+        load_config(path)
+
+
+def test_four_bit_weights_refuse_the_ternary_block_split(tmp_path: Path) -> None:
+    """`hi_precision_blocks` widens some blocks beside ternary ones; all-wide is a no-op."""
+    path = write_config(tmp_path, weight_qat="int4_native", model={"hi_precision_blocks": 1})
+    with pytest.raises(LoudError, match=r"hi_precision_blocks"):
+        load_config(path)
+
+
+def test_four_bit_weights_load_alone(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, weight_qat="int4_native"))
+    assert config.model.weight_qat == "int4_native"
+
+
+def test_four_bit_weights_arm_no_ternary_code_cache(tmp_path: Path) -> None:
+    """`code_cache` proves `quant.prepare`; a four-bit body registers no ternary slots."""
+    import torch
+
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.wiring import wire
+
+    config = load_config(write_config(tmp_path, weight_qat="int4_native"))
+    model = DormouseModel(config.model)
+    counters = wire(config, model, engine="AdamW8Bit", clip=None, device=torch.device("cpu"))
+    assert "int4_native" in counters.enabled
+    assert "code_cache" not in counters.enabled
+
+
+def test_ternary_weights_still_require_the_code_cache(tmp_path: Path) -> None:
+    """The ternary arm builds its codes once per step, so its counter stays armed."""
+    import torch
+
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.wiring import wire
+
+    config = load_config(write_config(tmp_path, weight_qat="ternary_native"))
+    model = DormouseModel(config.model)
+    counters = wire(config, model, engine="AdamW8Bit", clip=None, device=torch.device("cpu"))
+    assert "code_cache" in counters.enabled
+
+
+#: Every table the loader fills, keyed by its TOML name.
+_TABLES: dict[str, type] = {
+    "model": ModelConfig,
+    "data": DataConfig,
+    "train": TrainConfig,
+    "antihalluc": AntiHallucConfig,
+}
+
+
+def _default_fields() -> list[tuple[str, dataclasses.Field]]:
+    """Every field of every table, so a new field is covered without editing this test."""
+    return [(table, field) for table, cls in _TABLES.items() for field in dataclasses.fields(cls)]
+
+
+def _sentinel(field: dataclasses.Field) -> object:
+    """A value of the field's own type, so the loader must parse it."""
+    if field.type == "bool":
+        return field.default is not True
+    if field.type == "int":
+        return 12345
+    if field.type == "float":
+        return 0.125
+    if field.type == "str":
+        return f"sentinel-{field.name}"
+    if field.type in ("Path", "Path | None"):
+        return f"/tmp/sentinel-{field.name}"
+    if field.type == "tuple[str, ...]":
+        return ["sentinel"]
+    raise AssertionError(f"{field.name}: add a sentinel for type {field.type!r}")
+
+
+def _toml_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    if isinstance(value, str):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return repr(value)
+
+
+def _render_config(omit: tuple[str, str]) -> str:
+    """A complete TOML with every field set, minus the one key under test."""
+    blocks = []
+    for table, cls in _TABLES.items():
+        row = {field.name: _sentinel(field) for field in dataclasses.fields(cls)}
+        if omit[0] == table:
+            del row[omit[1]]
+        body = "".join(f"{key} = {_toml_value(value)}\n" for key, value in row.items())
+        blocks.append(f"[{table}]\n{body}")
+    return "\n".join(blocks)
+
+
+_DEFAULT_FIELDS = _default_fields()
+
+
+@pytest.mark.parametrize(
+    ("table", "field"),
+    _DEFAULT_FIELDS,
+    ids=[f"{table}.{field.name}" for table, field in _DEFAULT_FIELDS],
+)
+def test_an_absent_key_gets_the_dataclass_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, table: str, field: dataclasses.Field
+) -> None:
+    """The loader and the dataclass must not disagree about an omitted key.
+
+    `pack_docs` defaulted to 8 on `TrainConfig` and 1 through `load_config`, so a
+    valid TOML and a valid `TrainConfig()` named different runs. This enumerates the
+    dataclass, writes a TOML with that one key missing, and demands the value the
+    dataclass would carry. A field with no default must be refused by both.
+    """
+    monkeypatch.setattr("dormouse_train.config_load.validate", lambda config: None)
+    path = tmp_path / f"{table}-{field.name}.toml"
+    path.write_text(_render_config((table, field.name)), encoding="utf-8")
+    if field.default is dataclasses.MISSING:
+        with pytest.raises(ValueError, match="missing"):
+            load_config(path)
+        return
+    loaded = getattr(getattr(load_config(path), table), field.name)
+    assert loaded == field.default, (
+        f"{table}.{field.name}: an absent key loads as {loaded!r}, "
+        f"but the dataclass default is {field.default!r}"
+    )

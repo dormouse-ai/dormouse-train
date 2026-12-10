@@ -1,6 +1,6 @@
 """Run the FlipOpt arms from one base config, one after another.
 
-The base is `configs/flipopt_base.toml`; every arm replaces only the optimizer and
+The base is `configs/archive/flipopt_base.toml`; every arm replaces only the optimizer and
 its three knobs, so the model, data, seed and step budget cannot drift between arms.
 The journal is the result: `runs/flipopt/<arm>/run.jsonl` carries BPB, tokens/s,
 per-step flips and reversals, and the scale vector at every eval.
@@ -89,7 +89,7 @@ def run_with_retry(config: Config, steps: int, device: str | None, arm: str) -> 
 def main() -> int:
     """Run the requested arms and print one line per arm."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base", type=Path, default=Path("configs/flipopt_base.toml"))
+    parser.add_argument("--base", type=Path, default=Path("configs/archive/flipopt_base.toml"))
     parser.add_argument("--arms", default="adamw,tau05,tau10,tau20,budget")
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument("--tag", default="")

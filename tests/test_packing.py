@@ -38,6 +38,7 @@ MIXED = ModelConfig(
     seq_len=32,
     kda_chunk=32,
     attn_pattern=("kda", "gqa"),
+    weight_qat="none",
 )
 
 #: Three documents of 32 tokens: the packed window is 96 tokens wide.

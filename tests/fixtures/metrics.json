@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "generated_by": "scripts/metrics.mjs --write",
+  "entries": [
+    {
+      "id": "compute",
+      "label": "training compute",
+      "value": "2.28e18 flops, 4,384,119x less than 1e25",
+      "status": "measured",
+      "source": "train/research/THE-CLAIM.md"
+    },
+    {
+      "id": "state-4m",
+      "label": "state at 4M context",
+      "value": "2 MB KDA state vs 3.6 GB dense KV",
+      "status": "measured",
+      "source": "train/research/WHAT-LIVES.md"
+    },
+    {
+      "id": "fact-cost",
+      "label": "cost to write one fact",
+      "value": "0 flops, 3.80 bytes/fact, 99.93% at 1e4 heldout, 9,996 live rows of 100,000",
+      "status": "measured",
+      "source": "train/research/FACTS-IN-WEIGHTS.md:15-19"
+    },
+    {
+      "id": "file-density",
+      "label": "file density",
+      "value": "0.305 bytes/param on the 94.7M-parameter demo, 29.77 MB",
+      "status": "measured",
+      "source": "train/research/DEMO-FAILED.md:9-11"
+    },
+    {
+      "id": "parameters",
+      "label": "parameters in the 32,768-vocab base",
+      "value": 191351292,
+      "status": "measured",
+      "source": "train/runs/train138m/ckpt.pt @146000: sum(p.numel()) over DormouseModel(load_config('configs/train138m.toml'))"
+    },
+    {
+      "id": "export-mb",
+      "label": "2-bit export size",
+      "value": 48,
+      "status": "measured",
+      "source": "191,351,292 x 2 bits / 8 = 47.8 MB raw, ~49 MB with scales; checkpoint train-frozen/runs/cont_v2/ckpt.pt is 767,751,223 B (bf16 weights + int8 Adam)"
+    },
+    {
+      "id": "cont-v2",
+      "label": "continuation pretraining",
+      "value": "191M params, vocab 32,773, continuation pretraining toward 700M tokens",
+      "status": "measured",
+      "source": "train-frozen/runs/cont_v2/run.jsonl"
+    },
+    {
+      "id": "heldout-bpb",
+      "label": "held-out BPB at 1.27B tokens",
+      "value": "0.886",
+      "status": "measured",
+      "source": "train-frozen/runs/cont_v2/run.jsonl:7999"
+    },
+    {
+      "id": "agent-tb41",
+      "label": "Terminal-Bench 4.1",
+      "value": "target >=10",
+      "status": "pending",
+      "source": null
+    },
+    {
+      "id": "agent-mmlu",
+      "label": "MMLU",
+      "value": "35-42 expected",
+      "status": "pending",
+      "source": null
+    }
+  ]
+}

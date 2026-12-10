@@ -9,6 +9,13 @@ fails on the arm that broke the pair, not on a shape.
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+import textwrap
+
+import numpy as np
 import pytest
 import torch
 from torch import nn
@@ -119,19 +126,74 @@ def test_the_transposed_pack_leaves_the_shift_for_the_fold_after_unscale(
     assert log == ["pack", "fold"], "the fold after the unscale must own the update"
 
 
-def test_every_fp4_backward_scale_goes_through_the_ceiling() -> None:
-    """Every e4m3 scale cast in `fp4_bwd` is the clamped step, not the raw one."""
-    import inspect
+def _e4m3(value: float) -> float:
+    """Round a non-negative step to the nearest e4m3fn value, saturating at 448.
 
-    source = inspect.getsource(fp4_bwd)
-    lines = [line for line in source.splitlines() if ".to(tl.float8e4nv)" in line]
-    assert lines, "the e4m3 casts moved; this check no longer looks at them"
-    for line in lines:
-        assert "_ceiling(" in line, f"unclamped e4m3 scale: {line.strip()}"
-    #: The wrapper must still be the clamp, not an identity that keeps the call sites green.
-    assert "return tl.minimum(step, 448.0)" in source, (
-        "`_ceiling` no longer clamps at the e4m3 maximum"
+    Derived from the format (one sign, four exponent bits with bias 7, three mantissa
+    bits, subnormals at 2^-9), not from the kernel's cast.
+    """
+    v = float(np.minimum(value, 448.0))
+    if v <= 0.0:
+        return 0.0
+    step = 2.0**-9 if v < 2.0**-6 else 2.0 ** (int(np.floor(np.log2(v))) - 3)
+    return float(np.minimum(np.round(v / step) * step, 448.0))
+
+
+def _clamped_scale(amax: float) -> float:
+    """The scale the format allows: `amax/6`, clamped at 448, rounded to e4m3, floored."""
+    step = max(amax / 6.0, 1e-8)
+    return max(_e4m3(min(step, 448.0)), 0.001953125)
+
+
+#: The interpreter runs the Triton kernel on CPU and must be selected before Triton is
+#: imported, so the probe is a fresh process. It returns the stored scale and the top
+#: nibble of the row whose amax seeded it.
+_PACK_PROBE = textwrap.dedent(
+    """
+    import json
+    import sys
+
+    import torch
+
+    from dormouse_train.model import fp4_bwd
+
+    amax = float(sys.argv[1])
+    x = torch.zeros(64, 64)
+    x[0, 0] = amax
+    packed, scales = fp4_bwd.quantise_transposed(x)
+    json.dump(
+        {
+            "scale": float(scales.to(torch.float32)[0]),
+            "code": int(packed.view(torch.uint8)[0, 0]) & 0x0F,
+        },
+        sys.stdout,
     )
+    """
+)
+
+
+def _quantise_transposed_scale(amax: float) -> dict[str, float]:
+    done = subprocess.run(
+        [sys.executable, "-c", _PACK_PROBE, str(amax)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "TRITON_INTERPRET": "1"},
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize("amax", [2700.0, 3000.0])
+def test_quantise_transposed_stores_the_clamped_e4m3_scale(amax: float) -> None:
+    """An `amax` above 2688 asks for a step past e4m3's 448 maximum. The pack must
+    store the clamped 448 it divided the codes by; without the ceiling the cast
+    saturates to a different value (measured: 256 at amax 3000) and every nibble is
+    decoded against a scale the row never used."""
+    packed = _quantise_transposed_scale(amax)
+    assert packed["scale"] == pytest.approx(_clamped_scale(amax))
+    assert packed["scale"] == 448.0
+    assert packed["code"] == 7, "the outlier must saturate the top e2m1 level"
 
 
 def test_prepare_does_not_rebuild_a_frozen_weight_code() -> None:

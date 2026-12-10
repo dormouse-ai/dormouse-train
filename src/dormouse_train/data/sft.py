@@ -36,7 +36,7 @@ from .bin import TokenBin
 from .manifest import check_sft_manifest
 from .tokenizer import Tokenizer
 
-__all__ = ["SFTBin", "assistant_mask", "render_chat"]
+__all__ = ["SFTBin", "assistant_mask", "render_chat", "token_bytes"]
 
 #: The role and stop spellings the SFT stream was rendered with.
 ASSISTANT = "<|assistant|>"
@@ -48,6 +48,58 @@ REDRAWS = 16
 
 #: Token starts scanned per vectorised chunk; keeps a full-file scan near 4 MB of bools.
 _CHUNK = 1 << 22
+
+
+def _byte_alphabet() -> dict[str, int]:
+    """The GPT-2 byte-to-unicode alphabet inverted: a character back to its byte.
+
+    A byte-level BPE stores each token as characters from this alphabet, so a token's
+    byte length is the length of its character string mapped back. Decoding a token on
+    its own is not the same thing: a token that holds part of a multi-byte character
+    decodes to a replacement character, which encodes to three bytes. Measured on
+    `日本語のテキスト`: 54 bytes per token against 24 real bytes, so BPB was deflated
+    by 2.25x on any held-out document with a split character.
+    """
+    direct = (
+        list(range(ord("!"), ord("~") + 1))
+        + list(range(ord("¡"), ord("¬") + 1))
+        + list(range(ord("®"), ord("ÿ") + 1))
+    )
+    chars = [chr(code) for code in direct]
+    extra = 0
+    for byte in range(256):
+        if byte not in direct:
+            direct.append(byte)
+            chars.append(chr(256 + extra))
+            extra += 1
+    return {char: byte for byte, char in zip(direct, chars, strict=True)}
+
+
+_BYTE_OF_CHAR = _byte_alphabet()
+
+
+def token_bytes(tokenizer: Tokenizer, ids: Sequence[int]) -> int:
+    """The exact byte length of `ids`, read from the token strings, not by decoding.
+
+    `sum(token_bytes(tk, ids)) == len(text.encode())` for every document; a test pins
+    that identity because a wrong denominator silently rewrites every BPB we report.
+    """
+    lookup = tokenizer.id_to_token
+    total = 0
+    for token in ids:
+        piece = lookup(int(token))
+        if piece is None:
+            raise ValueError(f"token {token} is not in the vocabulary")
+        # Every character is one raw byte; a character outside the alphabet means this
+        # vocabulary does not store bytes, and silently skipping it would undercount.
+        unknown = next((char for char in piece if char not in _BYTE_OF_CHAR), None)
+        if unknown is not None:
+            raise ValueError(
+                f"token {piece!r} contains {unknown!r}, which is not in the byte-level "
+                "alphabet; this tokenizer does not store its tokens as raw bytes"
+            )
+        total += len(piece)
+    return total
 
 
 def render_chat(messages: Sequence[Mapping[str, object]]) -> str:
@@ -165,8 +217,36 @@ class SFTBin:
         if self._marker_starts.size == 0:
             raise ValueError(f"no {ASSISTANT} turn in {self._bin.path}")
         mask = assistant_mask(self._bin.tokens, assistant_ids=assistant_ids, end_ids=end_ids)
+        self._assert_terminators_supervised(mask, end_ids)
         check_sft_manifest(self._bin.path, tokens=len(self._bin), supervised=int(mask.sum()))
         self._tokenizer: Tokenizer | None = None
+
+    def _assert_terminators_supervised(self, mask: np.ndarray, end_ids: Sequence[int]) -> None:
+        """Every supervised turn's stop token must itself be in the mask.
+
+        The span rule is only useful if the last token it names is the stop id: a mask
+        that ends one token early teaches the answer but never the end, which is the
+        measured failure (`teacher EOS reaches the student at ~1e-11`). Checking the
+        builder here, not only the loader, ties the mask to the id the corpus wrote.
+        """
+        if self._span_ends.size == 0:
+            return
+        terminators = (self._span_ends - 1).astype(np.int64)
+        stop = int(end_ids[-1])
+        tokens = np.asarray(self._bin.tokens[terminators])
+        wrong = tokens != stop
+        if wrong.any():
+            raise ValueError(
+                f"{int(wrong.sum())} assistant turns end on a token other than the stop "
+                f"id {stop}: the span rule and the stream disagree about the terminator"
+            )
+        unsupervised = ~mask[terminators].astype(bool)
+        if unsupervised.any():
+            raise ValueError(
+                f"{int(unsupervised.sum())} of {terminators.size} assistant turns have "
+                f"their stop id {stop} outside the supervised mask: the loss would never "
+                "teach the end marker"
+            )
 
     @classmethod
     def from_tokenizer(
@@ -199,9 +279,14 @@ class SFTBin:
         for index in range(batches):
             _, targets, mask = self.eval_batch(index, batch, seq_len)
             chunks.append(targets[mask.bool()].numpy())
-        targets = np.concatenate(chunks)
-        total = sum(len(self._tokenizer.decode([int(token)]).encode()) for token in targets)
-        return total / max(1, targets.size)
+        tokens = np.concatenate(chunks)
+        if tokens.size == 0:
+            raise ValueError(
+                f"{self._bin.path}: the supervised mask selected 0 tokens over {batches} "
+                "held-out batch(es); bytes per token is undefined"
+            )
+        total = token_bytes(self._tokenizer, [int(token) for token in tokens])
+        return total / tokens.size
 
     def __len__(self) -> int:
         """How many tokens the file holds."""

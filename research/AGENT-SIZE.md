@@ -2,6 +2,13 @@
 
 10.12. Что реально можно построить, а что нет.
 
+> **Correction (2026-12-10).** The parameter count used throughout this note,
+> 138.4M, came from a hand formula in `configs/train138m.toml`. The built model
+> is **191,351,292**: each block carries two SwiGLU FFNs (`moe_shared=1` plus
+> `moe_experts=1`, both read), while the factored embedding and latent attention
+> are smaller than the formula assumed. FLOP and token-per-parameter figures
+> below are therefore computed at 138.4M; see `research/ROUTER-INERT.md`.
+
 ## Измеренная мощность
 
 **23 618 ток/с на 138.4M dense → 6·N·rate = 19.6 TFLOP/s.**

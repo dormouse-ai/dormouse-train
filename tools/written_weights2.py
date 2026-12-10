@@ -48,7 +48,7 @@ SCALE = 10_000.0
 
 def _config(slots: bool, copy_weight: float) -> Config:
     """The previous arms' stack, with a 96-token document and the two-level table."""
-    base = load_config("configs/ww_arm_a.toml")
+    base = load_config("configs/archive/ww_arm_a.toml")
     model = replace(
         base.model,
         seq_len=96,

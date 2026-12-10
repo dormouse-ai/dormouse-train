@@ -46,8 +46,7 @@ def _events(workspace: Path, task: dict[str, Any]) -> list[dict[str, Any]] | Non
             "I will find every occurrence of the old symbol first.",
         ),
         (
-            f"sed -i 's/{old_name}/{new_name}/g' pkg/__init__.py pkg/core.py "
-            f"pkg/util.py check.py",
+            f"sed -i 's/{old_name}/{new_name}/g' pkg/__init__.py pkg/core.py pkg/util.py check.py",
             "Now replace it in every file, including check.py.",
         ),
         (
@@ -84,9 +83,7 @@ def _events(workspace: Path, task: dict[str, Any]) -> list[dict[str, Any]] | Non
 
 
 def build(count: int) -> int:
-    tasks = [
-        json.loads(line) for line in TASKS.read_text().splitlines() if line.strip()
-    ]
+    tasks = [json.loads(line) for line in TASKS.read_text().splitlines() if line.strip()]
     rename = [task for task in tasks if task["family"] == "rename" and task["split"] == "train"]
     out_dir = RECORDS / LABEL
     out_dir.mkdir(parents=True, exist_ok=True)

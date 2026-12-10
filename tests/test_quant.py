@@ -25,7 +25,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from dormouse_train.config import ModelConfig
-from dormouse_train.model import DormouseModel
+from dormouse_train.model import DormouseModel, lowbit
 from dormouse_train.model.hbit import quantize_int4
 from dormouse_train.model.quant import (
     NativeTernaryLinear,
@@ -53,6 +53,7 @@ SMALL = ModelConfig(
     d_ffn=64,
     vocab=256,
     seq_len=16,
+    weight_qat="none",
 )
 
 TERNARY = ModelConfig(
@@ -287,6 +288,7 @@ def test_ffn_rank_replaces_all_three_matrices() -> None:
             vocab=256,
             seq_len=16,
             ffn_tsct_rank=8,
+            weight_qat="none",
         )
     )
     mlp = model.blocks[0].mlp
@@ -484,3 +486,51 @@ def test_fp4_codes_follow_the_e2m1_grid() -> None:
     assert torch.allclose(q[0, :4], torch.tensor([0.0, 1.0, 6.0, -6.0]), atol=1e-6)
     assert torch.allclose(q[0, 4], torch.tensor(3.0), atol=1e-6)
     assert torch.allclose(q[0, 5], torch.tensor(0.5), atol=1e-6)
+
+
+#: The four-bit weight arm: same block shape as `SMALL`, four bits per weight.
+FOUR_BIT = dataclasses.replace(SMALL, weight_qat="int4_native")
+
+
+def test_int4_native_swaps_block_projections_and_leaves_the_head() -> None:
+    torch.manual_seed(14)
+    model = DormouseModel(FOUR_BIT)
+    block = model.blocks[0]
+    assert isinstance(block.attn.q_proj, lowbit.NativeInt4Linear)
+    assert isinstance(block.attn.o_proj, lowbit.NativeInt4Linear)
+    assert isinstance(block.mlp.down, lowbit.NativeInt4Linear)
+    assert type(model.head) is nn.Linear
+    assert model.head.weight is model.embed.weight
+    assert not [name for name, _ in model.named_parameters() if name.endswith(".scale")]
+
+
+def test_int4_native_forward_is_the_e2m1_read_not_the_shadow() -> None:
+    torch.manual_seed(15)
+    module = lowbit.NativeInt4Linear(64, 32)
+    x = torch.randn(2, 64)
+    want = F.linear(x, lowbit.int4_quantized(module.weight.detach(), module.levels))
+    assert torch.allclose(module(x), want, atol=1e-6)
+
+
+def test_int4_native_backward_is_finite_and_reports_ste() -> None:
+    torch.manual_seed(16)
+    take_ste_backward()
+    model = DormouseModel(FOUR_BIT)
+    x = torch.randint(0, FOUR_BIT.vocab, (2, 8))
+    y = torch.randint(0, FOUR_BIT.vocab, (2, 8))
+    model.loss(x, y).backward()
+    for name, param in model.named_parameters():
+        assert param.grad is not None, name
+        assert torch.isfinite(param.grad).all(), name
+    assert take_ste_backward() > 0
+
+
+def test_int4_checkpoint_state_dict_round_trips() -> None:
+    torch.manual_seed(17)
+    model = DormouseModel(FOUR_BIT)
+    state = model.state_dict()
+    assert "blocks.0.attn.q_proj.scale" not in state
+    restored = DormouseModel(FOUR_BIT)
+    restored.load_state_dict(state)
+    x = torch.randint(0, FOUR_BIT.vocab, (2, 8))
+    assert torch.equal(model(x), restored(x))

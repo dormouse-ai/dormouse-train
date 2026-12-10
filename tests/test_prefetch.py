@@ -34,9 +34,10 @@ def test_a_prefetch_does_not_move_the_batch(stream: Path) -> None:
 def test_the_starts_are_the_ones_batch_reads(stream: Path) -> None:
     bin_ = TokenBin(stream)
     for step in (0, 1, 41):
-        assert (bin_._starts(step, 4, 256, 7) == np.random.default_rng([7, step]).integers(
-            0, len(bin_) - 257 + 1, size=4
-        )).all()
+        assert (
+            bin_._starts(step, 4, 256, 7)
+            == np.random.default_rng([7, step]).integers(0, len(bin_) - 257 + 1, size=4)
+        ).all()
 
 
 def test_a_prefetch_on_a_missing_platform_is_a_no_op(stream: Path, monkeypatch) -> None:

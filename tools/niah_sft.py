@@ -108,7 +108,7 @@ def load_compatible(model: DormouseModel, state: dict[str, torch.Tensor]) -> lis
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default=str(ROOT / "configs/long256k_eval_3l.toml"))
+    ap.add_argument("--config", default=str(ROOT / "configs/archive/long256k_eval_3l.toml"))
     ap.add_argument("--ckpt", default=str(ROOT / "runs/masterpiece/ckpt.pt"))
     ap.add_argument("--out", default=str(ROOT / "runs/long256k/niah_sft.pt"))
     ap.add_argument("--steps", type=int, default=500)
@@ -200,9 +200,7 @@ def main() -> None:
     print("saved", out)
     if torch.cuda.is_available():
         print(
-            json.dumps(
-                {"peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
-            ),
+            json.dumps({"peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2)}),
             flush=True,
         )
 

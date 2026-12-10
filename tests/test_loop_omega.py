@@ -57,7 +57,9 @@ def test_omega_and_pure_norm_are_refused_together() -> None:
     from dormouse_train.config_load import load_config
     from dormouse_train.config_validate import validate
 
-    config = load_config(Path(__file__).resolve().parents[1] / "configs" / "baseline.toml")
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "archive" / "baseline.toml"
+    )
     refused = dataclasses.replace(
         config,
         model=dataclasses.replace(

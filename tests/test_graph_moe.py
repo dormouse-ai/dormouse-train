@@ -18,7 +18,7 @@ from dormouse_train.model.model import DormouseModel
 
 pytestmark = [
     pytest.mark.gpu,
-    pytest.mark.skipif(    not torch.cuda.is_available(), reason="CUDA graph capture needs CUDA"),
+    pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph capture needs CUDA"),
 ]
 
 CONFIG = ModelConfig(
@@ -105,7 +105,9 @@ def test_captured_capacity_dispatch_scores_the_replays_routing_at_the_real_shape
 
     from dormouse_train.model import quant
 
-    config = load_config(Path(__file__).resolve().parents[1] / "configs" / "train3b.toml").model
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "archive" / "train3b.toml"
+    ).model
     previous = quant._code_cache
     quant.set_code_cache(False)
     try:

@@ -1,6 +1,6 @@
 """Prefill bench for the scan: 2k, 32k and 256k at a constant 1,024-token slice.
 
-The model is built from `configs/long256k_eval_3l.toml` and the checkpoint is the 3L/768
+The model is built from `configs/archive/long256k_eval_3l.toml` and the checkpoint is the 3L/768
 pilot (runs/masterpiece/ckpt.pt by default). Only `loop_passes` changes with the input
 length, so every measurement runs the same weights, slice width and halo; the number of
 sequential carry steps is the only variable.
@@ -42,7 +42,7 @@ def peak_mb() -> float:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default=str(ROOT / "configs/long256k_eval_3l.toml"))
+    ap.add_argument("--config", default=str(ROOT / "configs/archive/long256k_eval_3l.toml"))
     ap.add_argument("--ckpt", default=str(ROOT / "runs/masterpiece/ckpt.pt"))
     ap.add_argument("--lengths", default="2048,32768,262144")
     ap.add_argument("--device", default="cpu")

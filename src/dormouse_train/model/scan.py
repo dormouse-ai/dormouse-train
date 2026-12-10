@@ -51,9 +51,7 @@ def scan(
     halo = min(halo, max(width // chunk, 1) * chunk)
     body = width * passes
     pieces = h[:, :body].reshape(h.shape[0], passes, width, h.shape[-1])
-    carries: list[torch.Tensor | None] | None = [None] * (
-        model.loop_end - model.loop_start
-    )
+    carries: list[torch.Tensor | None] | None = [None] * (model.loop_end - model.loop_start)
     out: list[torch.Tensor] = []
     for index in range(passes):
         if halo:

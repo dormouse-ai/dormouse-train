@@ -30,6 +30,12 @@ PATTERNS: dict[str, str] = {
     #: `blocks\.11\.` unconditionally silently matched nothing on any other depth, which
     #: is how a slice can look configured and freeze everything.
     "format": r"(blocks\.{last}\..*|^(norm|norm_f)\.weight$|^head\.|embed\.(a|b|weight)$)",
+    #: The same slice with the tied table left frozen. The table is the output head on
+    #: this stack (`logits = (h @ b.T) @ a.T`), so moving it trains the pretraining
+    #: distribution: the measured run at lr 5e-5 moved held-out loss 2.385 -> 22.547 in
+    #: 60 steps. A zero-initialised `FormatHead` (named `head.*`) can still learn a new
+    #: format here; `embed.a` and `embed.b` never match.
+    "format_frozen": r"(blocks\.{last}\..*|^(norm|norm_f)\.weight$|^head\.)",
 }
 
 

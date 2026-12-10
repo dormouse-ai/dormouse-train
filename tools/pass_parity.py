@@ -5,8 +5,9 @@ config from the same seed and compares the logits on one held-out window; the si
 parameters are zero (`embed`, `film`) or leave a zero `up` factor (`adapter`), so the
 difference must be exactly zero. It also prints the parameter count each arm adds.
 
-    python tools/pass_parity.py --configs configs/passsig_p0.toml configs/passsig_p1.toml \
-        configs/passsig_p2.toml configs/passsig_p3.toml
+    python tools/pass_parity.py --configs configs/archive/passsig_p0.toml \
+        configs/archive/passsig_p1.toml configs/archive/passsig_p2.toml \
+        configs/archive/passsig_p3.toml
 """
 
 from __future__ import annotations

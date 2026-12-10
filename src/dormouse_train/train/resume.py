@@ -19,6 +19,7 @@ from dormouse_core.journal import Journal
 
 from ..config import Config
 from ..model.model import DormouseModel
+from ..optim.rowlr import restore as restore_rows
 from .checkpoint import (
     FILENAME,
     corpus_stamp,
@@ -203,9 +204,11 @@ def restore(
     journal: Journal,
     device: torch.device,
     reset_optimizer: bool,
+    allow_code_drift: bool = False,
+    allow_row_cap_drift: bool = False,
 ) -> tuple[int, Journal]:
     """Load the checkpoint into `model` and `optimizer`; return the next step and journal."""
-    checkpoint = load(checkpoint_path)
+    checkpoint = load(checkpoint_path, allow_code_drift=allow_code_drift)
     #: The path is not an identity: a rebuild in place changes every window that
     #: `default_rng([seed, step])` picks, with no other signal. Compare the stream.
     stamp = corpus_stamp(config.data.train)
@@ -270,6 +273,13 @@ def restore(
         rate = torch.tensor(float(optimizer.param_groups[0]["lr"]), device=device)
         for group in optimizer.param_groups:
             group["lr"] = rate
+    #: `configure` measured the row cap before the checkpoint's weights were loaded.
+    #: Keep the stored clamp; a median that moved over 1% refuses unless allowed.
+    row = restore_rows(optimizer, model, allow_drift=allow_row_cap_drift)
+    if row is not None and row["saved"] != row["recomputed"]:
+        print(
+            f"checkpoint: row cap kept at {row['saved']:.6g} (recomputed {row['recomputed']:.6g})"
+        )
     start = checkpoint.step
     if start > 0:
         # A crash can journal a step after its checkpoint; the resumed run

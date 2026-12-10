@@ -3,10 +3,11 @@
 # The second pass shares parameters, so capacity per parameter is what grows.
 [model]
 embed_rank = 128
-#: TSCT product phase: ternary weights from a dense start, FFN factorised to rank 256.
+#: TSCT product phase: four-bit weights from a dense start, FFN factorised to rank 256.
 #: tools/convert_tsct.py writes runs/tsct_init/ckpt.pt from the 2B dense checkpoint.
 weight_qat = "int4_native"
 ffn_tsct_rank = 256
+factor_bits = 4
 layers = 18
 d_model = 576
 n_heads = 9

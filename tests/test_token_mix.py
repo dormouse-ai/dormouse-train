@@ -14,6 +14,8 @@ from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "build_token_mix.py"
 WORDS = [f"word{index:02d}" for index in range(40)]
 DOC_TOKENS = 10
+#: An added token that no document contains, so it can only mark a boundary.
+END = "<end>"
 
 
 def word_tokenizer(path: Path) -> None:
@@ -27,6 +29,20 @@ def word_tokenizer(path: Path) -> None:
     )
     tokenizer.train([str(corpus)], trainer)
     tokenizer.save(str(path))
+
+
+def word_tokenizer_with_end(path: Path) -> int:
+    """The same tokenizer plus a reserved `<end>` token; returns its id."""
+    corpus = path.parent / "vocab.txt"
+    corpus.write_text("\n".join(" ".join(WORDS) for _ in range(20)))
+    tokenizer = Tokenizer(models.WordLevel(unk_token="<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    trainer = trainers.WordLevelTrainer(
+        vocab_size=len(WORDS) + 2, special_tokens=["<unk>", END], show_progress=False
+    )
+    tokenizer.train([str(corpus)], trainer)
+    tokenizer.save(str(path))
+    return int(Tokenizer.from_file(str(path)).token_to_id(END))
 
 
 def write_source(path: Path, documents: int, seed: int) -> None:
@@ -137,3 +153,94 @@ def test_a_dry_source_is_split_in_proportion_by_the_rest(tmp_path: Path) -> None
     remaining = manifest["tokens"] - counts["b"]
     assert abs(counts["a"] / remaining - 0.5 / 0.7) <= 0.01
     assert abs(counts["c"] / remaining - 0.2 / 0.7) <= 0.01
+
+
+def test_eos_token_terminates_every_document(tmp_path: Path) -> None:
+    """With `--eos-token` and `--no-cut`, no document is split and every one ends in it."""
+    tokenizer = tmp_path / "tokenizer.json"
+    eos = word_tokenizer_with_end(tokenizer)
+    shares = {"a": 0.6, "b": 0.4}
+    sizes = {"a": 400, "b": 300}
+    for name, count in sizes.items():
+        write_source(tmp_path / f"{name}.bytes", count, seed=ord(name))
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(
+            {
+                "kind": "bytes",
+                "sources": [{"name": name, "share": share} for name, share in shares.items()],
+            }
+        )
+    )
+
+    out = tmp_path / "out"
+    subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--manifest",
+            str(tmp_path / "manifest.json"),
+            "--tokenizer",
+            str(tokenizer),
+            "--out",
+            str(out),
+            "--tokens",
+            "507",
+            "--heldout-tokens",
+            "120",
+            "--chunk-bytes",
+            "128",
+            "--eos-token",
+            str(eos),
+            "--no-cut",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    for split in ("train", "heldout"):
+        ids = np.fromfile(out / f"{split}.bin", dtype=np.uint16)
+        manifest = json.loads((out / f"{split}.bin.json").read_text())
+        assert manifest["tokens"] == ids.size == (out / f"{split}.bin").stat().st_size // 2
+        assert manifest["eos_token"] == eos
+        assert manifest["documents"] == sum(1 for token in ids if token == eos)
+        assert manifest["eos_count"] == manifest["documents"]
+        assert int(ids[-1]) == eos
+        #: No empty document: two markers never touch, and the stream does not start with one.
+        assert not np.any((ids[:-1] == eos) & (ids[1:] == eos))
+        assert int(ids[0]) != eos
+        #: Every document holds exactly DOC_TOKENS words plus its marker.
+        assert (ids.size - manifest["documents"]) % DOC_TOKENS == 0
+
+    train = json.loads((out / "train.bin.json").read_text())
+    assert train["tokens"] >= 507
+    assert train["bytes_per_token"] > 0
+
+
+def test_eos_token_without_no_cut_is_refused(tmp_path: Path) -> None:
+    """A cut final document would lose its marker, so the builder must refuse."""
+    tokenizer = tmp_path / "tokenizer.json"
+    eos = word_tokenizer_with_end(tokenizer)
+    write_source(tmp_path / "a.bytes", 40, seed=1)
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"kind": "bytes", "sources": [{"name": "a", "share": 1.0}]})
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(TOOL),
+            "--manifest",
+            str(tmp_path / "manifest.json"),
+            "--tokenizer",
+            str(tokenizer),
+            "--out",
+            str(tmp_path / "out"),
+            "--tokens",
+            "101",
+            "--heldout-tokens",
+            "20",
+            "--eos-token",
+            str(eos),
+        ],
+        capture_output=True,
+    )
+    assert result.returncode != 0

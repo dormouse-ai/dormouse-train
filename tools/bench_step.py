@@ -1,6 +1,6 @@
 """Timed steps in four execution modes: tokens per second, BPB and peak memory.
 
-    python tools/bench_step.py --config configs/train_100m_v2_kda_gqa.toml \\
+    python tools/bench_step.py --config configs/archive/train_100m_v2_kda_gqa.toml \\
         --batch 1 --seq-len 8192 --loop-passes 2 --steps 20
 
 Each mode builds the model from the same seed and reads the same windows, so the

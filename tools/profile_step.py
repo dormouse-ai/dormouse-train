@@ -5,7 +5,7 @@ is whether that rebuild or the surrounding launch overhead owns the step. This r
 steps under `torch.profiler` and prints the top kernels by self time and the top
 allocation sites, which is enough to tell the two apart.
 
-    python tools/profile_step.py --config configs/train_100m_tsct.toml --steps 6
+    python tools/profile_step.py --config configs/archive/train_100m_tsct.toml --steps 6
 """
 
 from __future__ import annotations

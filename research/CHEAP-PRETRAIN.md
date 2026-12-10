@@ -835,7 +835,7 @@
 
 ### 1. Граф не терялся
 
-`configs/train_100m_tsct.toml:51` — `cuda_graph = true`. **Продакшн уже в графе.**
+`configs/archive/train_100m_tsct.toml:51` — `cuda_graph = true`. **Продакшн уже в графе.**
 
 ### 2. Замер, back-to-back, одинаковые веса и окно
 

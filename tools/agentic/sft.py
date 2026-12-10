@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from protocol import SYSTEM, serialize_tool_call  # noqa: E402
+from protocol import SYSTEM, render_tool_result, serialize_tool_call  # noqa: E402
 from sft_encode import encode_chat as _encode  # noqa: E402
 
 from dormouse_train.data.sft import (  # noqa: E402
@@ -95,12 +95,26 @@ def _events(path: Path) -> list[dict[str, Any]]:
     return items
 
 
+class _MissingExit(Exception):
+    """A tool result whose exit the event does not record; its document is dropped."""
+
+
 def _tool_exit(part: dict[str, Any]) -> int | None:
+    """The exit the event records, or the one its shape determines.
+
+    Non-shell tools are not a subprocess: `evaluate._tool_text` returns 0 for a completed
+    operation and 1 for a refused one, and the event records that same outcome as
+    `status`. Reading it back is recovery of the evaluator's own convention.
+    """
     state = part.get("state") or {}
     metadata = state.get("metadata") or {}
     inner = metadata.get("metadata") or {}
     value = inner.get("exit", metadata.get("exit"))
-    return value if isinstance(value, int) else None
+    if isinstance(value, int):
+        return value
+    if part.get("tool") != "shell" and state.get("status") in {"completed", "error"}:
+        return 0 if state.get("status") == "completed" else 1
+    return None
 
 
 def messages_for(record: dict[str, Any], task: dict[str, Any]) -> list[dict[str, str]] | None:
@@ -141,14 +155,23 @@ def messages_for(record: dict[str, Any], task: dict[str, Any]) -> list[dict[str,
             turns.append({"role": "assistant", "content": content + "\n" + block})
             pending_text = []
             output = state.get("output")
-            if not isinstance(output, str):
+            #: An absent output is not JSON `null`: a rejected call has nothing to say, and
+            #: the literal `null` is a token shape the evaluation tools never send.
+            if output is None:
+                output = ""
+            elif not isinstance(output, str):
                 output = json.dumps(output, ensure_ascii=False)
             output = _relative(output)
             exit_code = _tool_exit(part)
+            #: A shell call the harness refused before running (`providerResult.executed`
+            #: false) has no exit anywhere in the event. Inventing one would train on a
+            #: header the live harness, which ran the command, can never send: drop it.
+            if exit_code is None:
+                raise _MissingExit
             turns.append(
                 {
                     "role": "user",
-                    "content": _clean(f"Tool result (exit {exit_code}):\n{output[:4000]}"),
+                    "content": _clean(render_tool_result(exit_code, output[:4000])),
                 }
             )
             calls += 1
@@ -206,6 +229,7 @@ def build(
         "duplicate": 0,
         "heldout_leak": 0,
         "absolute_path": 0,
+        "missing_exit": 0,
     }
     seen_text: set[str] = set()
 
@@ -220,7 +244,11 @@ def build(
         if task["split"] == "train" and _task_identity(task) in heldout_identity:
             skipped["heldout_leak"] += 1
             continue
-        messages = messages_for(record, task)
+        try:
+            messages = messages_for(record, task)
+        except _MissingExit:
+            skipped["missing_exit"] += 1
+            continue
         if messages is None:
             skipped["no_call"] += 1
             continue
@@ -264,9 +292,7 @@ def build(
     train_tokens, supervised = write("train.bin", train_ids)
     hold_tokens, hold_supervised = write("heldout.bin", hold_ids) if hold_ids else (0, 0)
     token_sha = hashlib.sha256(tokenizer_path.read_bytes()).hexdigest()
-    teacher = (
-        "Bonsai 2.5 27B (local llama-server, 8092)" if label.startswith("bonsai") else label
-    )
+    teacher = "Bonsai 2.5 27B (local llama-server, 8092)" if label.startswith("bonsai") else label
     train_bpt = round(train_bytes / max(1, train_tokens), 6)
     meta = {
         "label": label,

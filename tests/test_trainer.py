@@ -82,9 +82,10 @@ def tiny_config(
 
 
 def records(config: Config) -> list[dict[str, object]]:
-    """Read the journal of one run."""
-    path = config.train.out / "run.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    """Read the journal of one run, following a resume's chain of segments."""
+    from dormouse_core.journal import Journal
+
+    return Journal.open(config.train.out / "run.jsonl").records
 
 
 def step_losses(config: Config) -> list[float]:
@@ -140,7 +141,11 @@ def test_adamw8bit_step_reports_the_engine_that_ran(tmp_path: Path) -> None:
 
 
 def test_a_signalled_stop_saves_and_journals_the_signal(tmp_path: Path) -> None:
-    """SIGTERM must end at a checkpoint with a `stop` line, not a traceback."""
+    """SIGTERM must end at a checkpoint with a `stop` line, not a traceback.
+
+    The stop is checked before a step runs, so a signal already set saves at step 0:
+    zero completed steps, nothing to replay, no eval boundary involved.
+    """
     import signal
 
     config = tiny_config(tmp_path, steps=5)
@@ -152,10 +157,47 @@ def test_a_signalled_stop_saves_and_journals_the_signal(tmp_path: Path) -> None:
     trainer.stop.request(signal.SIGTERM)
     trainer.run()
 
-    assert load(config.train.out / "ckpt.pt").step == 1
+    assert load(config.train.out / "ckpt.pt").step == 0
     stop = next(r for r in records(config) if r["kind"] == "stop")
     assert stop["signal"] == "SIGTERM"
     assert stop["saved"] is True
+    assert [r for r in records(config) if r["kind"] == "step"] == []
+
+
+def test_a_stop_is_honoured_off_the_eval_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop must not wait for an eval or checkpoint boundary.
+
+    The signal arrives at step 2, between boundaries (eval_every is far above the run),
+    and the next step's first check must save and return instead of completing step 3.
+    """
+    import signal
+
+    from dormouse_core.journal import Journal
+
+    config = tiny_config(tmp_path, steps=10)
+    config = dataclasses.replace(
+        config,
+        train=dataclasses.replace(config.train, ckpt_every=1000, eval_every=1000),
+    )
+    trainer = Trainer(config, steps=10, device="cpu")
+    original = Journal.write
+
+    def write(self: Journal, kind: str, **fields: object) -> dict[str, object]:
+        record = original(self, kind, **fields)
+        if kind == "step" and fields.get("step") == 2:
+            trainer.stop.request(signal.SIGTERM)
+        return record
+
+    monkeypatch.setattr(Journal, "write", write)
+    trainer.run()
+
+    assert load(config.train.out / "ckpt.pt").step == 3
+    stop = next(r for r in records(config) if r["kind"] == "stop")
+    assert stop["step"] == 3
+    assert [r for r in records(config) if r["kind"] == "eval"] == []
+    assert [r["step"] for r in records(config) if r["kind"] == "step"] == [0, 1, 2]
 
 
 def test_resume_continues_the_same_trajectory(tmp_path: Path) -> None:
@@ -250,7 +292,15 @@ def write_sft_tokenizer(path: Path) -> Path:
     """A minimal vocabulary that names the two role ids the SFT stream uses."""
     inner = HFTokenizer(
         models.WordLevel(
-            {"<|end|>": 4, "<|assistant|>": 7, "[UNK]": 0},
+            {
+                "[UNK]": 0,
+                "a": 6,
+                "b": 30,
+                "c": 40,
+                "d": 41,
+                "<|end|>": 4,
+                "<|assistant|>": 7,
+            },
             unk_token="[UNK]",
         )
     )
