@@ -70,7 +70,6 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
         """
         return tl.minimum(step, 448.0)
 
-
     @triton.jit
     def _quant_rows_kernel(
         X,
@@ -251,7 +250,7 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
         #: The dw operand: one e4m3 scale per 16-row group of a column, pairs down M.
         g16 = tl.max(absx, 0)
         tstep = tl.maximum(g16 * (1.0 / _CEIL), 1e-8)
-        ts8 = tstep.to(tl.float8e4nv)
+        ts8 = _ceiling(tstep).to(tl.float8e4nv)
         tsf = tl.maximum(ts8.to(tl.float32), _FLOOR)
         tcode = _codes(xf, tsf[None, :])
         even, odd = tl.split(tl.permute(tl.reshape(tcode, (8, 2, BLOCK)), (0, 2, 1)))
@@ -291,12 +290,14 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
         tl.store(ROWMAX + off, tl.zeros((BLOCK,), tl.int32), mask=off < C)
 
 
-def _state(module: Any, key: str, c: int) -> tuple[torch.Tensor, torch.Tensor, list[bool]]:
+def _state(
+    module: Any, key: str, c: int, device: torch.device | None = None
+) -> tuple[torch.Tensor, torch.Tensor, list[bool]]:
     """`([shift, inv], row amax bits, [seeded])` for one call site, kept on the module."""
     slots = module.__dict__.setdefault("_fp4_shift", {})
     entry = slots.get(key)
     if entry is None:
-        device = torch.device("cuda")
+        device = torch.device("cuda") if device is None else device
         entry = (
             torch.tensor([0.0, 0.0], dtype=torch.float32, device=device),
             torch.zeros((c,), dtype=torch.int32, device=device),
@@ -312,7 +313,7 @@ def _seed(module: Any, key: str, x: torch.Tensor, transpose: bool) -> None:
     if entry is not None and entry[2][0]:
         return
     amax = x.float().abs().amax(dim=0 if transpose else 1).contiguous().view(torch.int32)
-    state, _rowmax, seeded = _state(module, key, amax.numel())
+    state, _rowmax, seeded = _state(module, key, amax.numel(), amax.device)
     _step_shift_kernel[(1,)](amax, state, amax.numel(), 4096)
     seeded[0] = True
 
@@ -330,7 +331,7 @@ def quantise_rows(
         rowmax = torch.zeros((m,), dtype=torch.int32, device=x.device)
     else:
         _seed(module, key, x, False)
-        state, rowmax, _ = _state(module, key, m)
+        state, rowmax, _ = _state(module, key, m, x.device)
     out = torch.empty((m, k // 2), dtype=torch.uint8, device=x.device)
     scale = torch.empty(
         (((m + 127) // 128) * (k // 64) * 512), dtype=torch.float8_e4m3fn, device=x.device
@@ -356,7 +357,7 @@ def quantise_transposed(
         rowmax = torch.zeros((c,), dtype=torch.int32, device=x.device)
     else:
         _seed(module, key, x, True)
-        state, rowmax, _ = _state(module, key, c)
+        state, rowmax, _ = _state(module, key, c, x.device)
     out = torch.empty((c, m // 2), dtype=torch.uint8, device=x.device)
     scale = torch.empty(
         (((c + 127) // 128) * (m // 64) * 512), dtype=torch.float8_e4m3fn, device=x.device
@@ -364,7 +365,9 @@ def quantise_transposed(
     _pack_t_kernel[(m // 64, (c + 63) // 64)](
         x, out, scale, rowmax, state, m, c, 64, m // 64, num_warps=4
     )
-    _step_shift_kernel[(1,)](rowmax, state, c, 4096)
+    #: The fold belongs to `step`, after the caller's `unscale`: this call's codes were
+    #: divided by the shift already in `state`, so replacing it here would hand the
+    #: unscale a different factor. The row maxima this pass wrote stay for that fold.
     return out.view(torch.float4_e2m1fn_x2), scale
 
 
@@ -445,7 +448,7 @@ def dw_armed() -> bool:
     return lowbit_mm.mode() == "fp4" and lowbit_mm.backward_mode() in ("dw", "both")
 
 
-def step(module: Any | None, key: str) -> None:
+def step(module: Any | None, key: str, device: torch.device | None = None) -> None:
     """Fold this call's amax into the shift for the next one; after the unscale, never before.
 
     Order matters because `state` is what both the quantiser and `unscale` read: updating
@@ -453,7 +456,7 @@ def step(module: Any | None, key: str) -> None:
     """
     if module is None:
         return
-    state, rowmax, seeded = _state(module, key, 1)
+    state, rowmax, seeded = _state(module, key, 1, device)
     if seeded[0]:
         _step_shift_kernel[(1,)](rowmax, state, rowmax.numel(), 4096)
 
@@ -461,7 +464,7 @@ def step(module: Any | None, key: str) -> None:
 def unscale(t: torch.Tensor, module: Any | None, key: str) -> torch.Tensor:
     """Multiply a product back by `1/shift`, in place, in one kernel."""
     if module is not None:
-        t.mul_(_state(module, key, 1)[0][1])
+        t.mul_(_state(module, key, 1, t.device)[0][1])
     return t
 
 

@@ -381,6 +381,9 @@ class SlotMemory(nn.Module):
             index = torch.where(free, candidates[:, position], index)
             found = found | free
         scale = values.abs().mean(dim=-1, keepdim=True).clamp_min(1e-6)
+        #: The stored scale is fp16, so the threshold is decided against the value the
+        #: read will multiply by, not the fp32 value it was written from.
+        scale = scale.to(torch.float16).float()
         codes = torch.sign(values)
         codes = torch.where(values.abs() < 0.5 * scale, torch.zeros_like(codes), codes)
         self.codes[index] = codes.to(torch.int8)
@@ -420,13 +423,18 @@ class SlotMemory(nn.Module):
         index = self.address(torch.stack((entity.long(), attribute.long() + self.attr_base), dim=1))
         key = index + 1
         scale = values.abs().mean(dim=-1, keepdim=True).clamp_min(1e-6)
+        #: The stored scale is fp16, so the threshold is decided against the value the
+        #: read will multiply by, not the fp32 value it was written from.
+        scale = scale.to(torch.float16).float()
         codes = torch.sign(values)
         codes = torch.where(values.abs() < 0.5 * scale, torch.zeros_like(codes), codes)
         self.codes[index] = codes.to(torch.int8)
         self.scales[index] = scale.squeeze(-1).to(torch.float16)
         self.keys[index] = key.to(torch.int32)
         self.tokens[index] = (
-            token_ids.to(torch.int32) if token_ids is not None else torch.full_like(key, -1)
+            token_ids.to(torch.int32)
+            if token_ids is not None
+            else torch.full_like(key, -1).to(torch.int32)
         )
         if counters is not None:
             counters.count("slot_written", int(index.numel()))

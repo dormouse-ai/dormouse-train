@@ -85,12 +85,18 @@ def _check_width(x: torch.Tensor) -> None:
 
 
 def store_fp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Pack `x` into E2M1 codes (two per byte) and one bf16 scale per 32 values."""
+    """Pack `x` into E2M1 codes (two per byte) and one bf16 scale per 32 values.
+
+    The divisor is the bf16 rounding of `amax/6`, not the fp32 value: `load_fp4`
+    multiplies by the stored bf16 scale, and a group divided by a step it was not
+    multiplied by carries a systematic error of up to half a bf16 ulp.
+    """
     _check_width(x)
     shape = x.shape
     width = shape[-1]
     rows = x.detach().reshape(-1, GROUP).float()
     scale = (rows.abs().amax(dim=1, keepdim=True) / 6.0).clamp_min(1e-30)
+    scale = scale.to(torch.bfloat16).float()
     normal = rows / scale
     index = torch.bucketize(normal.abs(), _bounds(x.device, torch.float32))
     code = index.to(torch.uint8) | ((normal < 0).to(torch.uint8) << 3)

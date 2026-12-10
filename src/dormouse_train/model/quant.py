@@ -253,6 +253,11 @@ def prepare(model: nn.Module) -> int:
     previous replay left, and every later use inside the same step is a cache hit. In
     eager training the cache already keys on the weight's version, so the rebuild is
     the one the first use would have paid; the count is returned for the report.
+
+    A frozen weight never moves, so its cached code stays the code its version
+    describes. Rebuilding it would record a kernel per replay that recomputes a
+    constant, which is why the freshness check short-circuits it: `code_builds` then
+    counts only the weights the optimizer can change.
     """
     if not _code_cache:
         return 0
@@ -263,6 +268,15 @@ def prepare(model: nn.Module) -> int:
                 dict[str, tuple[torch.Tensor, int, str, torch.Tensor]],
                 module.__dict__.setdefault("_codes", {}),
             )
+            entry = cache.get(slot)
+            if (
+                not shadow.requires_grad
+                and entry is not None
+                and entry[0] is shadow
+                and entry[1] == shadow._version
+                and entry[2] == _THRESHOLD_MODE
+            ):
+                continue
             cache[slot] = (shadow, shadow._version, _THRESHOLD_MODE, ternary_codes(shadow))
             built += 1
     return built

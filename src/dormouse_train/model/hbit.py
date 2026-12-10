@@ -64,12 +64,17 @@ def hadamard(x: torch.Tensor, block: int | None = None) -> torch.Tensor:
 def quantize_int4(x: torch.Tensor, *, eps: float = 1e-5) -> torch.Tensor:
     """Per-token INT4 activation with the paper's absmean scale, straight-through.
 
-    `β = mean(|x|)`, `scale = β/√7`, values clamped to `[-8, 7]` and dequantised.
-    The gradient passes through the quantiser unchanged, which is the STE the paper uses.
+    `β = mean(|x|)`, `scale = β/√7` (and `eps` for an all-zero row), values clamped
+    to `[-8, 7]` and dequantised by the same `scale` they were divided by. Adding
+    `eps` to the divisor while multiplying by the bare scale gave a row below
+    `eps·√7` a step it was never multiplied back with, and annihilated it.
     """
     beta = x.detach().abs().mean(dim=-1, keepdim=True)
     scale = beta / math.sqrt(7.0)
-    codes = torch.round(x / (scale + eps)).clamp(-8, 7)
+    #: `eps` guards only the all-zero row: a floor in absolute units would replace a tiny
+    #: row's own step with one it was never multiplied back with, zeroing the row.
+    scale = torch.where(scale > 0.0, scale, torch.full_like(scale, eps))
+    codes = torch.round(x / scale).clamp(-8, 7)
     return x + (codes * scale - x).detach()
 
 
