@@ -87,6 +87,17 @@ def _agent_docs(meta: dict[str, Any], blob: np.ndarray) -> list[np.ndarray]:
     return docs
 
 
+def _stream_bytes(tokenizer: Tokenizer, docs: list[np.ndarray]) -> int:
+    """The UTF-8 bytes `docs` decode back to, measured on the stream itself.
+
+    A mix needs its own denominator: chat is ~4.17 bytes/token and agent trajectories
+    ~2.91, so one source's ratio cannot describe the other half.
+    """
+    return sum(
+        len(tokenizer.decode(doc.tolist(), skip_special_tokens=False).encode()) for doc in docs
+    )
+
+
 def _chat_heldout(count: int, tokenizer: Tokenizer) -> list[dict[str, Any]]:
     """Take `count` single-turn rows from the official test split."""
     held: list[dict[str, Any]] = []
@@ -188,8 +199,11 @@ def build(
             chat_heldout, assistant_ids=assistant_ids, end_ids=end_ids
         )
         chat_heldout_lengths = [int(doc.size) for doc in heldout_docs]
-        chat_bytes = sum(len(_render(row["messages"]).encode()) for row in heldout)
-        chat_bpt = chat_bytes / max(1, int(chat_heldout.size))
+        chat_bytes = _stream_bytes(tokenizer, chat_docs)
+        chat_tokens_final = int(sum(doc.size for doc in chat_docs))
+        chat_train_bpt = chat_bytes / max(1, chat_tokens_final)
+        chat_heldout_bytes = sum(len(_render(row["messages"]).encode()) for row in heldout)
+        chat_heldout_bpt = chat_heldout_bytes / max(1, int(chat_heldout.size))
         (chat_only_out / "train.bin").write_bytes(chat_train.tobytes())
         (chat_only_out / "heldout.bin").write_bytes(chat_heldout.tobytes())
         (chat_only_out / "train.bin.json").write_text(
@@ -207,7 +221,18 @@ def build(
                     "heldout_supervised_tokens": int(chat_heldout_mask.sum()),
                     "heldout_documents": len(heldout_docs),
                     "heldout_document_lengths": chat_heldout_lengths,
-                    "bytes_per_token": round(chat_bpt, 6),
+                    "bytes_per_token": round(chat_train_bpt, 6),
+                    "sources": [
+                        {
+                            "name": "smoltalk-all",
+                            "license": "apache-2.0",
+                            "tokens": int(chat_train.size),
+                            "documents": len(chat_docs),
+                            "bytes_per_token": round(chat_train_bpt, 6),
+                            "distillation": True,
+                            "teacher": "OpenHermes/GPT-4 style synthetic replies in SmolTalk",
+                        }
+                    ],
                     "chat_heldout_prompts": len(heldout),
                     "tokenizer": str(TOKENIZER),
                     "tokenizer_sha": token_sha,
@@ -231,7 +256,18 @@ def build(
                     "documents": len(heldout_docs),
                     "document_lengths": chat_heldout_lengths,
                     "chat_heldout_prompts": len(heldout),
-                    "bytes_per_token": round(chat_bpt, 6),
+                    "bytes_per_token": round(chat_heldout_bpt, 6),
+                    "sources": [
+                        {
+                            "name": "smoltalk-all",
+                            "license": "apache-2.0",
+                            "tokens": int(chat_heldout.size),
+                            "documents": len(heldout_docs),
+                            "bytes_per_token": round(chat_heldout_bpt, 6),
+                            "distillation": True,
+                            "teacher": "OpenHermes/GPT-4 style synthetic replies in SmolTalk",
+                        }
+                    ],
                     "tokenizer": str(TOKENIZER),
                     "tokenizer_sha": token_sha,
                     "seed": seed,
@@ -250,10 +286,16 @@ def build(
 
     chat_tokens_final = int(sum(doc.size for doc in chat_docs))
     agent_tokens = int(sum(doc.size for doc in agent_docs))
+    chat_bytes = _stream_bytes(tokenizer, chat_docs)
+    agent_bytes = _stream_bytes(tokenizer, agent_docs)
     total = int(train.size)
     supervised = int(mask.sum())
     if chat_tokens_final == 0 or agent_tokens == 0:
         raise SystemExit("one half of the mix is empty")
+    #: The stream's own measurement, weighted by the two halves. The previous value was
+    #: the agent held-out split's ratio (2.821304) stamped on a 77 % chat mix whose real
+    #: ratio is 3.881055: a 37.6 % error in every BPB that divides by it.
+    train_bpt = (chat_bytes + agent_bytes) / max(1, total)
 
     out.mkdir(parents=True, exist_ok=True)
     (out / "train.bin").write_bytes(train.tobytes())
@@ -295,7 +337,7 @@ def build(
         "agent_documents": len(agent_docs),
         "chat_heldout_prompts": len(heldout),
         "agent_heldout_tokens": int((agent_dir / "heldout.bin").stat().st_size // 2),
-        "bytes_per_token": round(agent_heldout_bytes / max(1, int(agent_heldout_blob.size)), 6),
+        "bytes_per_token": round(train_bpt, 6),
         "agent_heldout_tasks": agent_meta["heldout_tasks"],
         "agent_heldout_supervised_tokens": agent_heldout_supervised,
         "sources": [
@@ -304,6 +346,7 @@ def build(
                 "license": "apache-2.0",
                 "tokens": chat_tokens_final,
                 "documents": len(chat_docs),
+                "bytes_per_token": round(chat_bytes / max(1, chat_tokens_final), 6),
                 "distillation": True,
                 "teacher": "OpenHermes/GPT-4 style synthetic replies in SmolTalk",
             },
@@ -312,6 +355,7 @@ def build(
                 "license": "internal",
                 "tokens": agent_tokens,
                 "documents": len(agent_docs),
+                "bytes_per_token": round(agent_bytes / max(1, agent_tokens), 6),
                 "distillation": True,
                 "teacher": agent_meta.get("teacher"),
             },

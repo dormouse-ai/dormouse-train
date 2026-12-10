@@ -194,6 +194,7 @@ def build(
 
     train_ids: list[int] = []
     hold_ids: list[int] = []
+    train_bytes = 0
     hold_bytes = 0
     docs: list[dict[str, Any]] = []
     hold_docs: list[dict[str, Any]] = []
@@ -238,7 +239,9 @@ def build(
             continue
         target = train_ids if task["split"] == "train" else hold_ids
         target.extend(ids)
-        if task["split"] == "heldout":
+        if task["split"] == "train":
+            train_bytes += len(text.encode())
+        else:
             hold_bytes += len(text.encode())
         entry = {
             "task": task["id"],
@@ -261,13 +264,15 @@ def build(
     train_tokens, supervised = write("train.bin", train_ids)
     hold_tokens, hold_supervised = write("heldout.bin", hold_ids) if hold_ids else (0, 0)
     token_sha = hashlib.sha256(tokenizer_path.read_bytes()).hexdigest()
+    teacher = (
+        "Bonsai 2.5 27B (local llama-server, 8092)" if label.startswith("bonsai") else label
+    )
+    train_bpt = round(train_bytes / max(1, train_tokens), 6)
     meta = {
         "label": label,
         "kind": "agentic-sft",
         "distillation": True,
-        "teacher": "Bonsai 2.5 27B (local llama-server, 8092)"
-        if label.startswith("bonsai")
-        else label,
+        "teacher": teacher,
         "format": "render_chat turns, uint16",
         "dtype": "uint16",
         "tokens": train_tokens,
@@ -276,8 +281,21 @@ def build(
         "documents": len(docs),
         "heldout_tokens": hold_tokens,
         "heldout_supervised_tokens": hold_supervised,
-        #: The held-out split's own measurement, used by heldout_bytes_per_token.
-        "bytes_per_token": round(hold_bytes / hold_tokens, 6) if hold_tokens else None,
+        #: Each file's own measurement. The train manifest used the held-out split's
+        #: ratio here, which is a denominator from another stream (2.821304 against the
+        #: train stream's 2.912054 on the first agentic corpus).
+        "bytes_per_token": train_bpt,
+        "sources": [
+            {
+                "name": label,
+                "license": "internal",
+                "tokens": train_tokens,
+                "documents": len(docs),
+                "bytes_per_token": train_bpt,
+                "distillation": True,
+                "teacher": teacher,
+            }
+        ],
         "heldout_documents": len(hold_docs),
         "heldout_tasks": sum(1 for task in tasks.values() if task["split"] == "heldout"),
         "tokenizer": str(tokenizer_path),
@@ -295,6 +313,15 @@ def build(
         "supervised_fraction": round(hold_supervised / max(1, hold_tokens), 4),
         "documents": len(hold_docs),
         "documents_meta": hold_docs,
+        "bytes_per_token": round(hold_bytes / max(1, hold_tokens), 6),
+        "sources": [
+            {
+                **meta["sources"][0],
+                "tokens": hold_tokens,
+                "documents": len(hold_docs),
+                "bytes_per_token": round(hold_bytes / max(1, hold_tokens), 6),
+            }
+        ],
     }
     (out / "heldout.bin.json").write_text(json.dumps(heldout_meta, indent=1))
     for label, count, supervised_count in (

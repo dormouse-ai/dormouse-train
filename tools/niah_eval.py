@@ -58,11 +58,14 @@ def example(tok, buf, rng, total, depth, word):
     fact = tok.encode(f" The secret word is {word}.").ids
     prompt = tok.encode(" The secret word is").ids
     answer = tok.encode(f" {word}").ids
-    body_len = total - len(prompt) - len(answer)
+    body_len = total - len(prompt)
     seq = filler(body_len, rng, buf)
     pos = int(depth * (body_len - len(fact) - 1))
     seq[pos : pos + len(fact)] = fact
-    x = np.concatenate([seq, np.asarray(prompt), np.asarray(answer)])
+    #: The answer is scored as the token after the question. Appending it to the input
+    #: and reading its own position scores an echo of the input token (6/8 with the
+    #: fact deleted), not retrieval.
+    x = np.concatenate([seq, np.asarray(prompt)])
     assert len(x) == total
     return torch.from_numpy(x)[None], answer[0]
 
@@ -74,6 +77,7 @@ def main() -> None:
     ap.add_argument("--lengths", default="2048,32768,262144")
     ap.add_argument("--depths", default="0.05,0.25,0.5,0.9")
     ap.add_argument("--samples", type=int, default=2)
+    ap.add_argument("--batch", type=int, default=1)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--out", default=str(ROOT / "runs/long256k/niah.jsonl"))
     args = ap.parse_args()
@@ -98,19 +102,25 @@ def main() -> None:
             hits = 0
             n = args.samples
             t0 = time.perf_counter()
-            for s in range(n):
-                #: The same word at every depth, so the curve is position, not word difficulty.
-                word = test_words[s % len(test_words)][1]
-                rng = np.random.default_rng([s, int(depth * 1000), length])
-                x, target = example(tok, buf, rng, length, depth, word)
-                x = x.to(args.device)
+            for start in range(0, n, args.batch):
+                xs: list[torch.Tensor] = []
+                targets: list[int] = []
+                for s in range(start, min(start + args.batch, n)):
+                    #: The same word at every depth, so the curve is position, not word difficulty.
+                    word = test_words[s % len(test_words)][1]
+                    rng = np.random.default_rng([s, int(depth * 1000), length])
+                    x, target = example(tok, buf, rng, length, depth, word)
+                    xs.append(x)
+                    targets.append(target)
+                x = torch.cat(xs).to(args.device)
                 with torch.no_grad():
                     model.pass_states = None
                     h = model.embed(x)
                     h = scan_mod.scan(model, h, None)
                     h = model._finish(h[:, -1:], x[:, -1:], None, False)
-                    logits = model.head(h)[0, 0]
-                hits += int(logits.argmax()) == target
+                    logits = model.head(h)[:, 0]
+                want = torch.tensor(targets, device=args.device)
+                hits += int((logits.argmax(dim=-1) == want).sum())
             dt = (time.perf_counter() - t0) / n
             row = {
                 "length": length,
