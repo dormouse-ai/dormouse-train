@@ -12,3 +12,15 @@ runs/
 *.bin
 *.pt
 *.log
+
+# Local run debris and rebuilt corpora: the bins are regenerable from their builders and
+# trajectories, and a corpus is megabytes of data the repository should not carry.
+.failed-mfu/
+data-agentic/
+data-agentic-old/
+data-agentic-clean/
+data-agentic-special/
+data-chat/
+data-merged/*.bin
+data-merged/*.json
+data-merged/*.jsonl

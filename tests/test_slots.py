@@ -73,6 +73,28 @@ def test_read_fires_and_hits_after_a_write() -> None:
     assert counters.counts["slot_hit"] > 0
 
 
+def test_a_written_slot_moves_the_output_when_the_read_map_is_live() -> None:
+    """A read that fires is not an effect: the stored value must reach the logits.
+
+    `out.weight` starts at zero, so every existing slot test would pass if the read
+    were deleted. This arms the read map and compares an empty table with a written one.
+    """
+    torch.manual_seed(5)
+    model = DormouseModel(_config())
+    model.eval()
+    slots = model.slots
+    assert slots is not None
+    with torch.no_grad():
+        slots.out.weight.copy_(torch.eye(slots.d_slot, slots.d_model))
+    x = torch.randint(2, 512, (2, 32))
+    with torch.no_grad():
+        before = model(x).clone()
+    slots.write(x, model.embed)
+    with torch.no_grad():
+        after = model(x)
+    assert not torch.allclose(before, after), "the written slot never reached the output"
+
+
 def test_storage_is_ternary() -> None:
     """Every stored code is in {-1, 0, +1}; the scale carries the magnitude."""
     torch.manual_seed(3)

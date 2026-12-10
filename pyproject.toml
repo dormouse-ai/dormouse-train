@@ -73,6 +73,12 @@ ignore_missing_imports = true
 module = "dormouse_train.optim.eightbit_triton"
 disable_error_code = ["no-untyped-def", "untyped-decorator", "type-arg"]
 
+# The tail kernels are the same shape: `@jit` is untyped and the pointers are `Any` on
+# purpose, the compiler infers their type from the tensor that is launched.
+[[tool.mypy.overrides]]
+module = "dormouse_train.train.paramtail_triton"
+disable_error_code = ["no-untyped-def", "untyped-decorator", "type-arg"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

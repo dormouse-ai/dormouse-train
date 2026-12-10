@@ -14,6 +14,8 @@ from tokenizers import Tokenizer as HFTokenizer
 from tokenizers import models
 
 from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
+from dormouse_train.data.sft import SFTBin
+from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.optim import ADAMW_BETAS, build_optimizer
 from dormouse_train.train.checkpoint import load, save
@@ -135,6 +137,25 @@ def test_adamw8bit_step_reports_the_engine_that_ran(tmp_path: Path) -> None:
     start = next(r for r in records(config) if r["kind"] == "start")
     assert start["optimizer_engine"] == "AdamW8Bit"
     assert load(config.train.out / "ckpt.pt").step == 2
+
+
+def test_a_signalled_stop_saves_and_journals_the_signal(tmp_path: Path) -> None:
+    """SIGTERM must end at a checkpoint with a `stop` line, not a traceback."""
+    import signal
+
+    config = tiny_config(tmp_path, steps=5)
+    config = dataclasses.replace(
+        config,
+        train=dataclasses.replace(config.train, ckpt_every=1000, eval_every=1000),
+    )
+    trainer = Trainer(config, steps=5, device="cpu")
+    trainer.stop.request(signal.SIGTERM)
+    trainer.run()
+
+    assert load(config.train.out / "ckpt.pt").step == 1
+    stop = next(r for r in records(config) if r["kind"] == "stop")
+    assert stop["signal"] == "SIGTERM"
+    assert stop["saved"] is True
 
 
 def test_resume_continues_the_same_trajectory(tmp_path: Path) -> None:
@@ -302,6 +323,23 @@ def test_sft_run_masks_assistant_tokens_and_warm_starts(tmp_path: Path) -> None:
     assert torch.allclose(
         trained.model["embed.weight"], base.state_dict()["embed.weight"], atol=1e-5
     )
+
+
+def test_an_sft_journal_bpb_divides_by_supervised_bytes(tmp_path: Path) -> None:
+    """The loss is per assistant token; the BPB must use assistant bytes, not stream bytes."""
+    config = sft_config(tmp_path, lr=1e-12)
+    Trainer(config, steps=1, device="cpu").run()
+    evaluated = next(row for row in records(config) if row["kind"] == "eval")
+    heldout = SFTBin.from_tokenizer(config.data.heldout, config.data.tokenizer, config.data.dtype)
+    supervised = heldout.eval_bytes_per_token(
+        batches=config.train.eval_batches,
+        batch=config.train.batch,
+        seq_len=config.model.seq_len,
+    )
+    stream = heldout_bytes_per_token(config.data.heldout, config.train.bytes_per_token)
+    assert supervised != pytest.approx(stream)
+    assert evaluated["bpb"] == round(bpb(evaluated["loss"], supervised), 6)
+    assert evaluated["bpb"] != round(bpb(evaluated["loss"], stream), 6)
 
 
 def test_a_run_with_npz_steering_changes_the_loss_and_completes(tmp_path: Path) -> None:

@@ -102,6 +102,7 @@ def test_a_single_document_window_is_the_unpacked_path() -> None:
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs the card")
+@pytest.mark.gpu
 def test_no_leak_through_the_fused_kda_kernel_on_cuda() -> None:
     """The bf16 CUDA path: FLA's carry and the fused conv are the layers that could leak."""
     from dormouse_train.model import kda_fla

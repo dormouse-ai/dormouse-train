@@ -40,6 +40,10 @@ def test_the_escape_hatch_shares(claim_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("DORMOUSE_ALLOW_SHARED", "1")
     claim_path.write_text(f"{os.getppid()} 0 runs/other\n")
     gpulock.claim("runs/x")  # must not raise
+    #: Sharing is a pass, not a steal: the live owner's claim must still be there.
+    assert claim_path.read_text().startswith(f"{os.getppid()} "), (
+        "the escape hatch overwrote the live owner's claim"
+    )
 
 
 def test_release_only_drops_our_own(claim_path: Path) -> None:

@@ -325,6 +325,34 @@ def _manual_pyramid(keys: torch.Tensor, levels: int, fanout: int) -> KeyPyramid:
     return index
 
 
+def test_kv_cache_bf16_kda_step_keeps_the_model_dtype() -> None:
+    """A bf16 checkpoint must decode a carried KDA state, not raise on the conv."""
+    torch.manual_seed(0)
+    config = ModelConfig(
+        layers=1,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=8,
+        d_ffn=64,
+        vocab=128,
+        seq_len=64,
+        attn_pattern=("kda",),
+        weight_qat="ternary_native",
+        lowbit_mode="nvfp4",
+    )
+    model = DormouseModel(config).to(torch.bfloat16).eval()
+    prompt = torch.randint(0, 128, (1, 64))
+    with torch.no_grad():
+        session = DecodeSession(model, max_seq=64)
+        logits = session.prefill(prompt)
+        assert logits.dtype == torch.bfloat16
+        session.token.copy_(torch.tensor([[7]]))
+        step = session.step()
+        assert step.dtype == torch.bfloat16
+        assert torch.isfinite(step).all()
+
+
 def test_pyramid_parent_map_matches_a_brute_force_construction() -> None:
     """Every coarse key is the coordinate-wise maximum of its own leaf span."""
     torch.manual_seed(0)

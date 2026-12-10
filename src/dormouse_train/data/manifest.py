@@ -8,6 +8,7 @@ job rather than after the first gradient step.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,10 @@ SHARE_TOLERANCE = 1e-6
 
 #: The mix builder writes `uint16`; a manifest without `dtype` is read as this.
 DEFAULT_DTYPE = "uint16"
+
+#: Decoding a multi-billion-token pretrain stream would need gigabytes. The ratio is
+#: verified for the SFT and held-out corpora, which are far below this bound.
+MAX_MEASURED_TOKENS = 8_000_000
 
 
 @dataclass(frozen=True)
@@ -65,9 +70,26 @@ def _source_shares(manifest: dict[str, Any]) -> list[Any] | None:
         return [
             entry.get("share") if isinstance(entry, dict) else None for entry in sources.values()
         ]
-    shares = manifest.get("source_share")
-    if isinstance(shares, dict) and shares:
-        return list(shares.values())
+    if isinstance(sources, list) and sources:
+        total = sum(
+            entry["tokens"]
+            for entry in sources
+            if isinstance(entry, dict) and _number(entry.get("tokens")) is not None
+        )
+        shares: list[Any] = []
+        for entry in sources:
+            if not isinstance(entry, dict):
+                shares.append(None)
+            elif entry.get("share") is not None:
+                shares.append(entry.get("share"))
+            elif total and _number(entry.get("tokens")) is not None:
+                shares.append(float(entry["tokens"]) / total)
+            else:
+                shares.append(None)
+        return shares
+    declared = manifest.get("source_share")
+    if isinstance(declared, dict) and declared:
+        return list(declared.values())
     return None
 
 
@@ -79,8 +101,49 @@ def _number(value: Any) -> float | None:
     return number if np.isfinite(number) else None
 
 
-def check_manifest(bin_path: str | Path) -> ManifestReport:
-    """Compare `<bin>` with `<bin>.json`; every disagreement is one violation."""
+def _check_bytes_per_token(
+    path: Path,
+    manifest: dict[str, Any],
+    actual: int,
+    tokenizer_path: str | Path,
+    violations: list[str],
+) -> None:
+    """Recompute the stream's own bytes/token and compare it with the manifest.
+
+    A number copied from the held-out split (or from another source of a mix) is the
+    denominator error this project has already paid for eight times: it divides every
+    BPB by the wrong stream. Only a decode can tell the two apart, so this is the one
+    check here that reads the tokens rather than the file size.
+    """
+    declared = _number(manifest.get("bytes_per_token"))
+    if declared is None or declared <= 0.0 or actual == 0:
+        return
+    if actual > MAX_MEASURED_TOKENS:
+        return
+    try:
+        from tokenizers import Tokenizer
+
+        tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        ids = np.fromfile(path, dtype=np.dtype(manifest.get("dtype") or DEFAULT_DTYPE))
+        text = tokenizer.decode(ids.tolist(), skip_special_tokens=False)
+    except Exception as error:
+        violations.append(f"cannot measure {path} against {tokenizer_path}: {error}")
+        return
+    measured = len(text.encode()) / actual
+    if abs(measured - declared) > 0.005 * measured:
+        violations.append(
+            f"bytes_per_token {declared} is not {path}'s own {measured:.6f} "
+            f"({(declared / measured - 1.0):+.1%})"
+        )
+
+
+def check_manifest(bin_path: str | Path, *, tokenizer: str | Path | None = None) -> ManifestReport:
+    """Compare `<bin>` with `<bin>.json`; every disagreement is one violation.
+
+    `tokenizer` enables the two checks that need the vocabulary: the recorded
+    `tokenizer_sha` must be that file's digest, and `bytes_per_token` must be the ratio
+    this stream decodes to, not another split's.
+    """
     path = Path(bin_path)
     manifest_path = _manifest_path(path)
     violations: list[str] = []
@@ -142,8 +205,25 @@ def check_manifest(bin_path: str | Path) -> ManifestReport:
             )
 
         sha = manifest.get("tokenizer_sha")
+        sha_ok = False
         if not isinstance(sha, str) or not sha:
             violations.append("manifest has no tokenizer_sha")
+        elif tokenizer is not None:
+            tokenizer_path = Path(tokenizer)
+            try:
+                digest = hashlib.sha256(tokenizer_path.read_bytes()).hexdigest()
+            except OSError as error:
+                violations.append(f"cannot read tokenizer {tokenizer_path}: {error}")
+            else:
+                sha_ok = digest == sha
+                if not sha_ok:
+                    violations.append(
+                        f"tokenizer_sha {sha[:12]} is not {tokenizer_path}'s {digest[:12]}"
+                    )
+        #: A ratio measured with the wrong vocabulary is another stream's ratio, so
+        #: only the tokenizer the manifest names can judge its bytes per token.
+        if tokenizer is not None and sha_ok:
+            _check_bytes_per_token(path, manifest, actual, tokenizer, violations)
 
         supervised = manifest.get("supervised_tokens")
         if supervised is not None:

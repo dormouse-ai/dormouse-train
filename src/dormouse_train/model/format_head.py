@@ -9,10 +9,11 @@ steps and a model that lost its language. This head is a separate correction:
 
 `up.weight` is zero at build time, so the correction is exactly zero at step 0 and
 the base logits are untouched. The gate is a learned scalar initialised at
-`sigmoid(gate) ≈ 0.02`: not 0, because a zero gate would multiply the gradient into
-`up` by zero and the head would never start; not 0.5, because a large leak would
-perturb the starting model. The head reads the same hidden state the base head
-reads, after the final norm.
+`sigmoid(gate) = 0.5`: not 0, because a zero gate would multiply the gradient into
+`up` by zero and the head would never start; `up` is zero, so even a half gate leaves
+the step-0 logits exact. The 0.02 start could not move the synthetic arm off a base
+rank of three thousand, which is why the measured value is a half. The head reads the
+same hidden state the base head reads, after the final norm.
 """
 
 from __future__ import annotations

@@ -42,6 +42,37 @@ def test_every_pattern_matches_something() -> None:
         assert frozen + trainable == sum(p.numel() for p in model.parameters())
 
 
+def test_the_format_slice_trains_the_tied_head_and_the_final_norm() -> None:
+    """The output head is the tied table; a frozen table freezes the head.
+
+    `format` used to match `blocks.0.norm1` and `attn.head_norm` across every block
+    while matching neither `embed.a` nor the final `norm.weight`, so the run trained
+    the wrong slice and the head could not learn a new output preference.
+    """
+    trainer = Trainer(_small("format"), steps=1, device="cpu")
+    model, optimizer, *_ = trainer.build(1)
+    params = dict(model.named_parameters())
+    assert params["embed.a"].requires_grad, "the tied table is the output head"
+    assert params["embed.b"].requires_grad, "the tied table is the output head"
+    assert params["norm.weight"].requires_grad, "the final norm must move with the head"
+    assert not params["blocks.0.norm1.weight"].requires_grad
+    assert not params["blocks.0.attn.head_norm"].requires_grad
+    assert not params["blocks.0.mlp.shared.up.weight"].requires_grad
+    #: The anchor must resolve to the model's own depth: `blocks.11` on a three-layer
+    #: model matches nothing, and the old test still passed because the table moved.
+    assert params["blocks.2.mlp.shared.up.weight"].requires_grad, (
+        "the format anchor did not follow the model's deepest block"
+    )
+    table = {id(params["embed.a"]), id(params["embed.b"])}
+    groups = [
+        group for group in optimizer.param_groups if any(id(p) in table for p in group["params"])
+    ]
+    assert groups, "the optimizer must own the tied table"
+    assert all(group.get("weight_decay", 0.0) == 0.0 for group in groups), (
+        "the token table is never weight-decayed"
+    )
+
+
 def test_a_pattern_that_matches_nothing_refuses() -> None:
     model = torch.nn.Linear(2, 2)
     with pytest.raises(ValueError, match="not one of"):
@@ -60,9 +91,7 @@ def test_the_optimizer_owns_no_frozen_parameter(optimizer: str, slice_name: str)
     with the wider slice here.
     """
     base = _small(slice_name)
-    config = dataclasses.replace(
-        base, train=dataclasses.replace(base.train, optimizer=optimizer)
-    )
+    config = dataclasses.replace(base, train=dataclasses.replace(base.train, optimizer=optimizer))
     trainer = Trainer(config, steps=1, device="cpu")
     model, built_optimizer, _clip, _avg, _engine = trainer.build(1)
     live = {id(p) for p in trainable_parameters(model)}
@@ -86,11 +115,35 @@ def test_frozen_weights_do_not_move_after_a_step() -> None:
     assert owned <= live, "the optimizer owns a frozen parameter"
 
 
+def test_a_format_step_moves_the_tied_head_and_not_the_frozen_body() -> None:
+    """The table is the output head: if it is frozen, no output preference can move."""
+    from dormouse_train.train.step import train_step
+
+    trainer = Trainer(_small("format"), steps=1, device="cpu")
+    model, optimizer, clip, *_ = trainer.build(1)
+    head = model.embed.a.detach().clone()
+    frozen = {
+        name: param.detach().clone()
+        for name, param in model.named_parameters()
+        if not param.requires_grad
+    }
+    x = torch.randint(0, model.config.vocab, (1, model.config.seq_len))
+    y = torch.randint(0, model.config.vocab, (1, model.config.seq_len))
+    train_step(model, optimizer, x, y, clip=1.0, mask=torch.ones_like(x), param_clip=clip)
+    assert not torch.equal(head, model.embed.a), "the tied head did not move"
+    for name, param in model.named_parameters():
+        if name in frozen:
+            assert torch.equal(param, frozen[name]), f"frozen {name} moved"
+
+
 def test_a_frozen_run_reports_both_counts() -> None:
     trainer = Trainer(_small("head"), steps=1, device="cpu")
-    trainer.build(1)
+    model, *_ = trainer.build(1)
     assert trainer.trainable_params > 0
-    assert trainer.frozen_params > trainer.trainable_params
+    assert trainer.frozen_params > 0
+    assert trainer.trainable_params + trainer.frozen_params == sum(
+        p.numel() for p in model.parameters()
+    )
 
 
 def test_the_config_key_reaches_the_dataclass() -> None:

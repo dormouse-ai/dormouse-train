@@ -60,6 +60,43 @@ def test_tape_off_is_the_plain_loop() -> None:
     assert DormouseModel(on).tape is not None
 
 
+def test_tape_cells_change_the_output_of_the_same_weights() -> None:
+    """A write counter is not an effect: the bank must enter the forward.
+
+    The two models are seeded identically and the untaped weights are copied over, so
+    the only difference left is the tape read inside the loop.
+    """
+    import dataclasses
+
+    import torch
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+
+    off = ModelConfig(
+        vocab=256,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=16,
+        d_ffn=128,
+        layers=2,
+        seq_len=32,
+        loop_passes=4,
+        loop_no_skip=True,
+    )
+    torch.manual_seed(5)
+    plain = DormouseModel(off)
+    torch.manual_seed(5)
+    taped = DormouseModel(dataclasses.replace(off, tape_cells=8))
+    taped.load_state_dict(plain.state_dict(), strict=False)
+    x = torch.randint(0, 256, (2, 32))
+    with torch.no_grad():
+        assert not torch.allclose(plain(x), taped(x)), (
+            "the tape bank was built and written but never reached the output"
+        )
+
+
 def test_the_tape_remembers_between_passes() -> None:
     """An empty tape between passes would make the cells a projection, not memory."""
     import torch

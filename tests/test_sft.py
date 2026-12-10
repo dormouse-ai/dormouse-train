@@ -7,6 +7,7 @@ ids) rather than a golden array, so a change to the span rule has to be argued t
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
@@ -367,3 +368,45 @@ def test_chat_probes_sends_the_training_prefix() -> None:
     spec.loader.exec_module(module)
     for _, user in module.PROBES:
         assert module.prompt_for(user) == f"<|user|>{user}<|end|><|assistant|>"
+
+
+def test_chat_encoder_splits_a_newline_after_the_marker(tokenizer: Tokenizer) -> None:
+    """The sixth denominator: `>\\n` is one BPE token, so the turn was invisible."""
+    from tools.sft_encode import encode_chat
+
+    text = "<|user|>hello<|end|><|assistant|>\nThe answer.<|end|>"
+    ids = encode_chat(tokenizer, text)
+    assistant_ids = tokenizer.encode(ASSISTANT_MARKER, add_special_tokens=False).ids
+    end_ids = tokenizer.encode(END_MARKER, add_special_tokens=False).ids
+    assert find_seq(ids, assistant_ids) >= 0
+    mask = assistant_mask(
+        np.asarray(ids, dtype=np.uint16), assistant_ids=assistant_ids, end_ids=end_ids
+    )
+    assert mask.any()
+    assert int(mask.sum()) > 0
+
+
+def test_sft_loader_refuses_a_manifest_that_cannot_be_true(
+    tmp_path: Path, tokenizer: Tokenizer
+) -> None:
+    from tools.sft_encode import encode_chat
+
+    text = render_chat(
+        [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+        ]
+    )
+    ids = encode_chat(tokenizer, text)
+    path = write_stream(tmp_path, ids)
+    path.with_suffix(".bin.json").write_text(
+        json.dumps(
+            {
+                "tokens": len(ids),
+                "supervised_tokens": len(ids) + 1,
+                "supervised_fraction": 1.0,
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="supervised_tokens"):
+        SFTBin.from_tokenizer(path, TOKENIZER)

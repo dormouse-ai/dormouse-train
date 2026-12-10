@@ -128,6 +128,10 @@ def test_every_fp4_backward_scale_goes_through_the_ceiling() -> None:
     assert lines, "the e4m3 casts moved; this check no longer looks at them"
     for line in lines:
         assert "_ceiling(" in line, f"unclamped e4m3 scale: {line.strip()}"
+    #: The wrapper must still be the clamp, not an identity that keeps the call sites green.
+    assert "return tl.minimum(step, 448.0)" in source, (
+        "`_ceiling` no longer clamps at the e4m3 maximum"
+    )
 
 
 def test_prepare_does_not_rebuild_a_frozen_weight_code() -> None:

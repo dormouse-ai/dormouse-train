@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import dataclasses
 
-import pytest
 import torch
 from dormouse_core.counters import Counters
 
@@ -63,7 +62,13 @@ def test_a_weighted_pass_loss_counts_as_applied() -> None:
     counters = Counters()
     x = torch.randint(0, model.config.vocab, (1, 64))
     y = torch.randint(0, model.config.vocab, (1, 64))
-    model.loss(x, y, counters=counters)
+    value = model.loss(x, y, counters=counters)
     #: The applied path owns `pass_loss`; the recording sink owns
     #: `pass_loss_recorded`. Only the first means the term reached the objective.
     assert counters.counts.get("pass_loss", 0) > 0
+    #: A firing counter is not enough: the weighted pass term must move the number.
+    #: Both builds seed from `train.seed`, so only `loop_loss_weight` differs.
+    plain = _model(weight=0.0, log=True).loss(x, y)
+    assert not torch.isclose(value.detach(), plain.detach()), (
+        "pass_loss fired but the weighted term never entered the objective"
+    )

@@ -10,12 +10,9 @@ does not move while the head learns, and decode carries it.
 from __future__ import annotations
 
 import dataclasses
-import math
-from pathlib import Path
 
 import pytest
 import torch
-from dormouse_core.errors import LoudError
 
 from dormouse_train.config import ModelConfig
 from dormouse_train.config_load import load_config
@@ -56,13 +53,18 @@ def _pairs(seed: int = 0) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     return x, sequence[:, 1:], mask
 
 
-def _stop_ranks(model: DormouseModel, x: torch.Tensor) -> int:
-    """The worst rank of `STOP` over the pairs, at the position that ends a reply."""
+def _rank_stats(model: DormouseModel, x: torch.Tensor) -> tuple[float, int]:
+    """Mean and worst rank of `STOP` over the pairs, at the position ending a reply."""
     with torch.no_grad():
         logits = model(x)[:, -(1)]
         chosen = logits[:, STOP].unsqueeze(-1)
         ranks = (logits > chosen).sum(dim=-1)
-    return int(ranks.max())
+    return float(ranks.float().mean()), int(ranks.max())
+
+
+def _stop_ranks(model: DormouseModel, x: torch.Tensor) -> int:
+    """The worst rank of `STOP` over the pairs, at the position that ends a reply."""
+    return _rank_stats(model, x)[1]
 
 
 def test_rank_zero_is_bit_identical_to_today() -> None:
@@ -109,27 +111,52 @@ def trained() -> dict[str, object]:
         if not name.startswith("head.")
     }
     x, y, mask = _pairs()
-    initial = _stop_ranks(model, x)
+    initial_mean, initial = _rank_stats(model, x)
     optimizer = torch.optim.Adam(trainable, lr=1e-2)
     for _ in range(200):
         optimizer.zero_grad()
         loss = model.loss(x, y, mask=mask)
         loss.backward()
         optimizer.step()
-    final = _stop_ranks(model, x)
-    return {"before": before, "model": model, "initial": initial, "final": final}
+    final_mean, final = _rank_stats(model, x)
+    return {
+        "before": before,
+        "model": model,
+        "initial": initial,
+        "final": final,
+        "initial_mean": initial_mean,
+        "final_mean": final_mean,
+    }
 
 
-def test_the_gate_starts_as_a_leak_not_a_half() -> None:
-    """The correction must be nearly absent at step zero but still have a gradient."""
-    import math
+def test_the_gate_starts_at_the_measured_value() -> None:
+    """The gate is the measured half, not the abandoned 0.02 start.
 
-    from dormouse_train.model.format_head import GATE_START
+    Measured: at 0.02 the correction could not beat a base rank of three thousand; at
+    0.5 the same synthetic test moved the mean rank from two hundred thirty to about
+    one hundred fifty. The interval `0 < gate < 1` passed both values and tested
+    nothing, so the function table is pinned: changing it needs the same 200-step
+    measurement again, not an open interval.
+    """
+    assert abs(GATE_START - 0.5) <= 1e-12, (
+        "the gate moved off the measured value; re-run the 200-step stop-rank gate"
+    )
 
-    #: Measured: at 0.02 the correction could not beat a base rank of three thousand,
-    #: at 0.5 the same synthetic test moved the mean rank from two hundred thirty to
-    #: ninety four in two hundred steps. The gate is a leak, not a lock.
-    assert 0.0 < GATE_START < 1.0, "a closed gate would block the gradient entirely"
+
+def test_the_head_learns_and_the_frozen_base_stays(trained: dict[str, object]) -> None:
+    """The fixture trains the head; a fixture without a test proved only that it ran."""
+    model = trained["model"]
+    assert isinstance(model, DormouseModel)
+    before = trained["before"]
+    assert isinstance(before, dict)
+    current = dict(model.named_parameters())
+    for name, tensor in before.items():
+        assert torch.equal(current[name], tensor), f"frozen {name} moved"
+    initial = float(trained["initial_mean"])
+    final = float(trained["final_mean"])
+    assert final < initial * 0.85, (
+        f"the trained head did not rank the stop higher: mean {initial:.1f} -> {final:.1f}"
+    )
 
 
 def test_the_head_can_widen_past_the_base_vocabulary() -> None:
@@ -140,16 +167,54 @@ def test_the_head_can_widen_past_the_base_vocabulary() -> None:
     from dormouse_train.model.model import DormouseModel
 
     config = ModelConfig(
-        layers=3, d_model=64, n_heads=4, n_kv_heads=2, head_dim=16, d_ffn=128,
-        vocab=512, seq_len=32, embed_rank=16, format_rank=16, format_vocab=517,
+        layers=3,
+        d_model=64,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=16,
+        d_ffn=128,
+        vocab=512,
+        seq_len=32,
+        embed_rank=16,
+        format_rank=16,
+        format_vocab=517,
     )
     model = DormouseModel(config)
     out = model(torch.randint(0, 500, (1, 32)))
     assert out.shape[-1] == 517, "the head cannot emit the new ids"
     plain = DormouseModel(
         ModelConfig(
-            layers=3, d_model=64, n_heads=4, n_kv_heads=2, head_dim=16, d_ffn=128,
-            vocab=512, seq_len=32, embed_rank=16,
+            layers=3,
+            d_model=64,
+            n_heads=4,
+            n_kv_heads=2,
+            head_dim=16,
+            d_ffn=128,
+            vocab=512,
+            seq_len=32,
+            embed_rank=16,
         )
     )
     assert plain(torch.randint(0, 500, (1, 32))).shape[-1] == 512
+
+
+def test_decode_carries_the_format_head() -> None:
+    """The increment path must read the same `model.head` the forward reads."""
+    torch.manual_seed(3)
+    model = DormouseModel(TINY).eval()
+    assert isinstance(model.head, FormatHead)
+    with torch.no_grad():
+        #: A zero `up` would make a bypass invisible; give the correction something to say.
+        model.head.up.weight.normal_(std=0.02)
+        prompt = torch.randint(0, TINY.vocab, (1, 8))
+        direct = model(prompt)
+        session = DecodeSession(model, max_seq=16)
+        cached = session.prefill(prompt)
+    assert torch.allclose(direct, cached, atol=1e-6), "decode bypassed the format head"
+
+
+def test_the_config_key_reaches_the_model() -> None:
+    """A field that parses as its default is the defect this project keeps shipping."""
+    config = load_config("configs/sft_format.toml")
+    assert config.model.format_rank == 64, "format_rank did not reach the model config"
+    assert config.model.format_vocab == 32773, "format_vocab did not reach the model config"

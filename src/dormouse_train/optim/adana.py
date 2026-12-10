@@ -184,7 +184,7 @@ def decay_groups(model: nn.Module) -> tuple[list[nn.Parameter], list[nn.Paramete
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
-        is_table = name.endswith("embed.weight")
+        is_table = name.startswith("embed.")
         if param.ndim != 2 or is_table or name.endswith("bias"):
             no_decay.append(param)
         else:
