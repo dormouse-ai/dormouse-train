@@ -31,12 +31,32 @@ import numpy as np
 from datasets import load_dataset
 from tokenizers import Tokenizer
 
-sys.path.insert(0, "../app/src")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1].parent / "app" / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
 from dormouse.data.tokenizer import format_turn, sha_file
+from sft_encode import encode_chat as _encode
+
+from dormouse_train.data.sft import assistant_mask
 
 ROOT = Path(__file__).resolve().parents[1]
-TOKENIZER = ROOT.parent / "app" / "tokenizer32k.json"
+#: The base 32k vocabulary every checkpoint can index. The app copy adds ids above
+#: 32768, which the model's 32768-row embedding cannot read.
+TOKENIZER = ROOT / "tokenizer32k.json"
 MAX_DOC_TOKENS = 16_384
+
+
+def encode_document(tokenizer: Tokenizer, text: str) -> list[int]:
+    """Encode one document with the shared marker-preserving encoder.
+
+    Raw `tokenizer.encode` fuses `><` and ` <` at role boundaries, so the loader's
+    marker scan misses a turn or supervises the following tool result. Every SFT
+    builder must go through `tools/sft_encode.py`.
+    """
+    return _encode(tokenizer, text)
+
+
 HELDOUT_EVERY = 50
 #: Each source holds out this share of its own token budget, with a floor so a small
 #: source still gets a measurable slice. Distributing the global heldout in source order
@@ -330,7 +350,7 @@ def build(tokens: int, out: Path, heldout: int, seed: int, sample: int | None) -
                 if digest in seen:
                     skipped["duplicate"] += 1
                     continue
-                ids = tok.encode(doc, add_special_tokens=False).ids
+                ids = encode_document(tok, doc)
                 if len(ids) > MAX_DOC_TOKENS:
                     skipped["overlong"] += 1
                     continue
@@ -385,6 +405,10 @@ def build(tokens: int, out: Path, heldout: int, seed: int, sample: int | None) -
 
     train_ids = np.concatenate([a for a, _, _ in train])
     hold_ids = np.concatenate([a for a, _, _ in hold]) if hold else np.zeros(0, dtype=np.uint16)
+    assistant_ids = tok.encode("<|assistant|>", add_special_tokens=False).ids
+    end_ids = tok.encode("<|end|>", add_special_tokens=False).ids
+    train_mask = assistant_mask(train_ids, assistant_ids=assistant_ids, end_ids=end_ids)
+    hold_mask = assistant_mask(hold_ids, assistant_ids=assistant_ids, end_ids=end_ids)
     out.mkdir(parents=True, exist_ok=True)
     (out / "train.bin").write_bytes(train_ids.tobytes())
     (out / "heldout.bin").write_bytes(hold_ids.tobytes())
@@ -394,8 +418,11 @@ def build(tokens: int, out: Path, heldout: int, seed: int, sample: int | None) -
     hold_hashes.write_text(json.dumps([d for _, _, d in hold]))
     token_sha = sha_file(TOKENIZER)
     meta = {
+        "kind": "sft",
         "dtype": "uint16",
         "tokens": int(train_ids.size),
+        "supervised_tokens": int(train_mask.sum()),
+        "supervised_fraction": round(float(train_mask.sum()) / max(1, int(train_ids.size)), 4),
         "heldout_tokens": int(hold_ids.size),
         "documents": len(train),
         "heldout_documents": len(hold),
@@ -427,6 +454,8 @@ def build(tokens: int, out: Path, heldout: int, seed: int, sample: int | None) -
     heldout_meta = {
         **meta,
         "tokens": int(hold_ids.size),
+        "supervised_tokens": int(hold_mask.sum()),
+        "supervised_fraction": round(float(hold_mask.sum()) / max(1, int(hold_ids.size)), 4),
         "documents": len(hold),
         "bytes_per_token": hold_bytes / max(1, int(hold_ids.size)),
     }

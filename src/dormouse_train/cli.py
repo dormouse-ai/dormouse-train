@@ -103,7 +103,16 @@ def _evaluate(config: Config, checkpoint: Path, device: torch.device) -> float:
         seed=config.train.seed,
         device=device,
     )
-    value = bpb(loss, heldout_bytes_per_token(config.data.heldout, config.train.bytes_per_token))
+    value = bpb(
+        loss,
+        tokens.eval_bytes_per_token(
+            batches=config.train.eval_batches,
+            batch=config.train.batch,
+            seq_len=config.model.seq_len,
+        )
+        if isinstance(tokens, SFTBin)
+        else heldout_bytes_per_token(config.data.heldout, config.train.bytes_per_token),
+    )
     print(f"heldout_loss={loss:.4f} bpb={value:.4f}")
     return value
 

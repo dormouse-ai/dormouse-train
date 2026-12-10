@@ -399,7 +399,11 @@ class Trainer:
         #: those tokens; the stream's bytes per token is a denominator from another stream.
         eval_bytes = self.heldout_bytes
         if isinstance(heldout_bin, SFTBin):
-            eval_bytes = heldout_bin.supervised_bytes_per_token()
+            eval_bytes = heldout_bin.eval_bytes_per_token(
+                batches=config.train.eval_batches,
+                batch=config.train.batch,
+                seq_len=config.model.seq_len,
+            )
         lowbit_total: dict[str, int] = {}
         tokens_seen = 0
         for step in range(start, total):

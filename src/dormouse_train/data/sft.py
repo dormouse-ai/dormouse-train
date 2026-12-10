@@ -166,6 +166,7 @@ class SFTBin:
             raise ValueError(f"no {ASSISTANT} turn in {self._bin.path}")
         mask = assistant_mask(self._bin.tokens, assistant_ids=assistant_ids, end_ids=end_ids)
         check_sft_manifest(self._bin.path, tokens=len(self._bin), supervised=int(mask.sum()))
+        self._tokenizer: Tokenizer | None = None
 
     @classmethod
     def from_tokenizer(
@@ -173,12 +174,34 @@ class SFTBin:
     ) -> SFTBin:
         """Build the loader, encoding the two role spellings into token sequences."""
         tokenizer = Tokenizer.from_json(tokenizer_path)
-        return cls(
+        stream = cls(
             path,
             assistant_ids=tokenizer.encode(ASSISTANT),
             end_ids=tokenizer.encode(END),
             dtype=dtype,
         )
+        stream._tokenizer = tokenizer
+        return stream
+
+    def eval_bytes_per_token(self, *, batches: int, batch: int, seq_len: int) -> float:
+        """Bytes per supervised token over exactly the windows `eval_batch` scores.
+
+        The loss is `sum(CE) / mask.sum()`, so dividing by the stream's bytes per token
+        divides assistant nats by prompt bytes: a denominator from another stream. This
+        measures the bytes of the target tokens the held-out pass actually reads.
+        """
+        if self._tokenizer is None:
+            raise ValueError(
+                f"{self._bin.path} was not built from a tokenizer; "
+                "use SFTBin.from_tokenizer to measure its supervised bytes"
+            )
+        chunks: list[np.ndarray] = []
+        for index in range(batches):
+            _, targets, mask = self.eval_batch(index, batch, seq_len)
+            chunks.append(targets[mask.bool()].numpy())
+        targets = np.concatenate(chunks)
+        total = sum(len(self._tokenizer.decode([int(token)]).encode()) for token in targets)
+        return total / max(1, targets.size)
 
     def __len__(self) -> int:
         """How many tokens the file holds."""
