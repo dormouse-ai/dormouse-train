@@ -146,7 +146,9 @@ def score_mcq(model: DormouseModel, tokenizer, rows: list[dict], device: str) ->
 def generate(model: DormouseModel, tokenizer, prompt: str, tokens: int, device: str) -> str:
     """Greedy decode with a 64-token tiling window."""
     window = tokenizer.encode(prompt).ids[-2048:]
-    eos = tokenizer.token_to_id("<|end|>") or 0
+    eos = tokenizer.token_to_id("<|end|>")
+    if eos is None:
+        raise SystemExit("tokenizer has no <|end|>")
     out: list[int] = []
     for _ in range(tokens):
         pad = (-len(window)) % 64

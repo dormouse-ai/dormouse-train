@@ -12,17 +12,20 @@ run of the eleven cap-bearing configs is about half a minute.
 
 from __future__ import annotations
 
+import sys
 import tomllib
 from pathlib import Path
 
 import pytest
 import torch
+from dormouse_core.errors import LoudError
 
 from dormouse_train.config_load import load_config
 from dormouse_train.model.bits import buckets_of, file_size_mb, weight_bits_for
 from dormouse_train.model.model import DormouseModel
 
-CONFIGS = sorted((Path(__file__).resolve().parents[1] / "configs").glob("*.toml"))
+ROOT = Path(__file__).resolve().parents[1]
+CONFIGS = sorted((ROOT / "configs").glob("*.toml"))
 
 #: A config with no declared cap is not a budgeted design; it is not this test's business.
 BUDGETED = [
@@ -30,6 +33,16 @@ BUDGETED = [
     for path in CONFIGS
     if float(tomllib.loads(path.read_text()).get("train", {}).get("max_file_mb", 0.0)) > 0
 ]
+
+#: A config that refuses at load cannot be sized, so its budget is a recorded gap, never a
+#: silent skip. Every entry names the refusal; a new one without an entry fails the suite.
+UNBUDGETED: dict[str, str] = {
+    "model19b.toml": "cuda_graph needs moe_dispatch='capacity'",
+}
+
+#: Only these mean "an external artifact is absent from this checkout".
+SKIPPABLE = (OSError, ValueError, LoudError)
+BUDGETED = [path for path in BUDGETED if path.name not in UNBUDGETED]
 
 #: Module-scoped lazy build: a real model is built once per config and never at collection.
 _SIZES: dict[Path, float] = {}
@@ -48,14 +61,59 @@ def _size_mb(path: Path) -> float:
     return _SIZES[path]
 
 
+def _budget(path: Path) -> tuple[float, float]:
+    """The declared cap and the built size; a missing config artifact may skip."""
+    try:
+        config = load_config(path)
+    except SKIPPABLE as exc:
+        pytest.skip(f"{path.name}: {type(exc).__name__}: {exc}")
+    cap = config.train.max_file_mb
+    #: The build is the subject: a refusal or a crash here fails the suite, never skips.
+    size = _size_mb(path)
+    return cap, size
+
+
 @pytest.mark.parametrize("path", BUDGETED, ids=[path.name for path in BUDGETED])
 def test_a_config_fits_its_declared_file_budget(path: Path) -> None:
-    try:
-        cap = load_config(path).train.max_file_mb
-        size = _size_mb(path)
-    except Exception as exc:
-        pytest.skip(f"{path.name}: {type(exc).__name__}: {exc}")
+    cap, size = _budget(path)
     assert size <= cap, (
         f"{path.name} ships {size:.3f} MB, over its {cap:.1f} MB budget; "
         "lower ffn_tsct_rank, narrow the embeddings, or fix the factor width"
     )
+
+
+def test_only_a_missing_config_artifact_may_skip(monkeypatch) -> None:
+    def missing(_path: Path) -> None:
+        raise FileNotFoundError("absent corpus")
+
+    monkeypatch.setattr(sys.modules[__name__], "load_config", missing)
+    with pytest.raises(pytest.skip.Exception, match="absent corpus"):
+        _budget(Path("absent.toml"))
+
+
+def test_a_build_failure_is_not_a_skip(monkeypatch) -> None:
+    def broken(_path: Path) -> float:
+        raise RuntimeError("build bug")
+
+    monkeypatch.setattr(sys.modules[__name__], "_size_mb", broken)
+    with pytest.raises(RuntimeError, match="build bug"):
+        _budget(BUDGETED[0])
+
+
+def test_a_named_size_refusal_is_not_a_skip(monkeypatch) -> None:
+    """The narrowing covers `load_config` only; the same type from the build must raise."""
+
+    def broken(_path: Path) -> float:
+        raise ValueError("size refusal")
+
+    monkeypatch.setattr(sys.modules[__name__], "_size_mb", broken)
+    with pytest.raises(ValueError, match="size refusal"):
+        _budget(BUDGETED[0])
+
+
+def test_every_unbudgeted_config_is_refused_for_the_recorded_reason() -> None:
+    for name, reason in UNBUDGETED.items():
+        path = ROOT / "configs" / name
+        assert path.exists(), name
+        with pytest.raises(LoudError, match=reason):
+            load_config(path)

@@ -10,6 +10,7 @@ the same file `run.py --resume` reads, so the summary and the resume state canno
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import time
 from collections import Counter, defaultdict
@@ -40,10 +41,8 @@ def main() -> None:
     rows = []
     if index.exists():
         for line in index.read_text(errors="replace").splitlines():
-            try:
+            with contextlib.suppress(ValueError):
                 rows.append(json.loads(line))
-            except ValueError:
-                pass
     rollouts: Counter[str] = Counter()
     resolved: Counter[str] = Counter()
     per_task: dict[str, int] = defaultdict(int)
@@ -82,9 +81,7 @@ def main() -> None:
                 "trajectories": rollouts.get(family, 0),
                 "resolved": resolved.get(family, 0),
                 "rate": round(resolved.get(family, 0) / max(1, rollouts.get(family, 0)), 4),
-                "samples_per_task": round(
-                    rollouts.get(family, 0) / max(1, count), 2
-                ),
+                "samples_per_task": round(rollouts.get(family, 0) / max(1, count), 2),
             }
             for family, count in sorted(families.items())
         },
@@ -113,7 +110,9 @@ def main() -> None:
             f"{stats['samples_per_task']} | {stats['resolved']} | {stats['rate']:.1%} |"
         )
     if errors:
-        lines += ["", "## errors", ""] + [f"- {count}x {text}" for text, count in errors.most_common(5)]
+        lines += ["", "## errors", ""] + [
+            f"- {count}x {text}" for text, count in errors.most_common(5)
+        ]
     (args.data / "BATCH.md").write_text("\n".join(lines) + "\n")
     print(json.dumps(summary, indent=1))
 

@@ -9,6 +9,24 @@ PY=.venv/bin/python
 OUT=runs/sft_chat
 BASE=../train-frozen/runs/cont_v2/ckpt.pt
 
+#: `--dry-run` prints the commands this script would run and exits before any CUDA
+#: work, so the 01:50 path can be rehearsed while the pretrain still owns the card.
+DRY_RUN=0
+if [ "${1:-}" = "--dry-run" ]; then DRY_RUN=1; fi
+
+if [ "$DRY_RUN" = 1 ]; then
+  cat <<EOF
+dry-run in $(pwd); no plan, no eval, no training, no CUDA work:
+  $PY -m dormouse_train.cli plan --config configs/sft_chat.toml
+  $PY tools/chat_eval.py --config configs/sft_chat.toml --checkpoint $BASE --label base --n 20 --out $OUT/base
+  $PY -m dormouse_train.cli train --config configs/sft_chat.toml
+  $PY tools/chat_eval.py --config configs/sft_chat.toml --checkpoint $OUT/ckpt.pt --label sft --n 30 --out $OUT/eval
+  $PY tools/chat_eval.py --config configs/sft_chat.toml --checkpoint $OUT/ckpt.pt --label accept --n 20 --out $OUT/accept
+the real run refuses first while PID 1905152 lives (exit 1)
+EOF
+  exit 0
+fi
+
 if kill -0 1905152 2>/dev/null; then
   echo "refusing: PID 1905152 still holds the card" >&2
   exit 1
@@ -56,8 +74,12 @@ checks = {
     "duplicate_completion_rate": (
         summary["duplicate_completion_rate"] <= thresholds["duplicate_completion_rate_max"]
     ),
-    "median_tokens": summary["median_tokens"] <= thresholds["median_tokens_max"],
 }
+#: A median over no rows is an absence, and an absence cannot pass a length gate.
+median_tokens = summary["median_tokens"]
+checks["median_tokens"] = (
+    median_tokens is not None and median_tokens <= thresholds["median_tokens_max"]
+)
 events = []
 journal = out / "run.jsonl"
 if journal.exists():

@@ -15,6 +15,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from dormouse_core.errors import LoudError
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools" / "agentic"
@@ -75,6 +76,12 @@ def test_a_non_shell_result_recovers_the_evaluator_exit(tmp_path: Path) -> None:
     messages = _messages(tmp_path, None, output="Created file successfully: out.txt", tool="write")
     assert messages is not None
     assert evaluate.result_turn(0, "Created file successfully: out.txt") in messages
+
+
+def test_a_live_tool_message_without_an_exit_code_is_refused() -> None:
+    """A missing field is named, never rendered as a sentinel the corpus never saw."""
+    with pytest.raises(LoudError, match="exit_code"):
+        serve.render_messages([{"role": "tool", "content": OUTPUT}])
 
 
 def test_an_unrecoverable_exit_drops_the_document_not_none_or_null(tmp_path: Path) -> None:

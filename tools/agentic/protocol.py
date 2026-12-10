@@ -14,8 +14,9 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 
+from dormouse_core.errors import LoudError
+
 __all__ = [
-    "MISSING_EXIT",
     "SYSTEM",
     "TOOLS",
     "parse_tool_call",
@@ -23,11 +24,6 @@ __all__ = [
     "render_tool_result",
     "serialize_tool_call",
 ]
-
-#: A harness may record a tool result without an exit code. It still has to print an
-#: integer: `None` became the literal `null` in training, while evaluation can only ever
-#: emit an integer. -1 is outside every code the evaluation tools return (0, 1, 124).
-MISSING_EXIT = -1
 
 TOOLS = {
     "shell": {"command": "the shell command to run"},
@@ -89,9 +85,9 @@ def render_tool_result(exit_code: int, output: str) -> str:
 def _tool_text(message: Mapping[str, object]) -> str:
     """Flatten an OpenAI tool result into the user turn the model reads.
 
-    The exit code travels as an `exit_code` field when the client sends one; a client
-    that does not (OpenCode does not) renders the same `MISSING_EXIT` sentinel the SFT
-    builder writes, so the live prompt cannot drift from the corpus.
+    The exit code travels as an `exit_code` field when the client sends one. A client that
+    does not is missing a field the corpus always carries, so the turn is refused: a
+    sentinel would be a dialect the model never saw.
     """
     content = message.get("content", "")
     if isinstance(content, list):
@@ -100,7 +96,10 @@ def _tool_text(message: Mapping[str, object]) -> str:
         )
     exit_code = message.get("exit_code")
     if not isinstance(exit_code, int) or isinstance(exit_code, bool):
-        exit_code = MISSING_EXIT
+        raise LoudError(
+            "a live tool result has no integer exit_code, so its header cannot be rendered",
+            "send exit_code as an integer, the field the corpus and the TUI both carry",
+        )
     return render_tool_result(exit_code, str(content))
 
 

@@ -6,9 +6,8 @@ shell and the permissions. This server renders OpenCode's `messages` through the
 `<tool_call>{...}</tool_call>` block into an OpenAI `tool_calls` message. A text reply
 without a block is a text reply, never a fabricated call.
 
-A tool message may carry an `exit_code` integer; without one the result renders with
-`MISSING_EXIT` from `protocol.py`, the same sentinel the SFT builder writes, so a live
-turn 2 is the same text the corpus trained on.
+A tool message may carry an `exit_code` integer; without one the result is refused by
+`render_messages`, so a live turn 2 is the same text the corpus trained on.
 
     DORMOUSE_KDA_FLA=0 python tools/serve_openai.py \
         --checkpoint runs/train138m/ckpt.pt --device cpu --port 8124

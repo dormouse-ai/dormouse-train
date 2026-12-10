@@ -32,7 +32,9 @@ TEMPLATE = "<|user|>{question}<|end|><|assistant|>"
 def sample(model, tok, prompt: str, tokens: int, temperature: float, device: str) -> str:
     """Multinomial decode; greedy decoding cannot explore, so the sampler is required."""
     window = tok.encode(prompt).ids[-2048:]
-    eos = tok.token_to_id("<|end|>") or 0
+    eos = tok.token_to_id("<|end|>")
+    if eos is None:
+        raise SystemExit("tokenizer has no <|end|>")
     out: list[int] = []
     for _ in range(tokens):
         pad = (-len(window)) % 64

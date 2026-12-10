@@ -64,3 +64,13 @@ def test_summary_reports_median_and_never_the_mean_of_budget_hits() -> None:
     assert "mean_tokens" not in out
     assert out["short_rate"] == 0.3333
     assert out["any_repeat_rate"] == 1.0
+
+
+def test_an_empty_summary_renders_the_median_as_an_absence() -> None:
+    """No rows has no median; 0.0 would claim every reply was zero tokens."""
+    chat_eval = _chat_eval()
+    empty = chat_eval.summary([])
+    assert empty["median_tokens"] is None
+    rendered = "\n".join(chat_eval.summary_lines(empty))
+    assert "median_tokens: —" in rendered
+    assert "median_tokens: 0.0" not in rendered

@@ -28,7 +28,8 @@ import torch
 
 from dormouse_train.model import fp4_bwd, lowbit_mm
 
-pytestmark = pytest.mark.skipif(
+#: The kernel tests need a card; the shape refusal is pure Python and runs anywhere.
+needs_cuda = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the fused quantiser is a CUDA kernel"
 )
 
@@ -76,6 +77,7 @@ def _t_scale_idx(m: int, k: int) -> torch.Tensor:
     return torch.unique((base[None, :, None] + m64[:, None, None] * 512 + lane).reshape(-1))
 
 
+@needs_cuda
 def test_both_packs_are_byte_identical_for_100_shapes() -> None:
     torch.manual_seed(0)
     lowbit_mm.set_mode("fp4")
@@ -102,7 +104,8 @@ def test_both_packs_are_byte_identical_for_100_shapes() -> None:
 
 def test_the_quantiser_declines_outside_its_window() -> None:
     for m, k in ((8192, 3072), (8192, 2048), (8192, 64), (8192, 96), (16, 768)):
-        x = torch.zeros((m, k), device="cuda", dtype=torch.bfloat16)
+        #: The refusal is shape arithmetic, so it must hold on a CPU-only host.
+        x = torch.zeros((m, k), dtype=torch.bfloat16)
         assert fp4_bwd.quantise_pair(x) is None, f"{m}x{k}"
 
 
@@ -139,6 +142,7 @@ def _input_grad(
     return x.grad.clone()
 
 
+@needs_cuda
 def test_the_backward_takes_the_quantiser_pack() -> None:
     m, k, n = 128, 768, 128
     lowbit_mm.set_mode("fp4")
@@ -170,6 +174,7 @@ def test_the_backward_takes_the_quantiser_pack() -> None:
     assert torch.equal(fused, separate), "the reused pack is not the separate pack"
 
 
+@needs_cuda
 def test_nothing_is_published_when_the_dw_arm_is_off() -> None:
     m, k = 128, 768
     x = torch.randn((m, k), device="cuda", dtype=torch.bfloat16)
@@ -181,6 +186,7 @@ def test_nothing_is_published_when_the_dw_arm_is_off() -> None:
     assert torch.equal(_bytes(codes), _bytes(want))
 
 
+@needs_cuda
 def test_a_ragged_window_matches_the_aligned_reference() -> None:
     """648 rows must equal the same call at 704 with an explicit zero tail, bitwise.
 
@@ -216,6 +222,7 @@ def test_a_ragged_window_matches_the_aligned_reference() -> None:
     assert stats.get("bwd_dw_dense") == 1, stats
 
 
+@needs_cuda
 def test_a_64_aligned_window_keeps_the_whole_fp4_backward() -> None:
     """A shape already on 64 must not take the padding branch nor lose an arm."""
     m, k, n = 704, 768, 128

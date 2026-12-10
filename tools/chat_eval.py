@@ -163,12 +163,17 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         ),
         "repetition_rate_16": round(sum(row["rep16"] for row in judged) / judged_n, 4),
         "any_repeat_rate": round(sum(row["repeated16"] for row in judged) / judged_n, 4),
-        #: An empty set has no median. --post-tool 0 legitimately yields no after-tool rows
-        #: and the summary must still be written; 0.0 says "no rows", it does not claim a length.
+        #: An empty set has no median. 0.0 would claim every reply was zero tokens; a
+        #: renderer prints `—` for the absence.
         "median_tokens": (
-            round(statistics.median([row["tokens"] for row in rows]), 1) if rows else 0.0
+            round(statistics.median([row["tokens"] for row in rows]), 1) if rows else None
         ),
     }
+
+
+def summary_lines(summary: dict[str, Any]) -> list[str]:
+    """One `key: value` line per metric; a missing median is `—`, not a length."""
+    return [f"- {key}: {'—' if value is None else value}" for key, value in summary.items()]
 
 
 def main() -> None:
@@ -282,11 +287,11 @@ def main() -> None:
         "",
         "## held-out chat",
         "",
-        json.dumps(payload["chat"]),
+        *summary_lines(payload["chat"]),
         "",
         "## after a tool episode",
         "",
-        json.dumps(payload["after_tool"]),
+        *summary_lines(payload["after_tool"]),
         "",
     ]
     for group, items in (("chat", chat_rows), ("after-tool", after)):
