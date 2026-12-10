@@ -48,6 +48,7 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint
 
 from ..config import ModelConfig, expand_pattern, switch_deepest
+from . import lowbit_mm
 from . import actstore, embed, hbit, local, loops, passes, scan, scratchpad, tape
 from .block import Block, RMSNorm
 from .delta import DeltaExperts, load_balance_loss
@@ -75,6 +76,14 @@ class DormouseModel(LossMixin, nn.Module):
         super().__init__()
         self.config = config
         self.grad_checkpoint = grad_checkpoint
+        #: The low-bit arithmetic is a process global that the projection reads, and only
+        #: the trainer used to set it. Every other construction, evaluation included, then
+        #: ran the dense branch: `dorm eval` reported one point zero six bits per byte for
+        #: a checkpoint whose own journal said zero point nine seven, a fifth of a nat
+        #: apart, because one path quantised the activations and the other did not. Setting
+        #: it here makes a model mean the same function wherever it is built.
+        lowbit_mm.set_mode(config.lowbit_mode)
+        lowbit_mm.set_backward(config.lowbit_backward)
         #: Built, not read from the config at loss time: the journal prints `mtp_tokens`
         #: from here, so a parsed-but-ignored flag shows up as a zero in the run record.
         self.mtp = build_mtp(config)
@@ -134,9 +143,7 @@ class DormouseModel(LossMixin, nn.Module):
             )
         #: The lag-one scratchpad: pass t reads what pass t-1 wrote. No parameters; the
         #: cells are per-token tensors that live only for one forward.
-        self.scratch = (
-            scratchpad.Scratchpad(config.scratch_cells) if config.scratch_cells else None
-        )
+        self.scratch = scratchpad.Scratchpad(config.scratch_cells) if config.scratch_cells else None
         self.scratch_state: scratchpad.ScratchState | None = None
         if self.loop_passes > 1:
             if not (0.0 <= config.loop_start_frac < config.loop_end_frac <= 1.0):
@@ -317,6 +324,15 @@ class DormouseModel(LossMixin, nn.Module):
                     "packing of the stream, no mechanism that rewrites the token order",
                 )
             self.keystore = KeyStore(config.d_model, bits=config.keystore_bits)
+
+    def prepare_keystore(self, batch: int, tokens: int) -> None:
+        """Preallocate the store's cells and diagnostics for one window.
+
+        Called by the trainer after the model reaches its device, and by `GraphStep`
+        before capture. The forward itself never allocates store state.
+        """
+        if self.keystore is not None:
+            self.keystore.prepare(batch, tokens, device=self.keystore.cells_key.device)
 
     def set_loop_progress(self, fraction: float) -> None:
         """Move the gate's exposure bias from `loop_bias_start` to `loop_bias_end`."""
@@ -508,7 +524,7 @@ class DormouseModel(LossMixin, nn.Module):
                     "the keystore needs token ids to build its causal 4-gram keys",
                     "turn the store off for the patcher, or feed ids",
                 )
-            self.keystore.reset(int(h.shape[0]), h.device, h.dtype)
+            self.keystore.reset(int(h.shape[0]), h.device, h.dtype, tokens=int(h.shape[1]))
             keys = causal_ngram(h)
             values = torch.cat((h[:, 1:], h[:, -1:]), dim=1)
             self.keystore.write_pair(keys, values, counters)

@@ -51,3 +51,27 @@ def test_a_normal_row_is_unchanged(amax: float = 3.0) -> None:
     rounded, divisor = _reference(amax)
     assert rounded > 0.0
     assert divisor == rounded
+
+
+def test_construction_chooses_the_configured_arithmetic() -> None:
+    """A model must mean the same function wherever it is built.
+
+    The mode is a process global that only the trainer set, so every evaluation and every
+    server ran the dense branch while the journal recorded the quantised one: one
+    checkpoint scored one point zero six bits per byte through `dorm eval` and zero point
+    nine seven in its own journal, a fifth of a nat apart.
+    """
+    import dataclasses
+
+    from dormouse_train.config_load import load_config
+    from dormouse_train.model import lowbit_mm
+    from dormouse_train.model.model import DormouseModel
+
+    config = load_config("configs/train138m.toml")
+    lowbit_mm.set_mode("off")
+    assert lowbit_mm.mode() == "off"
+    DormouseModel(
+        dataclasses.replace(config.model, layers=3, d_model=128, d_ffn=256, n_heads=4, seq_len=64)
+    )
+    assert lowbit_mm.mode() == "fp4", "the configured nvfp4 path was not selected"
+    lowbit_mm.set_mode("off")
