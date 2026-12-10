@@ -399,6 +399,9 @@ def load_config(path: str | Path) -> Config:
             loop_pass_signal=(
                 _str(model, "model", "loop_pass_signal") if "loop_pass_signal" in model else "off"
             ),
+            loop_pass_rank=(
+                _int(model, "model", "loop_pass_rank") if "loop_pass_rank" in model else 4
+            ),
             pass_attention=(
                 _bool(model, "model", "pass_attention") if "pass_attention" in model else False
             ),
