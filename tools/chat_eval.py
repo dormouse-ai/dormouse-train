@@ -129,7 +129,8 @@ def reply(
     prompt = render_chat(messages)
     ids = tok.encode(prompt, add_special_tokens=False).ids[-int(config.model.seq_len) :]
     session = AgentSession(model, max_seq=int(config.model.seq_len), batch=1)
-    logits = session.prefill(torch.tensor([ids], device="cuda"))
+    #: The model's own device, not a literal: the CPU rehearsal runs this file.
+    logits = session.prefill(torch.tensor([ids], device=next(model.parameters()).device))
     produced, saw_end, saw_user = decode(session, logits, tok, end_ids, budget)
     text = tok.decode(produced, skip_special_tokens=False)
     for marker in ("<|end|>", "<|user|>", "<|system|>"):
@@ -162,7 +163,9 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         ),
         "repetition_rate_16": round(sum(row["rep16"] for row in judged) / judged_n, 4),
         "any_repeat_rate": round(sum(row["repeated16"] for row in judged) / judged_n, 4),
-        "median_tokens": round(statistics.median(row["tokens"] for row in rows), 1),
+        #: An empty set has no median. --post-tool 0 legitimately yields no after-tool rows
+        #: and the summary must still be written; 0.0 says "no rows", it does not claim a length.
+        "median_tokens": round(statistics.median([row["tokens"] for row in rows]), 1) if rows else 0.0,
     }
 
 
