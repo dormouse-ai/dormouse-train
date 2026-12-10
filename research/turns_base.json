@@ -1,0 +1,58 @@
+[
+ {
+  "task": "csv-007",
+  "end": true,
+  "stopped_by": "model",
+  "tokens": 42,
+  "text_head": "Running the command.\n\n<tool_call>{\"name\": \"shell\", \"argument"
+ },
+ {
+  "task": "csv-007",
+  "end": true,
+  "stopped_by": "model",
+  "tokens": 57,
+  "text_head": "Running the command.\n\n<tool_call>{\"name\": \"shell\", \"argument"
+ },
+ {
+  "task": "csv-007",
+  "end": true,
+  "stopped_by": "model",
+  "tokens": 57,
+  "text_head": "Running the command.\n<tool_call>{\"name\": \"shell\", \"arguments"
+ },
+ {
+  "task": "csv-007",
+  "end": false,
+  "stopped_by": "budget",
+  "tokens": 192,
+  "text_head": "Running the command.\n<tool_call>{\"name\": \"shell\", \"arguments"
+ },
+ {
+  "task": "json-020",
+  "end": true,
+  "stopped_by": "model",
+  "tokens": 41,
+  "text_head": "Running the command.\n\n<tool_call>{\"name\": \"shell\", \"argument"
+ },
+ {
+  "task": "json-020",
+  "end": false,
+  "stopped_by": "budget",
+  "tokens": 192,
+  "text_head": "Running the command.\n\n<tool_call>{\"name\": \"shell\", \"argument"
+ },
+ {
+  "task": "sort-001",
+  "end": true,
+  "stopped_by": "model",
+  "tokens": 55,
+  "text_head": "Running the command.\n\n<tool_call>{\"name\": \"shell\", \"argument"
+ },
+ {
+  "task": "sort-001",
+  "end": false,
+  "stopped_by": "budget",
+  "tokens": 192,
+  "text_head": "Running the command.\n\n<tool_call>{\"name\": \"shell\", \"argument"
+ }
+]
