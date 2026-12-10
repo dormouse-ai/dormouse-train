@@ -70,13 +70,40 @@ def example(
     answer = tok.encode(f" {word}").ids
     if len(answer) != 1:
         raise ValueError(f"{word!r} is not one token: {answer}")
-    body_len = total - len(prompt) - len(answer)
+    body_len = total - len(prompt)
     seq = filler(body_len, rng, buf)
     pos = int(depth * (body_len - len(fact) - 1))
     seq[pos : pos + len(fact)] = fact
-    x = np.concatenate([seq, np.asarray(prompt), np.asarray(answer)])
+    #: The answer is the NEXT token after the question, never an input token. Feeding it
+    #: in and scoring it at its own position trains an echo, not retrieval: the old form
+    #: scored 6/8 at 256k and 6/8 with the fact deleted.
+    x = np.concatenate([seq, np.asarray(prompt)])
     assert len(x) == total
     return torch.from_numpy(x)[None], answer[0]
+
+
+def load_compatible(model: DormouseModel, state: dict[str, torch.Tensor]) -> list[str]:
+    """Load every tensor whose shape still matches; return the names that did not.
+
+    A wider KDA state changes the attention projections' shapes, so a checkpoint from
+    the narrow model cannot be read into it. Every other tensor (embedding, FFN, norms,
+    head) loads unchanged; the dropped ones are reported, never silently zeroed.
+    """
+    own = model.state_dict()
+    keep = {k: v for k, v in state.items() if k in own and own[k].shape == v.shape}
+    dropped = [k for k in state if k not in keep]
+    #: A dropped embedding or head is not a deliberate width change: it means the tool
+    #: would evaluate a randomly initialised table and report a number about that model.
+    #: The width exceptions this function exists for are the KDA attention projections.
+    fatal = [name for name in dropped if not name.startswith("blocks.")]
+    if fatal:
+        raise ValueError(
+            f"{fatal} do not fit this model and are not a per-block width change: "
+            "loading would leave them at initialisation and the measurement would "
+            "describe a different model"
+        )
+    model.load_state_dict(keep, strict=False)
+    return dropped
 
 
 def main() -> None:
@@ -89,6 +116,12 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--save-every", type=int, default=100)
+    ap.add_argument("--batch", type=int, default=1)
+    ap.add_argument("--grad-checkpoint", action="store_true")
+    ap.add_argument("--init", default=None)
+    ap.add_argument("--fixed-word", default=None)
+    ap.add_argument("--depth-min", type=float, default=0.02)
+    ap.add_argument("--depth-max", type=float, default=0.45)
     args = ap.parse_args()
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -98,14 +131,21 @@ def main() -> None:
     order = rng.permutation(len(words))
     train_words = [words[i] for i in order[: int(0.85 * len(words))]]
     test_words = [words[i] for i in order[int(0.85 * len(words)) :]]
+    if args.fixed_word:
+        train_words = [(0, args.fixed_word)]
     print("words", len(words), "train", len(train_words), "test", len(test_words))
     config = load_config(Path(args.config))
     raw = torch.load(args.ckpt, map_location="cpu", weights_only=True)
+    if args.init:
+        raw = torch.load(args.init, map_location="cpu", weights_only=True)
     mcfg = replace(config.model, loop_passes=args.total // 1024, seq_len=args.total)
-    model = DormouseModel(mcfg).to(args.device)
+    model = DormouseModel(mcfg, grad_checkpoint=args.grad_checkpoint).to(args.device)
     ignored = ("loop_gates.", "pass_mix", "pass_scale", "pass_shift", "mor_router")
-    missing, _ = model.load_state_dict(raw["model"], strict=False)
+    dropped = load_compatible(model, raw["model"])
+    missing = [n for n in model.state_dict() if n not in raw["model"]]
     assert not [n for n in missing if not n.startswith(ignored)], missing
+    if dropped:
+        print(json.dumps({"dropped": len(dropped), "first": dropped[:6]}), flush=True)
     model.train()
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     buf = np.memmap(BIN, dtype=np.uint16, mode="r")
@@ -113,18 +153,22 @@ def main() -> None:
     losses: list[float] = []
     t0 = time.time()
     for step in range(1, args.steps + 1):
-        word = train_words[int(data_rng.integers(0, len(train_words)))][1]
-        depth = float(data_rng.uniform(0.02, 0.45))
-        x, target = example(tok, buf, data_rng, args.total, depth, word)
-        x = x.to(args.device)
+        xs: list[torch.Tensor] = []
+        targets: list[int] = []
+        for _ in range(args.batch):
+            word = train_words[int(data_rng.integers(0, len(train_words)))][1]
+            depth = float(data_rng.uniform(args.depth_min, args.depth_max))
+            x, target = example(tok, buf, data_rng, args.total, depth, word)
+            xs.append(x)
+            targets.append(target)
+        x = torch.cat(xs).to(args.device)
+        target = torch.tensor(targets, device=args.device)
         model.pass_states = None
         h = model.embed(x)
         h = scan_mod.scan(model, h, None)
         h = model._finish(h[:, -1:], x[:, -1:], None, False)
-        logits = model.head(h)[0, 0]
-        loss = torch.nn.functional.cross_entropy(
-            logits[None], torch.tensor([target], device=args.device)
-        )
+        logits = model.head(h)[:, 0]
+        loss = torch.nn.functional.cross_entropy(logits, target)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -154,6 +198,13 @@ def main() -> None:
                 out,
             )
     print("saved", out)
+    if torch.cuda.is_available():
+        print(
+            json.dumps(
+                {"peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
+            ),
+            flush=True,
+        )
 
 
 if __name__ == "__main__":
