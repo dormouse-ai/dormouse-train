@@ -29,6 +29,28 @@ def test_evaluate_module_imports() -> None:
     assert EVAL_MOD.NO_PROGRESS_STEPS == 5
 
 
+def test_resumed_totals_cover_every_line_in_the_label_file(tmp_path: Path) -> None:
+    """`episodes` is the whole label file, not this session's rows."""
+    label = tmp_path / "sft1.jsonl"
+    rows = [
+        {"task": "a", "sample": 0, "resolved": True},
+        {"task": "b", "sample": 0, "resolved": False},
+        {"task": "b", "sample": 1, "resolved": True},
+    ]
+    label.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    done_pairs, episodes, resolved = EVAL_MOD.summary_totals(label)
+    assert done_pairs == {("a", 0), ("b", 0), ("b", 1)}
+    assert episodes == len(label.read_text().splitlines())
+    assert resolved == 2
+
+    #: A resumed session appends one more line; the totals still describe the file.
+    with label.open("a") as sink:
+        sink.write(json.dumps({"task": "c", "sample": 0, "resolved": False}) + "\n")
+    _, episodes, resolved = EVAL_MOD.summary_totals(label)
+    assert episodes == len(label.read_text().splitlines())
+    assert resolved == 2
+
+
 def test_score_events_counts_repeated_calls() -> None:
     events = [
         {

@@ -6,9 +6,9 @@ the trainer's own: ``weight_bits_for`` is the gate, not a copy of it.
 
 A config whose external artifact is absent from this checkout (a gitignored corpus, a
 ``/mnt`` shard, a tokenizer, a checkpoint) is skipped with the reason; that is an
-environment gap, not a budget failure. ``train3b`` alone is a 7 s meta build, so a full
-run of the twelve cap-bearing shipped configs is about half a minute. ``configs/archive/``
-is the retired surface and is never scanned.
+environment gap, not a budget failure. The shipped surface is eleven cap-bearing configs,
+about half a minute of meta builds. ``configs/archive/`` is the retired surface and is never
+scanned.
 """
 
 from __future__ import annotations
@@ -96,10 +96,20 @@ def test_only_a_missing_config_artifact_may_skip(monkeypatch) -> None:
         _budget(Path("absent.toml"))
 
 
+def _stub_config(monkeypatch) -> None:
+    """The skip policy is the subject here, not a real config's artifacts."""
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "load_config",
+        lambda _path: SimpleNamespace(train=SimpleNamespace(max_file_mb=1.0)),
+    )
+
+
 def test_a_build_failure_is_not_a_skip(monkeypatch) -> None:
     def broken(_path: Path) -> float:
         raise RuntimeError("build bug")
 
+    _stub_config(monkeypatch)
     monkeypatch.setattr(sys.modules[__name__], "_size_mb", broken)
     with pytest.raises(RuntimeError, match="build bug"):
         _budget(BUDGETED[0])
@@ -111,6 +121,7 @@ def test_a_named_size_refusal_is_not_a_skip(monkeypatch) -> None:
     def broken(_path: Path) -> float:
         raise ValueError("size refusal")
 
+    _stub_config(monkeypatch)
     monkeypatch.setattr(sys.modules[__name__], "_size_mb", broken)
     with pytest.raises(ValueError, match="size refusal"):
         _budget(BUDGETED[0])
@@ -157,7 +168,5 @@ def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
     if not absent:
         return
     drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
-    assert not drift, (
-        f"{path.name} names data that is not on this machine: " + "; ".join(drift)
-    )
+    assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
     pytest.skip(f"{path.name}: external mount absent: " + "; ".join(n for n, _ in absent))

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 from tokenizers import Tokenizer
 
 from dormouse_train.data.sft import SFTBin, render_chat
@@ -38,3 +40,19 @@ def test_sft_bytes_per_token_comes_from_the_supervised_mask(tmp_path: Path) -> N
     assert stream.eval_bytes_per_token(batches=1, batch=1, seq_len=seq_len) != pytest.approx(
         stream_bpt, rel=0.1
     ), "the stream denominator includes the prompt and must not be reused"
+
+
+def test_an_empty_supervised_mask_raises_instead_of_zero_bytes_per_token() -> None:
+    """Zero supervised tokens has no bytes/token; 0.0 would become a BPB divisor."""
+
+    class EmptyMask(SFTBin):
+        def __init__(self) -> None:
+            self._bin = SimpleNamespace(path=Path("empty.bin"))
+            self._tokenizer = object()
+
+        def eval_batch(self, index: int, batch_size: int, seq_len: int):
+            zeros = torch.zeros(1, 2, dtype=torch.long)
+            return zeros, zeros, zeros
+
+    with pytest.raises(ValueError, match="supervised mask"):
+        EmptyMask().eval_bytes_per_token(batches=1, batch=1, seq_len=2)

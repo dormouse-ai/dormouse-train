@@ -14,12 +14,26 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from dormouse_train import preflight as preflight_module
 from dormouse_train.preflight import preflight
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKENIZER = ROOT / "tokenizer32k.json"
+
+
+@pytest.fixture(autouse=True)
+def _roomy_disk(monkeypatch):
+    """The runner's /tmp is small; only the disk test is about disk."""
+    usage = preflight_module.shutil.disk_usage
+
+    def big(path: object) -> object:
+        info = usage(path)
+        return type(info)(info.total, info.used, 100_000_000_000)
+
+    monkeypatch.setattr(preflight_module.shutil, "disk_usage", big)
+
 
 BASE = """
 [model]
@@ -166,6 +180,20 @@ def test_a_dirty_tree_refuses(tmp_path: Path) -> None:
     code = preflight(config, yes=True, root=repo, stream=out)
     assert code == 2, out.getvalue()
     assert "dirty" in out.getvalue().lower()
+
+
+def test_allow_dirty_proceeds_and_journals_the_list(tmp_path: Path) -> None:
+    repo = tmp_path / "train"
+    config = _config(repo)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    out = io.StringIO()
+    code = preflight(config, yes=True, allow_dirty=True, root=repo, stream=out)
+    assert code == 0, out.getvalue()
+    record = json.loads(
+        (repo / "runs" / "base" / "run.jsonl").read_text(encoding="utf-8").splitlines()[0]
+    )
+    assert record["kind"] == "preflight"
+    assert record["dirty"], "the dirty paths must reach the journal, not just stdout"
 
 
 def test_less_than_twenty_gigabytes_refuses(tmp_path: Path, monkeypatch) -> None:

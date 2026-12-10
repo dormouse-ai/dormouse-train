@@ -67,7 +67,10 @@ def measure(engine: Engine, prompts: list[dict[str, str]], limit: int) -> dict[s
                 file=sys.stderr,
                 flush=True,
             )
-    stopped = sum(1 for turn in turns if turn["stopped_by"] == "model")
+    #: `no_room` never generated a token (the prompt filled the window), so it is not a
+    #: turn that failed to stop: counting it would deflate the rate with non-answers.
+    judged = [turn for turn in turns if turn["stopped_by"] != "no_room"]
+    stopped = sum(1 for turn in judged if turn["stopped_by"] == "model")
     return {
         "checkpoint": str(engine.checkpoint_path),
         "model": engine.model_id,
@@ -75,8 +78,11 @@ def measure(engine: Engine, prompts: list[dict[str, str]], limit: int) -> dict[s
         "stop_text": engine.stop_text,
         "limit": limit,
         "prompts": len(turns),
+        "judged": len(judged),
+        "no_room": len(turns) - len(judged),
         "stopped": stopped,
-        "rate": round(stopped / len(turns), 4) if turns else 0.0,
+        #: A rate over zero judged turns is unknown, not 0 %.
+        "rate": round(stopped / len(judged), 4) if judged else None,
         "seconds": round(time.time() - started, 1),
         "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "turns": turns,
@@ -98,9 +104,10 @@ def main() -> None:
     report = measure(engine, prompts, args.limit)
     out = args.out or args.checkpoint.with_name("stop_rate.json")
     out.write_text(json.dumps(report, indent=1) + "\n")
+    rate = "n/a" if report["rate"] is None else f"{report['rate'] * 100:.0f}%"
     print(
-        f"stop {report['stopped']}/{report['prompts']} turns "
-        f"({report['rate'] * 100:.0f}%) in {report['seconds']}s -> {out}"
+        f"stop {report['stopped']}/{report['judged']} judged turns ({rate}), "
+        f"{report['no_room']} no-room, in {report['seconds']}s -> {out}"
     )
 
 

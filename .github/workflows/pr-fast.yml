@@ -24,18 +24,31 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+      - name: siblings
+        run: |
+          if [ -d ../core/.git ]; then
+            git -C ../core fetch --depth 1 origin refs/tags/v0.1.0
+            git -C ../core checkout --detach FETCH_HEAD
+          else
+            git clone --depth 1 --branch v0.1.0 https://github.com/dormouse-ai/dormouse-core ../core
+          fi
       - name: install
         env:
           KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
         run: |
-          sed -i '/dormouse-core = { path/d; /dormouse-kernels = { path/d' pyproject.toml
-          # The kernels extra has no published distribution, so the resolver cannot see it once
-          # the path source is gone; the token branch below installs the wheel directly instead.
-          sed -i '/^kernels = \["dormouse-kernels"\]$/d' pyproject.toml
-          uv add --no-sync "dormouse-core @ git+https://github.com/dormouse-ai/dormouse-core@v0.1.0"
-          uv sync --extra dev --no-install-package dormouse-kernels
           if [ -n "${KERNELS_TOKEN}" ]; then
-            uv pip install "git+https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels@v0.1.0"
+            if [ -d ../dormouse-kernels/.git ]; then
+              git -C ../dormouse-kernels fetch --depth 1 origin refs/tags/v0.1.0
+              git -C ../dormouse-kernels checkout --detach FETCH_HEAD
+            else
+              git clone --depth 1 --branch v0.1.0 \
+                "https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels" \
+                ../dormouse-kernels
+            fi
+            uv sync --frozen --extra dev
+          else
+            echo "KERNELS_TOKEN absent: the kernels-backed tests will skip"
+            uv sync --frozen --extra dev --no-install-package dormouse-kernels
           fi
       - name: tests for the changed modules
         run: |

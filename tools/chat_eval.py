@@ -1,7 +1,8 @@
 """Greedy chat evaluation of the merged SFT checkpoint.
 
 No judge. The numbers are stop-token rate and the fraction of duplicate 16-grams among
-the tokens a reply produced; the samples are printed verbatim so a human can read them.
+all the 16-grams the replies produced, pooled over the set rather than averaged per
+reply; the samples are printed verbatim so a human can read them.
 The last block is the same chat prompts after a completed tool episode, because tool SFT
 can teach the format and destroy conversation.
 
@@ -49,10 +50,14 @@ CHAT_SYSTEM = (
 )
 
 
-def repetition(ids: list[int]) -> tuple[float, bool]:
-    """Fraction of 16-gram occurrences that repeat an earlier one; any-repeat flag."""
+def repetition_counts(ids: list[int]) -> tuple[int, int]:
+    """Duplicate 16-gram occurrences and total 16-grams in one reply.
+
+    The pair is what lets the set rate pool grams instead of averaging per-reply rates:
+    a 20-token reply offers 5 grams, a 192-token reply offers 177.
+    """
     if len(ids) < K:
-        return 0.0, False
+        return 0, 0
     seen: set[tuple[int, ...]] = set()
     duplicates = 0
     total = 0
@@ -63,11 +68,17 @@ def repetition(ids: list[int]) -> tuple[float, bool]:
             duplicates += 1
         else:
             seen.add(gram)
-    return duplicates / total, duplicates > 0
+    return duplicates, total
 
 
-def duplicate_completion_rate(completions: list[list[int]]) -> float:
-    """Fraction of completions that repeat an earlier completion, token for token.
+def repetition(ids: list[int]) -> tuple[float, bool]:
+    """Fraction of 16-gram occurrences that repeat an earlier one; any-repeat flag."""
+    duplicates, total = repetition_counts(ids)
+    return (duplicates / total if total else 0.0, duplicates > 0)
+
+
+def duplicate_completion_rate(completions: list[list[int]]) -> float | None:
+    """Fraction of completions that repeat an earlier completion, or None when empty.
 
     Set-level, so a 4-token reply counts even though it has no 16-gram to judge.
     """
@@ -79,7 +90,7 @@ def duplicate_completion_rate(completions: list[list[int]]) -> float:
             duplicates += 1
         else:
             seen.add(key)
-    return duplicates / len(completions) if completions else 0.0
+    return duplicates / len(completions) if completions else None
 
 
 def completion_flags(produced: list[int]) -> dict[str, Any]:
@@ -145,24 +156,30 @@ def reply(
     }
 
 
+def _rate(part: int, whole: int) -> float | None:
+    """A rate over zero items is unknown, not zero."""
+    return round(part / whole, 4) if whole else None
+
+
 def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """The gate: short/repeat/duplicate rates plus the median length, never the mean.
 
     A budget-hit is a loop, not a long answer, so its length is the harness limit and the
     mean rises with the loop count. The median stays at the budget and exposes it.
     """
-    n = max(1, len(rows))
     judged = [row for row in rows if row["rep16"] is not None]
-    judged_n = max(1, len(judged))
+    #: Pooled grams, not the mean of per-reply rates: a 20-token reply has 5 grams and a
+    #: 192-token reply has 177, so averaging replies lets the short one dominate.
+    duplicate_grams = sum(repetition_counts(row["ids"])[0] for row in judged)
+    grams = sum(repetition_counts(row["ids"])[1] for row in judged)
+    duplicate = duplicate_completion_rate([row["ids"] for row in rows])
     return {
         "prompts": len(rows),
-        "stop_rate": round(sum(row["stopped"] for row in rows) / n, 4),
-        "short_rate": round(sum(row["short"] for row in rows) / n, 4),
-        "duplicate_completion_rate": round(
-            duplicate_completion_rate([row["ids"] for row in rows]), 4
-        ),
-        "repetition_rate_16": round(sum(row["rep16"] for row in judged) / judged_n, 4),
-        "any_repeat_rate": round(sum(row["repeated16"] for row in judged) / judged_n, 4),
+        "stop_rate": _rate(sum(row["stopped"] for row in rows), len(rows)),
+        "short_rate": _rate(sum(row["short"] for row in rows), len(rows)),
+        "duplicate_completion_rate": None if duplicate is None else round(duplicate, 4),
+        "repetition_rate_16": _rate(duplicate_grams, grams),
+        "any_repeat_rate": _rate(sum(row["repeated16"] for row in judged), len(judged)),
         #: An empty set has no median. 0.0 would claim every reply was zero tokens; a
         #: renderer prints `—` for the absence.
         "median_tokens": (

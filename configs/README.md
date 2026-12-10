@@ -31,7 +31,7 @@ shipped.
 | `keystore_k0.toml` | d=384, 3 blocks, 3000 steps, no store | control arm of the KeyStore A/B | `runs/keystore/k0`, step 2999, loss 5.90, 2026-12-09 |
 | `keystore_k1.toml` | same stack plus a 4-bit causal 4-gram store before the last block | treatment arm of the KeyStore A/B (`research/KEYSTORE-PRETRAIN-WINS.md`) | `runs/keystore/k1`, step 2999, loss 5.89, 2026-12-09 |
 
-Six shipped configs have no journal in this checkout. That is recorded, not hidden: they are
+Seven shipped configs have no journal in this checkout. That is recorded, not hidden: they are
 named by a live script or unit, and the run either happened on another card or has not started.
 
 ## Archive

@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 from dormouse_core.errors import LoudError
 
 __all__ = [
+    "STRUCTURAL_MARKERS",
     "SYSTEM",
     "TOOLS",
     "parse_tool_call",
@@ -24,6 +25,28 @@ __all__ = [
     "render_tool_result",
     "serialize_tool_call",
 ]
+
+#: The delimiters a rendered turn is built from, spelled once. Each is exactly one id in
+#: `tokenizer32k_special.json`; `tests/test_structural_tokens.py` refuses a tokenizer where
+#: any is not, because a marker split across ids is a call or a stop the model must spell
+#: right over several decisions instead of one.
+TOOL_CALL_OPEN = "<tool_call>"
+TOOL_CALL_CLOSE = "</tool_call>"
+THINKING = "<|thinking|>"
+ROLE_USER = "<|user|>"
+ROLE_ASSISTANT = "<|assistant|>"
+ROLE_END = "<|end|>"
+
+#: `<|system|>` is deliberately absent: the application tokenizer does not reserve it
+#: either, and the chat corpora already carry it as five ordinary BPE tokens.
+STRUCTURAL_MARKERS: tuple[str, ...] = (
+    ROLE_USER,
+    ROLE_ASSISTANT,
+    ROLE_END,
+    TOOL_CALL_OPEN,
+    TOOL_CALL_CLOSE,
+    THINKING,
+)
 
 TOOLS = {
     "shell": {"command": "the shell command to run"},
@@ -48,7 +71,9 @@ SYSTEM = (
     "reply with exactly DONE when the task is complete."
 )
 
-_CALL = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+_CALL = re.compile(
+    re.escape(TOOL_CALL_OPEN) + r"\s*(\{.*?\})\s*" + re.escape(TOOL_CALL_CLOSE), re.DOTALL
+)
 #: The TUI puts the exit inside the content (demo-tui/src/episode.ts:151): `exit 1\n<output>`.
 _EXIT_PREFIX = re.compile(r"^exit (-?\d+)\n")
 
@@ -56,7 +81,7 @@ _EXIT_PREFIX = re.compile(r"^exit (-?\d+)\n")
 def serialize_tool_call(name: str, arguments: Mapping[str, object]) -> str:
     """Render one call as the exact text an assistant turn carries."""
     payload = {"name": name, "arguments": dict(arguments)}
-    return "<tool_call>" + json.dumps(payload, ensure_ascii=False) + "</tool_call>"
+    return TOOL_CALL_OPEN + json.dumps(payload, ensure_ascii=False) + TOOL_CALL_CLOSE
 
 
 def parse_tool_call(text: str) -> tuple[str, dict[str, object]] | None:

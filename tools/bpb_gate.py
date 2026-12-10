@@ -22,7 +22,8 @@ from typing import Any
 
 import torch
 
-from dormouse_train.config import Config, load_config
+from dormouse_train.config import Config
+from dormouse_train.config_load import load_config
 from dormouse_train.train.trainer import Trainer
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -144,6 +145,29 @@ def diverged(values: list[float]) -> bool:
     return not all(math.isfinite(value) for value in values)
 
 
+def seed_counts(values: list[float]) -> tuple[int, int]:
+    """Finite seeds and seeds measured: the pair behind every mean."""
+    return sum(1 for value in values if math.isfinite(value)), len(values)
+
+
+def compare(results: dict[str, list[float]]) -> dict[str, float]:
+    """Muon minus AdamW; a diverged seed on either arm refuses the comparison.
+
+    Two finite AdamW seeds against three finite Muon seeds is not a paired delta, and a
+    divergent run is a failed arm, not a number to average the survivors around.
+    """
+    adamw_diverged = diverged(results["adamw"])
+    return {
+        tag: (
+            float("inf")
+            if adamw_diverged or diverged(values)
+            else mean(values) - mean(results["adamw"])
+        )
+        for tag, values in results.items()
+        if tag != "adamw"
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the sweep, print the table, and return the gate's exit code."""
     args = parse_args(argv)
@@ -181,25 +205,24 @@ def main(argv: list[str] | None = None) -> int:
     print()
     means = {tag: mean(values) for tag, values in results.items()}
     failed = {tag: diverged(values) for tag, values in results.items()}
+    counts = {tag: seed_counts(values) for tag, values in results.items()}
     for tag, values in results.items():
+        finite, total = counts[tag]
         print(
-            f"{tag:16s} mean_bpb={means[tag]:.4f} diverged={failed[tag]} "
-            f"seeds={[round(v, 4) for v in values]}"
+            f"{tag:16s} mean_bpb={means[tag]:.4f} n={finite}/{total} "
+            f"diverged={failed[tag]} seeds={[round(v, 4) for v in values]}"
         )
     if args.steps < 200:
         print("perf-only run: the 0.01 BPB gate is not applied below 200 steps")
         return 0
-    deltas = {
-        tag: (float("inf") if failed[tag] else means[tag] - means["adamw"])
-        for tag, rate in variants
-        if rate is not None
-    }
+    deltas = compare(results)
     for tag, delta in deltas.items():
         shown = "diverged" if math.isinf(delta) else f"{delta:+.4f}"
         print(f"{tag:16s} delta_bpb={shown}")
     viable = [tag for tag, delta in deltas.items() if math.isfinite(delta)]
     if not viable:
-        print("gate: every Muon rate diverged -> FAIL")
+        reason = "AdamW has a diverged seed" if failed["adamw"] else "every Muon rate diverged"
+        print(f"gate: {reason} -> FAIL")
         return 1
     best = min(viable, key=lambda tag: deltas[tag])
     passed = deltas[best] <= MAX_DELTA

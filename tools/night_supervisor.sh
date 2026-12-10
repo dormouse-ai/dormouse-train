@@ -134,7 +134,7 @@ stage_command() {
   case "$1" in
     01-wait) echo "poll pid $PRETRAIN_PID; wait for $STEP to change and stay unchanged ${STABLE_SECONDS}s" ;;
     02-capture) echo "OUT=$ROOT/capture PRETRAIN_PID=$PRETRAIN_PID bash $CAPTURE" ;;
-    03-sft) echo "bash tools/run_agent_sft.sh && $PY tools/agentic/probe_turn2.py --config $SFT_CONFIG --checkpoint $SFT_RUN/ckpt.pt --label probe-sft --out $SFT_RUN/demo --device cuda" ;;
+    03-sft) echo "$PY -m dormouse_train.cli preflight --config $SFT_CONFIG --yes --allow-dirty && bash tools/run_agent_sft.sh && $PY tools/agentic/probe_turn2.py --config $SFT_CONFIG --checkpoint $SFT_RUN/ckpt.pt --label probe-sft --out $SFT_RUN/demo --device cuda" ;;
     04-batch) echo "LOGDIR=$ROOT/logs/04-batch bash tools/agentic/generate_batch.sh --until $BATCH_UNTIL --target $TARGET --label batch" ;;
     05-round) echo "SKIP_BATCH=1 bash tools/run_agent_data_round.sh --label batch --until $BATCH_UNTIL" ;;
     06-report) echo "write $ROOT/ROUND.md" ;;
@@ -317,6 +317,7 @@ stage_capture() {
 }
 
 stage_sft() {
+  "$PY" -m dormouse_train.cli preflight --config "$SFT_CONFIG" --yes --allow-dirty || return $?
   bash tools/run_agent_sft.sh || return $?
   "$PY" tools/agentic/probe_turn2.py --config "$SFT_CONFIG" \
     --checkpoint "$SFT_RUN/ckpt.pt" --label probe-sft \

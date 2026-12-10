@@ -81,7 +81,7 @@ fi
 if [ "$DRY_RUN" = 1 ]; then
   cat <<EOF
 dry-run in $(pwd); device=$DEVICE; no plan, no eval, no training, no CUDA work:
-  $PY -m dormouse_train.cli plan --config $CONFIG
+  $PY -m dormouse_train.cli preflight --config $CONFIG --yes --allow-dirty
   $PY tools/agentic/evaluate.py --config $CONFIG --checkpoint $BASE --label base --split heldout --limit 3 --max-steps 4 --max-new 192 --device $DEVICE --out $DEMO/base
   $PY -m dormouse_train.cli train --config $CONFIG --device $DEVICE
   $PY tools/agentic/evaluate.py --config $CONFIG --checkpoint $OUT/ckpt.pt --label sft --split heldout --limit 3 --max-steps 4 --max-new 192 --device $DEVICE --out $DEMO/sft
@@ -99,7 +99,7 @@ fi
 head=$(git rev-parse HEAD)
 if [ -n "$(git status --porcelain)" ]; then dirty=true; else dirty=false; fi
 
-$PY -m dormouse_train.cli plan --config "$CONFIG"
+$PY -m dormouse_train.cli preflight --config "$CONFIG" --yes --allow-dirty
 
 # The correction head is zero (or absent) at step 0, so the base must score like the base.
 $PY tools/agentic/evaluate.py --config "$CONFIG" --checkpoint "$BASE" \

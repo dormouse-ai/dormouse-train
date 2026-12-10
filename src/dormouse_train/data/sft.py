@@ -228,8 +228,13 @@ class SFTBin:
             _, targets, mask = self.eval_batch(index, batch, seq_len)
             chunks.append(targets[mask.bool()].numpy())
         tokens = np.concatenate(chunks)
+        if tokens.size == 0:
+            raise ValueError(
+                f"{self._bin.path}: the supervised mask selected 0 tokens over {batches} "
+                "held-out batch(es); bytes per token is undefined"
+            )
         total = sum(len(self._tokenizer.decode([int(token)]).encode()) for token in tokens)
-        return total / max(1, tokens.size)
+        return total / tokens.size
 
     def __len__(self) -> int:
         """How many tokens the file holds."""

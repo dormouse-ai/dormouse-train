@@ -493,6 +493,28 @@ def load_model(
     return model, tokenizer, config
 
 
+def summary_totals(path: Path) -> tuple[set[tuple[str, int]], int, int]:
+    """Done pairs and `(episodes, resolved)` over every line in the label file.
+
+    The label file is the whole set: a resumed session appends, so a total from this
+    session's counters would describe a fragment while `meta` names the file.
+    """
+    done_pairs: set[tuple[str, int]] = set()
+    episodes = 0
+    resolved = 0
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        done_pairs.add((str(row.get("task")), int(row.get("sample", -1))))
+        episodes += 1
+        resolved += 1 if row.get("resolved") else 0
+    return done_pairs, episodes, resolved
+
+
 def main() -> None:
     global OUT
     parser = argparse.ArgumentParser(description=__doc__)
@@ -548,15 +570,10 @@ def main() -> None:
 
     OUT.mkdir(parents=True, exist_ok=True)
     summary_path = OUT / f"{args.label}.jsonl"
-    done_pairs: set[tuple[str, int]] = set()
     mode = "w"
+    done_pairs: set[tuple[str, int]] = set()
     if args.resume and summary_path.exists():
-        for line in summary_path.read_text().splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            done_pairs.add((str(row.get("task")), int(row.get("sample", -1))))
+        done_pairs, _, _ = summary_totals(summary_path)
         mode = "a"
     started = time.time()
     done = 0
@@ -608,6 +625,9 @@ def main() -> None:
                 )
             if args.stop_on_success and task_resolved:
                 continue
+    #: `episodes` and `pass_at_1` describe the label file, not only this session:
+    #: a resumed run must not report a fragment as the whole set.
+    _, episodes, resolved_total = summary_totals(summary_path)
     meta = {
         "label": args.label,
         "checkpoint": str(args.checkpoint),
@@ -617,9 +637,9 @@ def main() -> None:
         "samples": args.samples,
         "temperature": args.temperature,
         "max_steps": args.max_steps,
-        "episodes": done,
-        "resolved": resolved,
-        "pass_at_1": resolved / max(1, done),
+        "episodes": episodes,
+        "resolved": resolved_total,
+        "pass_at_1": resolved_total / episodes if episodes else None,
         "families": families,
         "seconds": round(time.time() - started, 1),
     }

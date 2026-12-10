@@ -42,7 +42,9 @@ GATE = -0.005
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
     """Read the run's knobs."""
     parser = argparse.ArgumentParser(prog="parallax_ab")
-    parser.add_argument("--config", type=Path, default=Path("configs/archive/train_100m_v2_kda_gqa.toml"))
+    parser.add_argument(
+        "--config", type=Path, default=Path("configs/archive/train_100m_v2_kda_gqa.toml")
+    )
     parser.add_argument("--tokens", type=int, default=1_000_000_000)
     parser.add_argument("--steps", type=int, default=0, help="override tokens/(batch*seq)")
     parser.add_argument("--batch", type=int, default=1)

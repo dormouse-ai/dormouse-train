@@ -74,3 +74,63 @@ def test_an_empty_summary_renders_the_median_as_an_absence() -> None:
     rendered = "\n".join(chat_eval.summary_lines(empty))
     assert "median_tokens: —" in rendered
     assert "median_tokens: 0.0" not in rendered
+
+
+def test_every_rate_on_an_empty_set_is_unknown() -> None:
+    """Enumerate the rate keys: a sixth rate that fabricates 0.0 is caught here."""
+    chat_eval = _chat_eval()
+    empty = chat_eval.summary([])
+    rates = [key for key in empty if "_rate" in key]
+    assert {
+        "stop_rate",
+        "short_rate",
+        "duplicate_completion_rate",
+        "repetition_rate_16",
+        "any_repeat_rate",
+    } <= set(rates)
+    #: A rate over zero replies is unknown, not 0 %; the dict names every offender.
+    assert {key: empty[key] for key in rates if empty[key] is not None} == {}
+    rendered = "\n".join(chat_eval.summary_lines(empty))
+    for key in rates:
+        assert f"- {key}: —" in rendered
+
+
+def test_repetition_rates_are_unknown_when_no_reply_has_a_16_gram() -> None:
+    """No judged reply has a 16-gram, so its rate has no denominator."""
+    chat_eval = _chat_eval()
+    short = {
+        "ids": [1, 2, 3],
+        "tokens": 3,
+        "short": True,
+        "rep16": None,
+        "repeated16": None,
+        "stopped": True,
+    }
+    out = chat_eval.summary([short, short])
+    assert out["repetition_rate_16"] is None
+    assert out["any_repeat_rate"] is None
+    assert out["short_rate"] == 1.0
+
+
+def test_repetition_rate_pools_grams_instead_of_averaging_replies() -> None:
+    """A 20-token loop must not weigh as much as a 192-token clean reply."""
+    chat_eval = _chat_eval()
+    loop = {
+        "ids": [1] * 20,
+        "tokens": 20,
+        "short": False,
+        "rep16": 0.8,
+        "repeated16": True,
+        "stopped": False,
+    }
+    clean = {
+        "ids": list(range(192)),
+        "tokens": 192,
+        "short": False,
+        "rep16": 0.0,
+        "repeated16": False,
+        "stopped": True,
+    }
+    out = chat_eval.summary([loop, clean])
+    #: 4 duplicate grams of 5 plus 0 of 177: 4/182 pooled, not the per-reply mean 0.4.
+    assert out["repetition_rate_16"] == round(4 / 182, 4)
