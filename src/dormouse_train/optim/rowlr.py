@@ -18,13 +18,14 @@ zero row is nil.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import torch
+from dormouse_core.errors import LoudError
 from torch import nn
 from torch.optim import Optimizer
 
-__all__ = ["GROWN_VOCAB", "checkpoint_rows", "configure", "scale_rows"]
+__all__ = ["GROWN_VOCAB", "checkpoint_rows", "configure", "restore", "scale_rows"]
 
 
 #: Rows from here up were appended to a 32,768-row table and start at zero.
@@ -35,6 +36,7 @@ def configure(optimizer: Optimizer, model: nn.Module, row_lr: float) -> None:
     """Give `optimizer` the grown rows' rate; refuse it on a table that has no grown rows."""
     if not row_lr:
         return
+    opt = cast(Any, optimizer)
     table = getattr(getattr(model, "embed", None), "a", None)
     if table is None:
         raise SystemExit("train.row_lr needs a factored table (model.embed.a); this model has none")
@@ -50,10 +52,55 @@ def configure(optimizer: Optimizer, model: nn.Module, row_lr: float) -> None:
     #: the run diverges (measured: rows_l2 3746, heldout 191.5 bpb at step 200, row_lr 1e-3).
     with torch.no_grad():
         cap = float(table.detach()[:GROWN_VOCAB].float().norm(dim=1).median())
-    optimizer.row_lr = float(row_lr)  # type: ignore[attr-defined]
-    optimizer.row_table = table  # type: ignore[attr-defined]
-    optimizer.row_from = GROWN_VOCAB  # type: ignore[attr-defined]
-    optimizer.row_cap = cap  # type: ignore[attr-defined]
+    opt.row_lr = float(row_lr)
+    opt.row_table = table
+    opt.row_from = GROWN_VOCAB
+    opt.row_cap = cap
+    opt.row_median = cap
+    opt.row_saved = False
+
+
+def restore(
+    optimizer: Optimizer, model: nn.Module, *, allow_drift: bool = False
+) -> dict[str, float] | None:
+    """Keep the checkpoint's clamp; refuse a recomputed median that moves it over 1%.
+
+    `configure` measures the cap from whatever table is loaded when it is called, and
+    the optimizer's state is loaded afterwards. Recomputing from the resumed weights
+    would train the continuation under a different clamp than the interrupted run, so
+    the stored value wins; a median that moved more than 1% is a refusal, not a
+    silent recalibration, unless `allow_drift` names it.
+    """
+    opt = cast(Any, optimizer)
+    table = getattr(getattr(model, "embed", None), "a", None)
+    if table is None or not getattr(opt, "row_lr", 0.0):
+        return None
+    row_from = int(getattr(opt, "row_from", GROWN_VOCAB))
+    with torch.no_grad():
+        median = float(table.detach()[:row_from].float().norm(dim=1).median())
+    saved = float(getattr(opt, "row_cap", median))
+    saved_median = float(getattr(opt, "row_median", saved))
+    if not getattr(opt, "row_saved", False):
+        #: A fresh build or a `--reset-optimizer` resume holds no stored clamp.
+        opt.row_cap = median
+        opt.row_median = median
+        return {"saved": median, "recomputed": median, "accepted": True}
+    change = abs(median - saved) / abs(saved) if saved else (0.0 if median == 0 else 1.0)
+    if change > 0.01:
+        named = (
+            f"row cap would change {change:.2%} on resume: saved {saved:.6g}, "
+            f"recomputed {median:.6g}"
+        )
+        if not allow_drift:
+            raise LoudError(
+                named,
+                "resume with the table the checkpoint held, or pass "
+                "--allow-row-cap-drift to keep the saved clamp anyway",
+            )
+        print(f"checkpoint: {named}; keeping the saved clamp")
+    opt.row_cap = saved
+    opt.row_median = saved_median
+    return {"saved": saved, "recomputed": median, "change": change, "accepted": True}
 
 
 def checkpoint_rows(table: torch.Tensor, row_from: int) -> torch.Tensor | None:

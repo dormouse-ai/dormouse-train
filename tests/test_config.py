@@ -280,10 +280,19 @@ def test_an_unknown_ffn_act_is_refused(tmp_path: Path) -> None:
         load_config(write_config(tmp_path, loop={"ffn_act": '"gelu"'}))
 
 
-def test_the_quantisation_slots_default_to_the_dense_arm(tmp_path: Path) -> None:
+def test_the_quantisation_slots_default_to_the_product_arm(tmp_path: Path) -> None:
+    """There is no dense model: the product is ternary, so an omitted key means ternary."""
     config = load_config(write_config(tmp_path))
-    assert config.model.weight_qat == "none"
+    assert config.model.weight_qat == "ternary_native"
     assert config.model.ffn_tsct_rank == 0
+
+
+def test_a_dense_model_is_refused_outside_a_research_run(tmp_path: Path) -> None:
+    """`none` exists only for a measurement arm, and the arm must say so in the journal."""
+    with pytest.raises((ValueError, LoudError), match=r"research"):
+        load_config(write_config(tmp_path, weight_qat="none"))
+    config = load_config(write_config(tmp_path, weight_qat="none", train={"research": True}))
+    assert config.model.weight_qat == "none"
 
 
 def test_the_quantisation_slots_are_parsed(tmp_path: Path) -> None:
@@ -294,7 +303,7 @@ def test_the_quantisation_slots_are_parsed(tmp_path: Path) -> None:
 
 def test_an_unknown_weight_qat_is_refused(tmp_path: Path) -> None:
     path = write_config(tmp_path, weight_qat="int4")
-    with pytest.raises(ValueError, match=r"weight_qat must be none or ternary_native"):
+    with pytest.raises(LoudError, match=r"weight_qat='int4' is not a product mode"):
         load_config(path)
 
 

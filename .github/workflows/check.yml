@@ -22,10 +22,11 @@ jobs:
           enable-cache: true
 
       # The engine depends on two sibling repositories, and `uv.lock` records both as editable
-      # path sources. A frozen install needs them on disk at the tags the lock was resolved
-      # against, so CI clones them next to the checkout instead of rewriting the manifest.
-      # `dormouse-kernels` is private: without the token its path stays absent and the kernels
-      # tests skip, which is what a machine without Triton sees.
+      # path sources. A frozen install needs `dormouse-core` on disk at the tag the lock was
+      # resolved against, so CI clones it next to the checkout instead of rewriting the manifest.
+      # `dormouse-kernels` is private and not installed by the frozen sync: with the token it
+      # comes from the pinned tag, and without it the kernels tests skip, which is what a
+      # machine without Triton sees.
       #
       # Everything below runs inside the project venv that `uv sync --frozen` creates, from the
       # versions `uv.lock` pins.
@@ -41,19 +42,11 @@ jobs:
         env:
           KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
         run: |
+          uv sync --frozen --extra dev --no-install-package dormouse-kernels
           if [ -n "${KERNELS_TOKEN}" ]; then
-            if [ -d ../dormouse-kernels/.git ]; then
-              git -C ../dormouse-kernels fetch --depth 1 origin refs/tags/v0.1.0
-              git -C ../dormouse-kernels checkout --detach FETCH_HEAD
-            else
-              git clone --depth 1 --branch v0.1.0 \
-                "https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels" \
-                ../dormouse-kernels
-            fi
-            uv sync --frozen --extra dev
+            uv pip install "git+https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels@v0.1.0"
           else
             echo "KERNELS_TOKEN absent: the kernels-backed tests will skip"
-            uv sync --frozen --extra dev --no-install-package dormouse-kernels
           fi
 
       - name: lint
@@ -101,19 +94,11 @@ jobs:
         env:
           KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
         run: |
+          uv sync --frozen --extra dev --no-install-package dormouse-kernels
           if [ -n "${KERNELS_TOKEN}" ]; then
-            if [ -d ../dormouse-kernels/.git ]; then
-              git -C ../dormouse-kernels fetch --depth 1 origin refs/tags/v0.1.0
-              git -C ../dormouse-kernels checkout --detach FETCH_HEAD
-            else
-              git clone --depth 1 --branch v0.1.0 \
-                "https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels" \
-                ../dormouse-kernels
-            fi
-            uv sync --frozen --extra dev
+            uv pip install "git+https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels@v0.1.0"
           else
             echo "KERNELS_TOKEN absent: the kernels-backed tests will skip"
-            uv sync --frozen --extra dev --no-install-package dormouse-kernels
           fi
       - name: gpu tests
         run: uv run python -m pytest tests -m gpu

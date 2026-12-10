@@ -900,6 +900,9 @@ def test_delta_experts_are_wired_and_carry_aux_loss() -> None:
         loop_passes=3,
         delta_experts=8,
         delta_rank=8,
+        #: Read every expert, so an expert with no gradient means the wiring dropped it
+        #: rather than the router leaving it unvisited for this batch.
+        delta_topk=8,
     )
     model = DormouseModel(config).train()
     assert model.experts is not None
@@ -907,8 +910,14 @@ def test_delta_experts_are_wired_and_carry_aux_loss() -> None:
     y = torch.randint(0, 1000, (1, 16))
     value = model.loss(x, y)
     value.backward()
-    gradients = [p.grad for p in model.experts.parameters() if p.grad is not None]
-    assert gradients and all(float(g.abs().sum()) >= 0 for g in gradients)
+    for name in ("down", "up"):
+        gradient = getattr(model.experts, name).grad
+        assert gradient is not None, f"{name} received no gradient at all"
+        for expert in range(config.delta_experts):
+            norm = float(gradient[expert].norm())
+            assert norm > 0.0, f"expert {expert} of {name} received an all-zero gradient"
+    router = model.experts.router.weight.grad
+    assert router is not None and float(router.norm()) > 0.0, "the router received no gradient"
 
 
 def test_delta_experts_parse_from_the_config(tmp_path) -> None:

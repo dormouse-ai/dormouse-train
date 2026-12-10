@@ -90,8 +90,16 @@ Model.forward(x, cache: Cache | None, pass_index: int) -> logits
 `<tool_call>` остался шестью, потому что маркер живёт другой строкой в другом файле.
 
 ```python
-MARKERS = ("<|user|>", "<|assistant|>", "<|end|>", "<|tool|>", "<|result|>",
-           "<tool_call>", "</tool_call>", "<|thinking|>")
+MARKERS = (
+    "<|user|>",
+    "<|assistant|>",
+    "<|end|>",
+    "<|tool|>",
+    "<|result|>",
+    "<tool_call>",
+    "</tool_call>",
+    "<|thinking|>",
+)
 ```
 
 Токенизатор **генерируется** из `MARKERS` скриптом. Использование маркера, которого нет в

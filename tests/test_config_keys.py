@@ -73,6 +73,8 @@ def _write(tmp_path: Path, extra: dict[str, object]) -> Path:
 def _toml(value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml(item) for item in value) + "]"
     return repr(value) if isinstance(value, str) else str(value)
 
 
@@ -96,13 +98,50 @@ def test_mtp_mode_arrives(tmp_path: Path) -> None:
     assert load_config(path).model.mtp_mode == "separate"
 
 
-def test_every_field_has_a_parser() -> None:
-    """The set of parsed fields must cover the dataclass, or a flag silently does nothing."""
-    source = Path("src/dormouse_train/config_load.py").read_text()
-    missing = sorted(
-        field.name for field in dataclasses.fields(ModelConfig) if f"{field.name}=" not in source
-    )
-    assert not missing, f"ModelConfig fields with no parser: {missing}"
+#: Fields whose value is derived from other fields, with the reason. A derived field
+#: cannot be round-tripped through a TOML of its own; it is checked where it is computed.
+DERIVED: dict[str, str] = {}
+
+
+def _fields() -> list[dataclasses.Field]:
+    """Every declared model field that owns a parser, generated from the dataclass."""
+    return [field for field in dataclasses.fields(ModelConfig) if field.name not in DERIVED]
+
+
+def _sentinel(field: dataclasses.Field) -> object:
+    """A value that differs from the field's default, so a dropped parser cannot pass."""
+    if field.type == "bool":
+        return not field.default
+    if field.type == "int":
+        return 12345
+    if field.type == "float":
+        return 0.125
+    if field.type == "str":
+        return f"sentinel-{field.name}"
+    if field.type == "tuple[str, ...]":
+        return ["sentinel"]
+    raise AssertionError(f"{field.name}: add a sentinel for type {field.type!r}")
+
+
+@pytest.mark.parametrize("field", _fields(), ids=lambda field: field.name)
+def test_every_model_config_field_round_trips_through_a_toml(
+    tmp_path: Path, field: dataclasses.Field, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write each field's value to a TOML, load it, and read the same value back.
+
+    The old check grepped `config_load.py` for `field=` and stayed green when the parser
+    hardcoded a default (`mtp_tokens=0`), because the assignment was still in the text.
+    This one only passes when the value the file asked for is the value the loader stored.
+    Validation is switched off for this test: it is a check on cross-field combinations,
+    while the property here is that every declared field has a parser that reads it.
+    """
+    monkeypatch.setattr("dormouse_train.config_load.validate", lambda config: None)
+    wanted = _sentinel(field)
+    model = load_config(_write(tmp_path, {field.name: wanted})).model
+    got = getattr(model, field.name)
+    expected = tuple(wanted) if isinstance(wanted, list) else wanted
+    assert got == expected, field.name
+    assert type(got) is type(expected), f"{field.name}: parsed as {type(got).__name__}"
 
 
 def test_a_model_smaller_than_its_tokenizer_is_refused(tmp_path) -> None:

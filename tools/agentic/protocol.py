@@ -27,25 +27,34 @@ __all__ = [
 ]
 
 #: The delimiters a rendered turn is built from, spelled once. Each is exactly one id in
-#: `tokenizer32k_special.json`; `tests/test_structural_tokens.py` refuses a tokenizer where
+#: `tokenizer32k_atomic.json`; `tests/test_structural_tokens.py` refuses a tokenizer where
 #: any is not, because a marker split across ids is a call or a stop the model must spell
 #: right over several decisions instead of one.
 TOOL_CALL_OPEN = "<tool_call>"
 TOOL_CALL_CLOSE = "</tool_call>"
-THINKING = "<|thinking|>"
+THINK_OPEN = "<|think|>"
+THINK_CLOSE = "<|/think|>"
+ROLE_SYSTEM = "<|system|>"
 ROLE_USER = "<|user|>"
 ROLE_ASSISTANT = "<|assistant|>"
 ROLE_END = "<|end|>"
+ROLE_TOOL = "<|tool|>"
 
-#: `<|system|>` is deliberately absent: the application tokenizer does not reserve it
-#: either, and the chat corpora already carry it as five ordinary BPE tokens.
+#: The one list a tokenizer is generated from (`tools/build_tokenizer.py`). The order is
+#: also the id order: a marker added here is appended after the last existing row, so the
+#: four rows the live tokenizer already carries keep 32768-32771 and the five new markers
+#: take 32773-32777. Never reorder: ids are a checkpoint contract, not a preference.
+#: `<|result|>` is retired: the row stays dead at 32772 and the id is never reused.
 STRUCTURAL_MARKERS: tuple[str, ...] = (
     ROLE_USER,
     ROLE_ASSISTANT,
     ROLE_END,
+    ROLE_TOOL,
     TOOL_CALL_OPEN,
     TOOL_CALL_CLOSE,
-    THINKING,
+    ROLE_SYSTEM,
+    THINK_OPEN,
+    THINK_CLOSE,
 )
 
 TOOLS = {

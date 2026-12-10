@@ -51,6 +51,44 @@ def test_resumed_totals_cover_every_line_in_the_label_file(tmp_path: Path) -> No
     assert resolved == 2
 
 
+def test_families_cover_the_whole_label_file_not_only_this_session(tmp_path: Path) -> None:
+    """`meta["families"]` and `meta["episodes"]` must describe the same set."""
+    label = tmp_path / "sft1.jsonl"
+    rows = [
+        {"task": "a", "family": "files", "sample": 0, "resolved": True},
+        {"task": "a", "family": "files", "sample": 1, "resolved": False},
+        {"task": "b", "family": "shell", "sample": 0, "resolved": False},
+    ]
+    label.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    tasks = [
+        {"id": "a", "family": "files"},
+        {"id": "b", "family": "shell"},
+        {"id": "c", "family": "shell"},
+    ]
+    stats = EVAL_MOD.family_totals(label, tasks)
+    assert stats["files"] == {
+        "episodes": 2,
+        "resolved": 1,
+        "tasks": 1,
+        "tasks_resolved_any": 1,
+    }
+    assert stats["shell"] == {
+        "episodes": 1,
+        "resolved": 0,
+        "tasks": 2,
+        "tasks_resolved_any": 0,
+    }
+    assert sum(entry["episodes"] for entry in stats.values()) == len(label.read_text().splitlines())
+
+    with label.open("a") as sink:
+        sink.write(
+            json.dumps({"task": "c", "family": "shell", "sample": 0, "resolved": True}) + "\n"
+        )
+    stats = EVAL_MOD.family_totals(label, tasks)
+    assert stats["shell"]["episodes"] == 2
+    assert stats["shell"]["tasks_resolved_any"] == 1
+
+
 def test_score_events_counts_repeated_calls() -> None:
     events = [
         {

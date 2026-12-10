@@ -85,8 +85,10 @@ def test_a_malformed_entry_is_refused() -> None:
 
 def test_a_schedule_on_a_dense_model_is_refused(tmp_path: Path) -> None:
     model = {"weight_bits_schedule": '"4:0.8,3:0.9,2:1.0"'}
-    with pytest.raises(ValueError, match="needs weight_qat=ternary_native"):
-        load_config(write_config(tmp_path, model=model))
+    with pytest.raises((ValueError, LoudError), match="needs weight_qat=ternary_native"):
+        load_config(
+            write_config(tmp_path, weight_qat="none", train={"research": True}, model=model)
+        )
 
 
 def test_a_schedule_with_a_factor_pair_is_refused(tmp_path: Path) -> None:

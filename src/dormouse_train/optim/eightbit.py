@@ -259,6 +259,10 @@ class AdamW8Bit(Optimizer):
         self.row_table: nn.Parameter | None = None
         self.row_from = GROWN_VOCAB
         self.row_cap = 0.0
+        #: The median the cap was measured from; kept beside it so a resume can refuse
+        #: a table whose recomputed median would move the clamp by more than 1%.
+        self.row_median = 0.0
+        self.row_saved = False
         self._coeff: torch.Tensor | None = None
         self._seed: torch.Tensor | None = None
         self._host_coeff: torch.Tensor = torch.empty(0)
@@ -267,6 +271,27 @@ class AdamW8Bit(Optimizer):
         self._seed_rows: list[torch.Tensor] = []
         #: Rounding seed for the Triton arm; fixed so a run is reproducible.
         self.seed = 0x5EED
+
+    def state_dict(self) -> dict[str, Any]:
+        """The base moments plus the row clamp, so a resume keeps the same cap."""
+        state = super().state_dict()
+        if self.row_table is not None:
+            state["row"] = {
+                "row_from": self.row_from,
+                "row_cap": self.row_cap,
+                "row_median": self.row_median,
+            }
+        return state
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        """Restore the base moments and the row clamp written beside them."""
+        row = state_dict.get("row")
+        if isinstance(row, dict):
+            self.row_from = int(row["row_from"])
+            self.row_cap = float(row["row_cap"])
+            self.row_median = float(row["row_median"])
+            self.row_saved = True
+        super().load_state_dict(state_dict)
 
     @torch.no_grad()
     def materialize(self) -> None:

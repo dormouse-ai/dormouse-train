@@ -33,19 +33,11 @@ jobs:
         env:
           KERNELS_TOKEN: ${{ secrets.KERNELS_TOKEN }}
         run: |
+          uv sync --frozen --extra dev --no-install-package dormouse-kernels
           if [ -n "${KERNELS_TOKEN}" ]; then
-            if [ -d ../dormouse-kernels/.git ]; then
-              git -C ../dormouse-kernels fetch --depth 1 origin refs/tags/v0.1.0
-              git -C ../dormouse-kernels checkout --detach FETCH_HEAD
-            else
-              git clone --depth 1 --branch v0.1.0 \
-                "https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels" \
-                ../dormouse-kernels
-            fi
-            uv sync --frozen --extra dev
+            uv pip install "git+https://x-access-token:${KERNELS_TOKEN}@github.com/dormouse-ai/dormouse-kernels@v0.1.0"
           else
             echo "KERNELS_TOKEN absent: the kernels-backed tests will skip"
-            uv sync --frozen --extra dev --no-install-package dormouse-kernels
           fi
       - name: full suite, no early exit
         run: uv run python -m pytest -q --cov --cov-report=term-missing --cov-fail-under=93

@@ -57,5 +57,11 @@ def test_sampling_refuses_a_tokenizer_without_an_end_token() -> None:
 
 def test_an_empty_run_reports_the_rate_as_an_absence() -> None:
     empty = report._summary([])
-    assert empty == {"total": 0}
+    #: The summary now carries every rate key, and each one is an absence rather than
+    #: a zero: an empty run has no pass rate, it does not have a pass rate of 0.
+    assert empty["total"] == 0
+    #: A count of zero is a fact; a *rate* of zero over no items is a lie, so every
+    #: rate key must be an absence. Counts and rates are different things.
+    rates = {k: v for k, v in empty.items() if k.endswith("_rate")}
+    assert rates and all(v is None for v in rates.values())
     assert report._shown(empty, "pass_rate", "{:.1%}") == "—"

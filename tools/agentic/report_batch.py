@@ -19,6 +19,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _rate(part: int, whole: int) -> float | None:
+    """A rate over zero items is unknown, not zero."""
+    return round(part / whole, 4) if whole else None
+
+
+def _pct(value: float | None) -> str:
+    """A percentage, or `—` when its denominator was empty."""
+    return "—" if value is None else f"{value:.1%}"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--label", default="batch")
@@ -67,7 +77,7 @@ def main() -> None:
         "passes": args.passes,
         "trajectories": len(rows),
         "resolved": sum(resolved.values()),
-        "resolved_rate": round(sum(resolved.values()) / max(1, len(rows)), 4),
+        "resolved_rate": _rate(sum(resolved.values()), len(rows)),
         "tasks_total": len(tasks),
         "tasks_covered": len(per_task),
         "samples_per_task": {
@@ -80,7 +90,7 @@ def main() -> None:
                 "tasks": count,
                 "trajectories": rollouts.get(family, 0),
                 "resolved": resolved.get(family, 0),
-                "rate": round(resolved.get(family, 0) / max(1, rollouts.get(family, 0)), 4),
+                "rate": _rate(resolved.get(family, 0), rollouts.get(family, 0)),
                 "samples_per_task": round(rollouts.get(family, 0) / max(1, count), 2),
             }
             for family, count in sorted(families.items())
@@ -96,7 +106,7 @@ def main() -> None:
         f"# Batch {args.label}: {args.status}",
         "",
         f"- trajectories: {len(rows)} of target {args.target}",
-        f"- resolved: {sum(resolved.values())} ({summary['resolved_rate']:.1%})",
+        f"- resolved: {sum(resolved.values())} ({_pct(summary['resolved_rate'])})",
         f"- tasks covered: {len(per_task)} of {len(tasks)}",
         f"- samples per task: {samples[0]} complete, {samples[-1]} max",
         f"- deadline: {summary['deadline']}; passes: {args.passes}",
@@ -107,7 +117,7 @@ def main() -> None:
     for family, stats in summary["families"].items():
         lines.append(
             f"| {family} | {stats['tasks']} | {stats['trajectories']} | "
-            f"{stats['samples_per_task']} | {stats['resolved']} | {stats['rate']:.1%} |"
+            f"{stats['samples_per_task']} | {stats['resolved']} | {_pct(stats['rate'])} |"
         )
     if errors:
         lines += ["", "## errors", ""] + [

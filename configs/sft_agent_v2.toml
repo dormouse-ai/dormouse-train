@@ -72,6 +72,9 @@ accum = 1
 lr = 1e-5
 warmup = 0.05
 schedule = "cosine"
+# The default is 0.0, which spends the last 24 of 124 steps under 10% of peak and
+# the last step at 1.8e-4 of it. At 0.1 the summed learning area rises 9.44%.
+min_lr_ratio = 0.1
 seed = 7
 out = "runs/sft_agent_v2"
 init_from = "../train-frozen/runs/cont_v2/ckpt.pt"

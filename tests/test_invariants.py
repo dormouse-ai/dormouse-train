@@ -1,0 +1,241 @@
+"""Three claims the artifacts must keep true, checked against the files, not the prose.
+
+A published number with no file behind it is a number a jury can take apart. A
+hand-written parameter count is a formula that drifts from the model it describes.
+A run journal that does not name its own code cannot be rebuilt. Each test below
+fails on a new violation; the allowed literals are named with their sources.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pytest
+from dormouse_core.journal import Journal
+
+from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
+from dormouse_train.train.trainer import Trainer
+
+ROOT = Path(__file__).resolve().parents[1]
+#: The container checkout: `train/`, `train-frozen/` and the `wt/site` sibling.
+CONTAINER = ROOT.parent
+METRICS = CONTAINER / "wt" / "site" / "data" / "metrics.json"
+
+#: A repo-relative file a `source` string names, with an optional `:15-19` or `@step`.
+_SOURCE_FILE = re.compile(r"[A-Za-z0-9_][\w.-]*(?:/[\w.-]+)*\.(?:md|jsonl|json|toml|pt|bin|txt|py)")
+#: A number with a sign-free body; the suffix is read only when no letter follows it.
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?(?:[eE][+-]?\d+)?(?:[kKmMbB](?![A-Za-z]))?")
+_SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
+
+
+def _normalise(text: str) -> str:
+    """Unify the notations the project uses for the same number."""
+    text = text.replace("\u00a0", " ").replace("\u202f", " ").replace("\u2009", " ")
+    #: `2.28x10¹⁸` and `10²⁵` are the same numbers as `2.28e18` and `1e25`.
+    text = re.sub(
+        r"[xx]\s*10([⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+)",
+        lambda m: "e" + m.group(1).translate(_SUPERSCRIPTS),
+        text,
+    )
+    text = re.sub(
+        r"10([⁰¹²³⁴⁵⁶⁷⁸⁹]+)",
+        lambda m: "1e" + m.group(1).translate(_SUPERSCRIPTS),
+        text,
+    )
+    #: `4 384 119` and `100 000` are thousands separators, not two numbers.
+    for _ in range(3):
+        text = re.sub(r"(?<=\d) (?=\d{3}(?!\d))", "", text)
+    return text
+
+
+def _numbers(text: str) -> set[float]:
+    """Every numeric value in `text`, with separators and suffixes resolved."""
+    values: set[float] = set()
+    for token in _NUMBER.findall(_normalise(text)):
+        suffix = token[-1].lower() if token[-1].isalpha() else ""
+        if suffix:
+            body = token[:-1]
+            scale = {"k": 1e3, "m": 1e6, "b": 1e9}[suffix]
+        else:
+            body, scale = token, 1.0
+        try:
+            values.add(float(body.replace(",", "")) * scale)
+        except ValueError:  # e.g. a bare `e` that was not part of a number
+            continue
+    return values
+
+
+def _source_files(source: str) -> list[Path]:
+    """The repo-relative files a `source` string names, whether or not they exist."""
+    return [CONTAINER / name for name in _SOURCE_FILE.findall(source)]
+
+
+def _corpus() -> set[float]:
+    """Every number written in the project's own prose and configs."""
+    files = sorted((ROOT / "research").glob("*.md"))
+    files += sorted((ROOT / "configs").glob("*.toml"))
+    values: set[float] = set()
+    for path in files:
+        values |= _numbers(path.read_text(encoding="utf-8", errors="ignore"))
+    return values
+
+
+#: A published value rounded from a measured one: literal -> (file, exact value).
+#: Rounding is not a source; the exact number must still be in the file.
+ROUNDED = {
+    "0.886": ("train-frozen/runs/cont_v2/run.jsonl", "0.885836"),
+}
+
+
+def test_every_published_number_has_a_source() -> None:
+    """Each `measured` row names an existing file, and a file holds the number."""
+    if not METRICS.exists():
+        pytest.skip(f"site checkout is absent at {METRICS}")
+    entries = json.loads(METRICS.read_text(encoding="utf-8"))["entries"]
+    measured = [entry for entry in entries if entry["status"] == "measured"]
+    assert measured, "no measured entry to check"
+
+    corpus = _corpus()
+    for entry in measured:
+        source = entry.get("source")
+        assert isinstance(source, str) and source, f"{entry['id']}: no source"
+        named = _source_files(source)
+        existing = [path for path in named if path.exists()]
+        assert existing, f"{entry['id']}: source names no existing file: {source!r}"
+
+        #: The cited files are evidence too; a checkpoint is not, so its bytes do not count.
+        for path in existing:
+            if path.suffix in {".md", ".jsonl", ".json", ".toml", ".txt"}:
+                corpus |= _numbers(path.read_text(encoding="utf-8", errors="ignore"))
+
+    for entry in measured:
+        value = str(entry["value"])
+        missing = _numbers(value) - corpus
+        for literal, (source, measured_value) in ROUNDED.items():
+            if float(literal) not in missing:
+                continue
+            text = (CONTAINER / source).read_text(encoding="utf-8", errors="ignore")
+            decimals = len(literal.partition(".")[2])
+            assert float(measured_value) in _numbers(text), f"{measured_value} is not in {source}"
+            assert round(float(measured_value), decimals) == float(literal), literal
+            missing.discard(float(literal))
+        assert not missing, f"{entry['id']}: {sorted(missing)} in no file: {value!r}"
+
+
+PARAM_LITERAL = re.compile(r"\b1?\d{1,3},\d{3},\d{3}\b|\b\d{2,3},\d{3},\d{3}\b")
+
+#: Every comma-grouped count is either a measured number with its file, or retired.
+KNOWN_MEASURED = {
+    "191,351,292": "research/ROUTER-INERT.md",
+    "169,878,605": "research/ROUTER-INERT.md",
+    "84,934,689": "research/ROUTER-INERT.md",
+    "17,160,879": "research/ROUTER-INERT.md",
+    "4,292,608": "research/ROUTER-INERT.md",
+    "14,155,776": "research/ROUTER-INERT.md",
+    "52,939,260": "research/ROUTER-INERT.md",
+    "10,223,639": "configs/sft_agent_v2_lastblock.toml",
+    "2,207,079": "configs/sft_merged.toml",
+    "2,207,744": "configs/sft_merged.toml",
+    "17,783,999": "research/PASS-IDENTITY-SUMMARY.md",
+    "17,790,143": "research/PASS-IDENTITY-SUMMARY.md",
+    "17,796,287": "research/PASS-IDENTITY-SUMMARY.md",
+    "17,833,151": "research/PASS-IDENTITY-SUMMARY.md",
+    "18,690,668": "research/SCRATCHPAD-AUDIT.md",
+    "26,155,029": "research/DEMO-AUDIT.md",
+    "3,141,973": "research/BENCHMARKS.md",
+    "399,998,976": "research/BENCHMARKS.md",
+}
+
+#: The retired hand formula and one number that only existed inside it.
+KNOWN_STALE = {
+    "138,412,032": "the retired hand formula (one FFN per block, a 25M dense table); "
+    "the built model is 191,351,292",
+    "25,165,824": "the dense embedding the retired formula assumed; the real table is "
+    "factored, 4,292,608",
+}
+
+
+def test_no_hand_written_parameter_count() -> None:
+    """A new comma-grouped count in a config or a research note fails until sourced."""
+    for literal, source in KNOWN_MEASURED.items():
+        path = ROOT / source
+        assert path.exists(), f"{literal}: source {source} does not exist"
+        assert literal in path.read_text(encoding="utf-8"), f"{literal} is not in {source}"
+
+    violations = []
+    for folder, pattern in (("configs", "*.toml"), ("research", "*.md")):
+        for path in sorted((ROOT / folder).glob(pattern)):
+            for number, line in enumerate(
+                path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1
+            ):
+                for match in PARAM_LITERAL.finditer(line):
+                    literal = match.group(0)
+                    if literal not in KNOWN_MEASURED and literal not in KNOWN_STALE:
+                        violations.append(f"{path.relative_to(ROOT)}:{number}: {literal}")
+    assert not violations, "unsourced parameter counts:\n" + "\n".join(violations)
+
+
+TINY = ModelConfig(
+    layers=1,
+    d_model=16,
+    n_heads=2,
+    n_kv_heads=1,
+    head_dim=8,
+    d_ffn=32,
+    vocab=64,
+    seq_len=8,
+)
+
+
+def _tiny_run(tmp_path: Path) -> Config:
+    """A two-step CPU run over deterministic tokens written next to the journal."""
+    data = tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    train = data / "train.bin"
+    (np.arange(2048, dtype=np.uint16) % TINY.vocab).tofile(train)
+    heldout = data / "heldout.bin"
+    (np.arange(512, dtype=np.uint16) % TINY.vocab).tofile(heldout)
+    return Config(
+        model=TINY,
+        data=DataConfig(
+            train=train,
+            heldout=heldout,
+            tokenizer=data / "tokenizer.json",
+            dtype="uint16",
+        ),
+        train=TrainConfig(
+            tokens=2 * 2 * TINY.seq_len,
+            batch=2,
+            lr=1e-3,
+            warmup=0.0,
+            schedule="wsd",
+            seed=7,
+            out=tmp_path / "run",
+            eval_batches=1,
+            eval_every=1,
+            ckpt_every=1,
+            grad_clip=1.0,
+            bytes_per_token=4.0,
+            grad_checkpoint=False,
+            cuda_graph=False,
+            pack_docs=1,
+        ),
+    )
+
+
+def test_a_run_records_its_code_identity(tmp_path: Path) -> None:
+    """The start record names the commit, the dirty paths and the effective config."""
+    config = _tiny_run(tmp_path)
+    Trainer(config, steps=2, device="cpu").run()
+
+    start = Journal.open(config.train.out / "run.jsonl").records[0]
+    assert start["kind"] == "start"
+    for field in ("git_head", "git_dirty", "config_sha"):
+        assert field in start, f"the start record has no {field}"
+    assert re.fullmatch(r"[0-9a-f]{40}", str(start["git_head"])), start["git_head"]
+    assert isinstance(start["git_dirty"], list)
+    assert all(isinstance(path, str) for path in start["git_dirty"])
+    assert re.fullmatch(r"[0-9a-f]{64}", str(start["config_sha"])), start["config_sha"]

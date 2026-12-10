@@ -599,9 +599,14 @@ def validate(config: Config) -> None:
         raise ValueError(f"model.loop_contract must be in (0, 1], got {model.loop_contract}")
     if model.hbit_bits not in (0, 4):
         raise ValueError(f"model.hbit_bits must be 0 or 4, got {model.hbit_bits}")
-    if model.weight_qat not in ("none", "ternary_native", "int4_native"):
-        raise ValueError(
-            f"model.weight_qat must be none or ternary_native, got {model.weight_qat!r}"
+    if model.weight_qat not in ("ternary_native", "int4_native") and not (
+        model.weight_qat == "none" and train.research
+    ):
+        raise LoudError(
+            f"model.weight_qat={model.weight_qat!r} is not a product mode",
+            "the product builds ternary_native (2-bit) or int4_native (4-bit) weights; "
+            "the dense arm is a research control only: set train.research=true, which "
+            "the run journal records, and never report its numbers as a product result",
         )
     if model.weight_qat == "int4_native":
         #: The four-bit body swaps to `lowbit.NativeInt4Linear`; the ternary knobs wire a

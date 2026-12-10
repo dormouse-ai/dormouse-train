@@ -36,6 +36,7 @@ from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
 from .checkpoint import FILENAME, corpus_stamp, load, rng_state, save, warm_start
+from .code_identity import code_identity
 from .ema import WeightAverage
 from .gate import BaseGate
 from .gradclip import PerParamClip
@@ -77,6 +78,9 @@ class Trainer:
         resume: bool = False,
         reset_optimizer: bool = False,
         init_from: str | Path | None = None,
+        config_path: str | Path | None = None,
+        allow_code_drift: bool = False,
+        allow_row_cap_drift: bool = False,
     ) -> None:
         """Bind one config; `steps` overrides the budget, `resume` continues `ckpt.pt`.
 
@@ -115,6 +119,12 @@ class Trainer:
         self.steps = steps
         self.resume = resume
         self.init_from = init_from
+        #: The file the parsed config came from; None when a test or caller built one.
+        self.config_path = config_path
+        #: Explicit escapes for a checkpoint written by a different tree or a table whose
+        #: row median moved; both are refusals by default and named in the journal.
+        self.allow_code_drift = allow_code_drift
+        self.allow_row_cap_drift = allow_row_cap_drift
         #: Filled by `build()`; `run` is the caller that also steps them.
         self.model: DormouseModel | None = None
         self.optimizer: torch.optim.Optimizer | None = None
@@ -175,7 +185,7 @@ class Trainer:
         model.prepare_keystore(config.train.batch * config.train.pack_docs, config.model.seq_len)
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
-            warm_start(model, load(initial).model)
+            warm_start(model, load(initial, allow_code_drift=self.allow_code_drift).model)
         if config.train.grad_checkpoint:
             #: A checkpointed block rebuilds its forward graph in the backward. A cached
             #: ternary code is a tensor the first forward built and the recompute would
@@ -305,6 +315,8 @@ class Trainer:
                 journal=journal,
                 device=self.device,
                 reset_optimizer=self.reset_optimizer,
+                allow_code_drift=self.allow_code_drift,
+                allow_row_cap_drift=self.allow_row_cap_drift,
             )
 
         #: The base held-out gate is armed before the first step, so its baseline is the
@@ -371,8 +383,15 @@ class Trainer:
         #: Identity of the token stream, taken once, journalled and checkpointed. A rebuild in
         #: place keeps the path and changes every window, so a path is not an identity.
         corpus = corpus_stamp(config.data.train)
+        #: The code that is running, before any step: a checkpoint whose tree hash is not
+        #: in a commit cannot be reproduced from the repository, and this run's tree was a
+        #: hand-assembled hybrid.
+        identity = code_identity(config, config_path=self.config_path, device=str(self.device))
         journal.write(
             "start",
+            git_head=identity["git"]["head"],
+            git_dirty=[row["path"] for row in identity["git"]["dirty_tracked"]],
+            config_sha=identity["config"]["sha256"] or identity["config"]["canonical_sha256"],
             tokens=config.train.tokens,
             corpus=corpus,
             batch=config.train.batch,
@@ -398,6 +417,12 @@ class Trainer:
             mtp_mode=model.mtp.mode if model.mtp_tokens else None,
             mtp_weights=list(model.mtp.normalized) if model.mtp_tokens else None,
         )
+        journal.write("code_identity", **identity)
+        self.code = {
+            "tree_sha256": identity["tree"]["sha256"],
+            "head": identity["git"]["head"],
+            "dirty": bool(identity["git"]["dirty_tracked"]),
+        }
 
         graph = None
         if config.train.cuda_graph:
@@ -473,6 +498,7 @@ class Trainer:
                     step=step,
                     config=config,
                     corpus=corpus,
+                    code=getattr(self, "code", None),
                     average=(average.state() if average is not None and average.updates else None),
                     clip=(clip.state() if clip is not None else None),
                     rng=rng_state(),
@@ -855,6 +881,7 @@ class Trainer:
                     step=done,
                     config=config,
                     corpus=corpus,
+                    code=getattr(self, "code", None),
                     average=(average.state() if average is not None and average.updates else None),
                     clip=(clip.state() if clip is not None else None),
                     rng=rng_state(),

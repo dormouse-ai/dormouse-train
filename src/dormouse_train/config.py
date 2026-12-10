@@ -56,8 +56,9 @@ class ModelConfig:
     d_ffn: int
     vocab: int
     seq_len: int
-    #: `none` is the dense fp32 arm; `ternary_native` reads `scale·{-1,0,+1}` from
-    #: step 0, with the fp32 weights kept as the optimizer's shadow.
+    #: `ternary_native` reads `scale·{-1,0,+1}` from step 0, with the fp32 weights kept
+    #: as the optimizer's shadow; `int4_native` reads per-row INT4. `none` is the dense
+    #: reference and is refused unless `train.research` marks the run as non-product.
     weight_qat: str = "none"
     #: Anneal the quantised body from four bits to ternary over the run:
     #: `"4:0.8,3:0.9,2:1.0"` reads 4 bits to 80% of the budget, 3 bits to 90%, ternary
@@ -486,10 +487,14 @@ class TrainConfig:
     #: measures fresh rows peaking above the body, and the published post-tokenizer-change
     #: runs (2608.03494, 2610.15373) use 1e-5 or more. Refused unless the table is grown.
     row_lr: float = 0.0
-    #: Storage of the master weights: `fp32` is the old 4-byte shadow, `bf16` halves the
-    #: weight and gradient bill and needs stochastic rounding in the optimizer, because a
-    #: 1e-5 update is below one bf16 ulp.
+    #: Storage of the master weights: the product is `bf16`, which halves the weight and
+    #: gradient bill and needs stochastic rounding in the optimizer, because a 1e-5 update
+    #: is below one bf16 ulp. `fp32` is a test-local reference refused by `load_config`.
     shadow_dtype: str = "fp32"
+    #: Mark a run whose arm is not the shipping product (a dense-weight control, a
+    #: test-local fp32 shadow). A config cannot select such an arm without this marker,
+    #: and the journal records it, so a research number is never read as a product one.
+    research: bool = False
     lr_muon: float = 2.5e-4
     lr_adamw: float = 2e-4
     #: FlipOpt: decay of the signed evidence EMA. The analogue of Adam's beta1,

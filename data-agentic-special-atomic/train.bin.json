@@ -5,28 +5,28 @@
  "teacher": "Bonsai 2.5 27B (local llama-server, 8092)",
  "format": "render_chat turns, uint16",
  "dtype": "uint16",
- "tokens": 238309,
+ "tokens": 236401,
  "supervised_tokens": 72355,
- "supervised_fraction": 0.3036,
+ "supervised_fraction": 0.3061,
  "documents": 477,
- "heldout_tokens": 37579,
+ "heldout_tokens": 37283,
  "heldout_supervised_tokens": 11398,
- "bytes_per_token": 3.147292,
+ "bytes_per_token": 3.172694,
  "sources": [
   {
    "name": "bonsai-clean",
    "license": "internal",
-   "tokens": 238309,
+   "tokens": 236401,
    "documents": 477,
-   "bytes_per_token": 3.147292,
+   "bytes_per_token": 3.172694,
    "distillation": true,
    "teacher": "Bonsai 2.5 27B (local llama-server, 8092)"
   }
  ],
  "heldout_documents": 74,
  "heldout_tasks": 50,
- "tokenizer": "tokenizer32k_special.json",
- "tokenizer_sha": "c88773b42f6924ae5fe55fa88e41be2445de1be996226c4c2915ab32b55cbe11",
+ "tokenizer": "tokenizer32k_atomic.json",
+ "tokenizer_sha": "6ee1e4002d62bbf5e68173428e4ee4dc3de95bbebe17bcb4887098002534091a",
  "skipped": {
   "unresolved": 433,
   "no_call": 1,
@@ -44,7 +44,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 324,
+   "tokens": 320,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-021/r01.events.jsonl"
   },
   {
@@ -52,7 +52,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 298,
+   "tokens": 294,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-021/r00.events.jsonl"
   },
   {
@@ -60,7 +60,7 @@
    "rollout": 2,
    "family": "create",
    "documents": 1,
-   "tokens": 294,
+   "tokens": 290,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-021/r02.events.jsonl"
   },
   {
@@ -68,7 +68,7 @@
    "rollout": 3,
    "family": "csv",
    "documents": 1,
-   "tokens": 483,
+   "tokens": 479,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-004/r03.events.jsonl"
   },
   {
@@ -76,7 +76,7 @@
    "rollout": 2,
    "family": "csv",
    "documents": 1,
-   "tokens": 602,
+   "tokens": 598,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-004/r02.events.jsonl"
   },
   {
@@ -84,7 +84,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 557,
+   "tokens": 553,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-019/r00.events.jsonl"
   },
   {
@@ -92,7 +92,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 544,
+   "tokens": 540,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-019/r03.events.jsonl"
   },
   {
@@ -100,7 +100,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 431,
+   "tokens": 427,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-019/r02.events.jsonl"
   },
   {
@@ -108,7 +108,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 710,
+   "tokens": 706,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-019/r01.events.jsonl"
   },
   {
@@ -116,7 +116,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 653,
+   "tokens": 649,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-003/r00.events.jsonl"
   },
   {
@@ -124,7 +124,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 378,
+   "tokens": 374,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-003/r02.events.jsonl"
   },
   {
@@ -132,7 +132,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 510,
+   "tokens": 506,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-003/r03.events.jsonl"
   },
   {
@@ -140,7 +140,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 666,
+   "tokens": 662,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-025/r00.events.jsonl"
   },
   {
@@ -148,7 +148,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 564,
+   "tokens": 560,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-003/r01.events.jsonl"
   },
   {
@@ -156,7 +156,7 @@
    "rollout": 1,
    "family": "csv",
    "documents": 1,
-   "tokens": 548,
+   "tokens": 544,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-025/r01.events.jsonl"
   },
   {
@@ -164,7 +164,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 593,
+   "tokens": 589,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/rename-011/r00.events.jsonl"
   },
   {
@@ -172,7 +172,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 520,
+   "tokens": 516,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-016/r01.events.jsonl"
   },
   {
@@ -180,7 +180,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 578,
+   "tokens": 574,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-016/r00.events.jsonl"
   },
   {
@@ -188,7 +188,7 @@
    "rollout": 2,
    "family": "json",
    "documents": 1,
-   "tokens": 522,
+   "tokens": 518,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-016/r02.events.jsonl"
   },
   {
@@ -196,7 +196,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 519,
+   "tokens": 515,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-016/r03.events.jsonl"
   },
   {
@@ -204,7 +204,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 480,
+   "tokens": 476,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-013/r00.events.jsonl"
   },
   {
@@ -212,7 +212,7 @@
    "rollout": 1,
    "family": "csv",
    "documents": 1,
-   "tokens": 542,
+   "tokens": 538,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-013/r01.events.jsonl"
   },
   {
@@ -220,7 +220,7 @@
    "rollout": 3,
    "family": "csv",
    "documents": 1,
-   "tokens": 537,
+   "tokens": 533,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-013/r03.events.jsonl"
   },
   {
@@ -228,7 +228,7 @@
    "rollout": 2,
    "family": "csv",
    "documents": 1,
-   "tokens": 534,
+   "tokens": 530,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-013/r02.events.jsonl"
   },
   {
@@ -236,7 +236,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 444,
+   "tokens": 440,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-012/r00.events.jsonl"
   },
   {
@@ -244,7 +244,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 520,
+   "tokens": 516,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-026/r00.events.jsonl"
   },
   {
@@ -252,7 +252,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 488,
+   "tokens": 484,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-012/r01.events.jsonl"
   },
   {
@@ -260,7 +260,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 464,
+   "tokens": 460,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-012/r02.events.jsonl"
   },
   {
@@ -268,7 +268,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 525,
+   "tokens": 521,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-026/r01.events.jsonl"
   },
   {
@@ -276,7 +276,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 547,
+   "tokens": 543,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-026/r03.events.jsonl"
   },
   {
@@ -284,7 +284,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 258,
+   "tokens": 254,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-026/r01.events.jsonl"
   },
   {
@@ -292,7 +292,7 @@
    "rollout": 2,
    "family": "create",
    "documents": 1,
-   "tokens": 311,
+   "tokens": 307,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-026/r02.events.jsonl"
   },
   {
@@ -300,7 +300,7 @@
    "rollout": 3,
    "family": "create",
    "documents": 1,
-   "tokens": 275,
+   "tokens": 271,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-026/r03.events.jsonl"
   },
   {
@@ -308,7 +308,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 413,
+   "tokens": 409,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-004/r00.events.jsonl"
   },
   {
@@ -316,7 +316,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 512,
+   "tokens": 508,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-004/r01.events.jsonl"
   },
   {
@@ -324,7 +324,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 466,
+   "tokens": 462,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-004/r03.events.jsonl"
   },
   {
@@ -332,7 +332,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 461,
+   "tokens": 457,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-004/r02.events.jsonl"
   },
   {
@@ -340,7 +340,7 @@
    "rollout": 1,
    "family": "csv",
    "documents": 1,
-   "tokens": 584,
+   "tokens": 580,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-009/r01.events.jsonl"
   },
   {
@@ -348,7 +348,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 761,
+   "tokens": 757,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-009/r00.events.jsonl"
   },
   {
@@ -356,7 +356,7 @@
    "rollout": 3,
    "family": "csv",
    "documents": 1,
-   "tokens": 480,
+   "tokens": 476,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-009/r03.events.jsonl"
   },
   {
@@ -364,7 +364,7 @@
    "rollout": 1,
    "family": "csv",
    "documents": 1,
-   "tokens": 526,
+   "tokens": 522,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-012/r01.events.jsonl"
   },
   {
@@ -372,7 +372,7 @@
    "rollout": 2,
    "family": "csv",
    "documents": 1,
-   "tokens": 587,
+   "tokens": 583,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-009/r02.events.jsonl"
   },
   {
@@ -380,7 +380,7 @@
    "rollout": 2,
    "family": "csv",
    "documents": 1,
-   "tokens": 520,
+   "tokens": 516,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-012/r02.events.jsonl"
   },
   {
@@ -388,7 +388,7 @@
    "rollout": 3,
    "family": "csv",
    "documents": 1,
-   "tokens": 499,
+   "tokens": 495,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-012/r03.events.jsonl"
   },
   {
@@ -396,7 +396,7 @@
    "rollout": 1,
    "family": "rename",
    "documents": 1,
-   "tokens": 632,
+   "tokens": 628,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/rename-020/r01.events.jsonl"
   },
   {
@@ -404,7 +404,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 596,
+   "tokens": 592,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-019/r00.events.jsonl"
   },
   {
@@ -412,7 +412,7 @@
    "rollout": 2,
    "family": "csv",
    "documents": 1,
-   "tokens": 475,
+   "tokens": 471,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-019/r02.events.jsonl"
   },
   {
@@ -420,7 +420,7 @@
    "rollout": 3,
    "family": "csv",
    "documents": 1,
-   "tokens": 574,
+   "tokens": 570,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-019/r03.events.jsonl"
   },
   {
@@ -428,7 +428,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 559,
+   "tokens": 555,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-016/r00.events.jsonl"
   },
   {
@@ -436,7 +436,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 577,
+   "tokens": 573,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-016/r01.events.jsonl"
   },
   {
@@ -444,7 +444,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 557,
+   "tokens": 553,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-016/r02.events.jsonl"
   },
   {
@@ -452,7 +452,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 571,
+   "tokens": 567,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-016/r03.events.jsonl"
   },
   {
@@ -460,7 +460,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 489,
+   "tokens": 485,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-003/r00.events.jsonl"
   },
   {
@@ -468,7 +468,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 419,
+   "tokens": 415,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-003/r02.events.jsonl"
   },
   {
@@ -476,7 +476,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 420,
+   "tokens": 416,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-003/r03.events.jsonl"
   },
   {
@@ -484,7 +484,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 389,
+   "tokens": 385,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-026/r00.events.jsonl"
   },
   {
@@ -492,7 +492,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 343,
+   "tokens": 339,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-026/r03.events.jsonl"
   },
   {
@@ -500,7 +500,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 340,
+   "tokens": 336,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-007/r00.events.jsonl"
   },
   {
@@ -508,7 +508,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 455,
+   "tokens": 451,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-007/r01.events.jsonl"
   },
   {
@@ -516,7 +516,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 460,
+   "tokens": 456,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-001/r00.events.jsonl"
   },
   {
@@ -524,7 +524,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 339,
+   "tokens": 335,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-007/r02.events.jsonl"
   },
   {
@@ -532,7 +532,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 393,
+   "tokens": 389,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-007/r03.events.jsonl"
   },
   {
@@ -540,7 +540,7 @@
    "rollout": 2,
    "family": "json",
    "documents": 1,
-   "tokens": 479,
+   "tokens": 475,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-001/r02.events.jsonl"
   },
   {
@@ -548,7 +548,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 452,
+   "tokens": 448,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-001/r01.events.jsonl"
   },
   {
@@ -556,7 +556,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 502,
+   "tokens": 498,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-001/r03.events.jsonl"
   },
   {
@@ -564,7 +564,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 460,
+   "tokens": 456,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-008/r00.events.jsonl"
   },
   {
@@ -572,7 +572,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 460,
+   "tokens": 456,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-008/r02.events.jsonl"
   },
   {
@@ -580,7 +580,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 399,
+   "tokens": 395,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-008/r03.events.jsonl"
   },
   {
@@ -588,7 +588,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 426,
+   "tokens": 422,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-011/r01.events.jsonl"
   },
   {
@@ -596,7 +596,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 458,
+   "tokens": 454,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-011/r03.events.jsonl"
   },
   {
@@ -604,7 +604,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 370,
+   "tokens": 366,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-007/r00.events.jsonl"
   },
   {
@@ -612,7 +612,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 485,
+   "tokens": 481,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-011/r02.events.jsonl"
   },
   {
@@ -620,7 +620,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 459,
+   "tokens": 455,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-011/r00.events.jsonl"
   },
   {
@@ -628,7 +628,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 460,
+   "tokens": 456,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-021/r00.events.jsonl"
   },
   {
@@ -636,7 +636,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 427,
+   "tokens": 423,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-007/r01.events.jsonl"
   },
   {
@@ -644,7 +644,7 @@
    "rollout": 2,
    "family": "create",
    "documents": 1,
-   "tokens": 426,
+   "tokens": 422,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-007/r02.events.jsonl"
   },
   {
@@ -652,7 +652,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 522,
+   "tokens": 518,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-021/r01.events.jsonl"
   },
   {
@@ -660,7 +660,7 @@
    "rollout": 2,
    "family": "json",
    "documents": 1,
-   "tokens": 487,
+   "tokens": 483,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-021/r02.events.jsonl"
   },
   {
@@ -668,7 +668,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 452,
+   "tokens": 448,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-021/r03.events.jsonl"
   },
   {
@@ -676,7 +676,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 575,
+   "tokens": 571,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-015/r00.events.jsonl"
   },
   {
@@ -684,7 +684,7 @@
    "rollout": 3,
    "family": "csv",
    "documents": 1,
-   "tokens": 653,
+   "tokens": 649,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-015/r03.events.jsonl"
   },
   {
@@ -692,7 +692,7 @@
    "rollout": 2,
    "family": "csv",
    "documents": 1,
-   "tokens": 535,
+   "tokens": 531,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-015/r02.events.jsonl"
   },
   {
@@ -700,7 +700,7 @@
    "rollout": 1,
    "family": "csv",
    "documents": 1,
-   "tokens": 537,
+   "tokens": 533,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-015/r01.events.jsonl"
   },
   {
@@ -708,7 +708,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 601,
+   "tokens": 597,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-001/r02.events.jsonl"
   },
   {
@@ -716,7 +716,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 488,
+   "tokens": 484,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-001/r01.events.jsonl"
   },
   {
@@ -724,7 +724,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 490,
+   "tokens": 486,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-001/r00.events.jsonl"
   },
   {
@@ -732,7 +732,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 418,
+   "tokens": 414,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-022/r00.events.jsonl"
   },
   {
@@ -740,7 +740,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 592,
+   "tokens": 588,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-001/r03.events.jsonl"
   },
   {
@@ -748,7 +748,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 657,
+   "tokens": 653,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-022/r01.events.jsonl"
   },
   {
@@ -756,7 +756,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 416,
+   "tokens": 412,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-022/r02.events.jsonl"
   },
   {
@@ -764,7 +764,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 432,
+   "tokens": 428,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-005/r01.events.jsonl"
   },
   {
@@ -772,7 +772,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 377,
+   "tokens": 373,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-002/r00.events.jsonl"
   },
   {
@@ -780,7 +780,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 426,
+   "tokens": 422,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-005/r03.events.jsonl"
   },
   {
@@ -788,7 +788,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 492,
+   "tokens": 488,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-002/r02.events.jsonl"
   },
   {
@@ -796,7 +796,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 532,
+   "tokens": 528,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-002/r03.events.jsonl"
   },
   {
@@ -804,7 +804,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 545,
+   "tokens": 541,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-020/r02.events.jsonl"
   },
   {
@@ -812,7 +812,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 548,
+   "tokens": 544,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-020/r03.events.jsonl"
   },
   {
@@ -820,7 +820,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 555,
+   "tokens": 551,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-020/r01.events.jsonl"
   },
   {
@@ -828,7 +828,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 612,
+   "tokens": 608,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-026/r01.events.jsonl"
   },
   {
@@ -836,7 +836,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 570,
+   "tokens": 566,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-026/r00.events.jsonl"
   },
   {
@@ -844,7 +844,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 603,
+   "tokens": 599,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-026/r02.events.jsonl"
   },
   {
@@ -852,7 +852,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 517,
+   "tokens": 513,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-010/r01.events.jsonl"
   },
   {
@@ -860,7 +860,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 617,
+   "tokens": 613,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-010/r00.events.jsonl"
   },
   {
@@ -868,7 +868,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 565,
+   "tokens": 561,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-010/r02.events.jsonl"
   },
   {
@@ -876,7 +876,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 442,
+   "tokens": 438,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-026/r03.events.jsonl"
   },
   {
@@ -884,7 +884,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 469,
+   "tokens": 465,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-002/r01.events.jsonl"
   },
   {
@@ -892,7 +892,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 474,
+   "tokens": 470,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-002/r00.events.jsonl"
   },
   {
@@ -900,7 +900,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 488,
+   "tokens": 484,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-002/r02.events.jsonl"
   },
   {
@@ -908,7 +908,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 385,
+   "tokens": 381,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-013/r01.events.jsonl"
   },
   {
@@ -916,7 +916,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 365,
+   "tokens": 361,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-002/r03.events.jsonl"
   },
   {
@@ -924,7 +924,7 @@
    "rollout": 2,
    "family": "json",
    "documents": 1,
-   "tokens": 479,
+   "tokens": 475,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-015/r02.events.jsonl"
   },
   {
@@ -932,7 +932,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 680,
+   "tokens": 676,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-015/r03.events.jsonl"
   },
   {
@@ -940,7 +940,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 462,
+   "tokens": 458,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-023/r02.events.jsonl"
   },
   {
@@ -948,7 +948,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 574,
+   "tokens": 570,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-023/r00.events.jsonl"
   },
   {
@@ -956,7 +956,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 469,
+   "tokens": 465,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-023/r01.events.jsonl"
   },
   {
@@ -964,7 +964,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 481,
+   "tokens": 477,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-023/r03.events.jsonl"
   },
   {
@@ -972,7 +972,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 446,
+   "tokens": 442,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-020/r00.events.jsonl"
   },
   {
@@ -980,7 +980,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 584,
+   "tokens": 580,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-017/r00.events.jsonl"
   },
   {
@@ -988,7 +988,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 342,
+   "tokens": 338,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-020/r01.events.jsonl"
   },
   {
@@ -996,7 +996,7 @@
    "rollout": 2,
    "family": "create",
    "documents": 1,
-   "tokens": 442,
+   "tokens": 438,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-020/r02.events.jsonl"
   },
   {
@@ -1004,7 +1004,7 @@
    "rollout": 3,
    "family": "csv",
    "documents": 1,
-   "tokens": 576,
+   "tokens": 572,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-017/r03.events.jsonl"
   },
   {
@@ -1012,7 +1012,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 438,
+   "tokens": 434,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-023/r01.events.jsonl"
   },
   {
@@ -1020,7 +1020,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 509,
+   "tokens": 505,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-023/r00.events.jsonl"
   },
   {
@@ -1028,7 +1028,7 @@
    "rollout": 2,
    "family": "csv",
    "documents": 1,
-   "tokens": 561,
+   "tokens": 557,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-017/r02.events.jsonl"
   },
   {
@@ -1036,7 +1036,7 @@
    "rollout": 3,
    "family": "create",
    "documents": 1,
-   "tokens": 390,
+   "tokens": 386,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-020/r03.events.jsonl"
   },
   {
@@ -1044,7 +1044,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 426,
+   "tokens": 422,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-023/r03.events.jsonl"
   },
   {
@@ -1052,7 +1052,7 @@
    "rollout": 2,
    "family": "csv",
    "documents": 1,
-   "tokens": 683,
+   "tokens": 679,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-016/r02.events.jsonl"
   },
   {
@@ -1060,7 +1060,7 @@
    "rollout": 1,
    "family": "csv",
    "documents": 1,
-   "tokens": 550,
+   "tokens": 546,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-016/r01.events.jsonl"
   },
   {
@@ -1068,7 +1068,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 483,
+   "tokens": 479,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-006/r00.events.jsonl"
   },
   {
@@ -1076,7 +1076,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 373,
+   "tokens": 369,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-006/r01.events.jsonl"
   },
   {
@@ -1084,7 +1084,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 344,
+   "tokens": 340,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-006/r03.events.jsonl"
   },
   {
@@ -1092,7 +1092,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 397,
+   "tokens": 393,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-006/r02.events.jsonl"
   },
   {
@@ -1100,7 +1100,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 420,
+   "tokens": 416,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-014/r00.events.jsonl"
   },
   {
@@ -1108,7 +1108,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 428,
+   "tokens": 424,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-014/r01.events.jsonl"
   },
   {
@@ -1116,7 +1116,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 516,
+   "tokens": 512,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-014/r03.events.jsonl"
   },
   {
@@ -1124,7 +1124,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 497,
+   "tokens": 493,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-014/r02.events.jsonl"
   },
   {
@@ -1132,7 +1132,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 462,
+   "tokens": 458,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-009/r00.events.jsonl"
   },
   {
@@ -1140,7 +1140,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 452,
+   "tokens": 448,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-009/r01.events.jsonl"
   },
   {
@@ -1148,7 +1148,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 546,
+   "tokens": 542,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-004/r00.events.jsonl"
   },
   {
@@ -1156,7 +1156,7 @@
    "rollout": 2,
    "family": "create",
    "documents": 1,
-   "tokens": 423,
+   "tokens": 419,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-009/r02.events.jsonl"
   },
   {
@@ -1164,7 +1164,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 559,
+   "tokens": 555,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-004/r01.events.jsonl"
   },
   {
@@ -1172,7 +1172,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 538,
+   "tokens": 534,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-004/r02.events.jsonl"
   },
   {
@@ -1180,7 +1180,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 544,
+   "tokens": 540,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-004/r03.events.jsonl"
   },
   {
@@ -1188,7 +1188,7 @@
    "rollout": 2,
    "family": "json",
    "documents": 1,
-   "tokens": 523,
+   "tokens": 519,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-024/r02.events.jsonl"
   },
   {
@@ -1196,7 +1196,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 529,
+   "tokens": 525,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-024/r01.events.jsonl"
   },
   {
@@ -1204,7 +1204,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 526,
+   "tokens": 522,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-024/r03.events.jsonl"
   },
   {
@@ -1212,7 +1212,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 456,
+   "tokens": 452,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-007/r02.events.jsonl"
   },
   {
@@ -1220,7 +1220,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 413,
+   "tokens": 409,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-007/r01.events.jsonl"
   },
   {
@@ -1228,7 +1228,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 418,
+   "tokens": 414,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-007/r00.events.jsonl"
   },
   {
@@ -1236,7 +1236,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 532,
+   "tokens": 528,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-007/r03.events.jsonl"
   },
   {
@@ -1244,7 +1244,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 456,
+   "tokens": 452,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-019/r00.events.jsonl"
   },
   {
@@ -1252,7 +1252,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 375,
+   "tokens": 371,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-019/r01.events.jsonl"
   },
   {
@@ -1260,7 +1260,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 401,
+   "tokens": 397,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-019/r03.events.jsonl"
   },
   {
@@ -1268,7 +1268,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 382,
+   "tokens": 378,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-019/r02.events.jsonl"
   },
   {
@@ -1276,7 +1276,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 562,
+   "tokens": 558,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-018/r00.events.jsonl"
   },
   {
@@ -1284,7 +1284,7 @@
    "rollout": 1,
    "family": "csv",
    "documents": 1,
-   "tokens": 488,
+   "tokens": 484,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-018/r01.events.jsonl"
   },
   {
@@ -1292,7 +1292,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 562,
+   "tokens": 558,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-017/r00.events.jsonl"
   },
   {
@@ -1300,7 +1300,7 @@
    "rollout": 2,
    "family": "csv",
    "documents": 1,
-   "tokens": 595,
+   "tokens": 591,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-018/r02.events.jsonl"
   },
   {
@@ -1308,7 +1308,7 @@
    "rollout": 2,
    "family": "json",
    "documents": 1,
-   "tokens": 531,
+   "tokens": 527,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-017/r02.events.jsonl"
   },
   {
@@ -1316,7 +1316,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 534,
+   "tokens": 530,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-017/r01.events.jsonl"
   },
   {
@@ -1324,7 +1324,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 686,
+   "tokens": 682,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-017/r03.events.jsonl"
   },
   {
@@ -1332,7 +1332,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 508,
+   "tokens": 504,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-012/r01.events.jsonl"
   },
   {
@@ -1340,7 +1340,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 551,
+   "tokens": 547,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-012/r02.events.jsonl"
   },
   {
@@ -1348,7 +1348,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 364,
+   "tokens": 360,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-008/r00.events.jsonl"
   },
   {
@@ -1356,7 +1356,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 686,
+   "tokens": 682,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-008/r01.events.jsonl"
   },
   {
@@ -1364,7 +1364,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 349,
+   "tokens": 345,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-008/r03.events.jsonl"
   },
   {
@@ -1372,7 +1372,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 375,
+   "tokens": 371,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-008/r02.events.jsonl"
   },
   {
@@ -1380,7 +1380,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 465,
+   "tokens": 461,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-008/r02.events.jsonl"
   },
   {
@@ -1388,7 +1388,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 588,
+   "tokens": 584,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-008/r01.events.jsonl"
   },
   {
@@ -1396,7 +1396,7 @@
    "rollout": 1,
    "family": "csv",
    "documents": 1,
-   "tokens": 523,
+   "tokens": 519,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-005/r01.events.jsonl"
   },
   {
@@ -1404,7 +1404,7 @@
    "rollout": 3,
    "family": "csv",
    "documents": 1,
-   "tokens": 623,
+   "tokens": 619,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-005/r03.events.jsonl"
   },
   {
@@ -1412,7 +1412,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 402,
+   "tokens": 398,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-010/r01.events.jsonl"
   },
   {
@@ -1420,7 +1420,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 390,
+   "tokens": 386,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-010/r00.events.jsonl"
   },
   {
@@ -1428,7 +1428,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 356,
+   "tokens": 352,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-025/r00.events.jsonl"
   },
   {
@@ -1436,7 +1436,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 481,
+   "tokens": 477,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-010/r02.events.jsonl"
   },
   {
@@ -1444,7 +1444,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 451,
+   "tokens": 447,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-025/r01.events.jsonl"
   },
   {
@@ -1452,7 +1452,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 686,
+   "tokens": 682,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-010/r03.events.jsonl"
   },
   {
@@ -1460,7 +1460,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 439,
+   "tokens": 435,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-025/r02.events.jsonl"
   },
   {
@@ -1468,7 +1468,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 394,
+   "tokens": 390,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-006/r00.events.jsonl"
   },
   {
@@ -1476,7 +1476,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 439,
+   "tokens": 435,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-025/r03.events.jsonl"
   },
   {
@@ -1484,7 +1484,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 355,
+   "tokens": 351,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-006/r01.events.jsonl"
   },
   {
@@ -1492,7 +1492,7 @@
    "rollout": 2,
    "family": "create",
    "documents": 1,
-   "tokens": 353,
+   "tokens": 349,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-006/r02.events.jsonl"
   },
   {
@@ -1500,7 +1500,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 461,
+   "tokens": 457,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-010/r00.events.jsonl"
   },
   {
@@ -1508,7 +1508,7 @@
    "rollout": 3,
    "family": "create",
    "documents": 1,
-   "tokens": 349,
+   "tokens": 345,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-006/r03.events.jsonl"
   },
   {
@@ -1516,7 +1516,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 529,
+   "tokens": 525,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-010/r03.events.jsonl"
   },
   {
@@ -1524,7 +1524,7 @@
    "rollout": 2,
    "family": "json",
    "documents": 1,
-   "tokens": 488,
+   "tokens": 484,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-010/r02.events.jsonl"
   },
   {
@@ -1532,7 +1532,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 575,
+   "tokens": 571,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-010/r01.events.jsonl"
   },
   {
@@ -1540,7 +1540,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 425,
+   "tokens": 421,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-015/r00.events.jsonl"
   },
   {
@@ -1548,7 +1548,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 730,
+   "tokens": 726,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-015/r01.events.jsonl"
   },
   {
@@ -1556,7 +1556,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 400,
+   "tokens": 396,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-015/r02.events.jsonl"
   },
   {
@@ -1564,7 +1564,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 429,
+   "tokens": 425,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-015/r03.events.jsonl"
   },
   {
@@ -1572,7 +1572,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 505,
+   "tokens": 501,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-001/r00.events.jsonl"
   },
   {
@@ -1580,7 +1580,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 575,
+   "tokens": 571,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-001/r01.events.jsonl"
   },
   {
@@ -1588,7 +1588,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 539,
+   "tokens": 535,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-001/r03.events.jsonl"
   },
   {
@@ -1596,7 +1596,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 511,
+   "tokens": 507,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-001/r02.events.jsonl"
   },
   {
@@ -1604,7 +1604,7 @@
    "rollout": 2,
    "family": "create",
    "documents": 1,
-   "tokens": 375,
+   "tokens": 371,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-003/r02.events.jsonl"
   },
   {
@@ -1612,7 +1612,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 399,
+   "tokens": 395,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-003/r00.events.jsonl"
   },
   {
@@ -1620,7 +1620,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 606,
+   "tokens": 602,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-013/r01.events.jsonl"
   },
   {
@@ -1628,7 +1628,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 513,
+   "tokens": 509,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-013/r00.events.jsonl"
   },
   {
@@ -1636,7 +1636,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 480,
+   "tokens": 476,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-005/r00.events.jsonl"
   },
   {
@@ -1644,7 +1644,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 520,
+   "tokens": 516,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-013/r02.events.jsonl"
   },
   {
@@ -1652,7 +1652,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 537,
+   "tokens": 533,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-005/r01.events.jsonl"
   },
   {
@@ -1660,7 +1660,7 @@
    "rollout": 2,
    "family": "json",
    "documents": 1,
-   "tokens": 440,
+   "tokens": 436,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-005/r02.events.jsonl"
   },
   {
@@ -1668,7 +1668,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 518,
+   "tokens": 514,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-005/r03.events.jsonl"
   },
   {
@@ -1676,7 +1676,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 580,
+   "tokens": 576,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-013/r03.events.jsonl"
   },
   {
@@ -1684,7 +1684,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 404,
+   "tokens": 400,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-021/r00.events.jsonl"
   },
   {
@@ -1692,7 +1692,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 435,
+   "tokens": 431,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-021/r01.events.jsonl"
   },
   {
@@ -1700,7 +1700,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 437,
+   "tokens": 433,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-021/r02.events.jsonl"
   },
   {
@@ -1708,7 +1708,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 422,
+   "tokens": 418,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-021/r03.events.jsonl"
   },
   {
@@ -1716,7 +1716,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 426,
+   "tokens": 422,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-014/r00.events.jsonl"
   },
   {
@@ -1724,7 +1724,7 @@
    "rollout": 2,
    "family": "json",
    "documents": 1,
-   "tokens": 528,
+   "tokens": 524,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-014/r02.events.jsonl"
   },
   {
@@ -1732,7 +1732,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 529,
+   "tokens": 525,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-014/r03.events.jsonl"
   },
   {
@@ -1740,7 +1740,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 501,
+   "tokens": 497,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-014/r01.events.jsonl"
   },
   {
@@ -1748,7 +1748,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 368,
+   "tokens": 364,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-015/r00.events.jsonl"
   },
   {
@@ -1756,7 +1756,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 356,
+   "tokens": 352,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-015/r01.events.jsonl"
   },
   {
@@ -1764,7 +1764,7 @@
    "rollout": 3,
    "family": "create",
    "documents": 1,
-   "tokens": 392,
+   "tokens": 388,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-015/r03.events.jsonl"
   },
   {
@@ -1772,7 +1772,7 @@
    "rollout": 2,
    "family": "create",
    "documents": 1,
-   "tokens": 452,
+   "tokens": 448,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-015/r02.events.jsonl"
   },
   {
@@ -1780,7 +1780,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 548,
+   "tokens": 544,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-024/r01.events.jsonl"
   },
   {
@@ -1788,7 +1788,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 512,
+   "tokens": 508,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-024/r03.events.jsonl"
   },
   {
@@ -1796,7 +1796,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 426,
+   "tokens": 422,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-005/r00.events.jsonl"
   },
   {
@@ -1804,7 +1804,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 425,
+   "tokens": 421,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-005/r01.events.jsonl"
   },
   {
@@ -1812,7 +1812,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 500,
+   "tokens": 496,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-005/r03.events.jsonl"
   },
   {
@@ -1820,7 +1820,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 504,
+   "tokens": 500,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-005/r02.events.jsonl"
   },
   {
@@ -1828,7 +1828,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 525,
+   "tokens": 521,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-019/r00.events.jsonl"
   },
   {
@@ -1836,7 +1836,7 @@
    "rollout": 2,
    "family": "json",
    "documents": 1,
-   "tokens": 458,
+   "tokens": 454,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-019/r02.events.jsonl"
   },
   {
@@ -1844,7 +1844,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 537,
+   "tokens": 533,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-019/r01.events.jsonl"
   },
   {
@@ -1852,7 +1852,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 480,
+   "tokens": 476,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-019/r03.events.jsonl"
   },
   {
@@ -1860,7 +1860,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 425,
+   "tokens": 421,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-016/r00.events.jsonl"
   },
   {
@@ -1868,7 +1868,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 502,
+   "tokens": 498,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-016/r01.events.jsonl"
   },
   {
@@ -1876,7 +1876,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 442,
+   "tokens": 438,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-016/r02.events.jsonl"
   },
   {
@@ -1884,7 +1884,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 495,
+   "tokens": 491,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-026/r00.events.jsonl"
   },
   {
@@ -1892,7 +1892,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 500,
+   "tokens": 496,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-016/r03.events.jsonl"
   },
   {
@@ -1900,7 +1900,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 491,
+   "tokens": 487,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-026/r02.events.jsonl"
   },
   {
@@ -1908,7 +1908,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 664,
+   "tokens": 660,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-024/r00.events.jsonl"
   },
   {
@@ -1916,7 +1916,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 592,
+   "tokens": 588,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-024/r00.events.jsonl"
   },
   {
@@ -1924,7 +1924,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 583,
+   "tokens": 579,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-008/r00.events.jsonl"
   },
   {
@@ -1932,7 +1932,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 542,
+   "tokens": 538,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-025/r00.events.jsonl"
   },
   {
@@ -1940,7 +1940,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 381,
+   "tokens": 377,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-015/r00.events.jsonl"
   },
   {
@@ -1948,7 +1948,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 486,
+   "tokens": 482,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-006/r00.events.jsonl"
   },
   {
@@ -1956,7 +1956,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 381,
+   "tokens": 377,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-010/r00.events.jsonl"
   },
   {
@@ -1964,7 +1964,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 376,
+   "tokens": 372,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-017/r00.events.jsonl"
   },
   {
@@ -1972,7 +1972,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 522,
+   "tokens": 518,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-004/r00.events.jsonl"
   },
   {
@@ -1980,7 +1980,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 454,
+   "tokens": 450,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-011/r00.events.jsonl"
   },
   {
@@ -1988,7 +1988,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 491,
+   "tokens": 487,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-004/r00.events.jsonl"
   },
   {
@@ -1996,7 +1996,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 494,
+   "tokens": 490,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-015/r00.events.jsonl"
   },
   {
@@ -2004,7 +2004,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 497,
+   "tokens": 493,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-012/r00.events.jsonl"
   },
   {
@@ -2012,7 +2012,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 1083,
+   "tokens": 1079,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-014/r00.events.jsonl"
   },
   {
@@ -2020,7 +2020,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 474,
+   "tokens": 470,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-024/r00.events.jsonl"
   },
   {
@@ -2028,7 +2028,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 503,
+   "tokens": 499,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-011/r00.events.jsonl"
   },
   {
@@ -2036,7 +2036,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 494,
+   "tokens": 490,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-022/r00.events.jsonl"
   },
   {
@@ -2044,7 +2044,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 355,
+   "tokens": 351,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-024/r00.events.jsonl"
   },
   {
@@ -2052,7 +2052,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 584,
+   "tokens": 580,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-011/r00.events.jsonl"
   },
   {
@@ -2060,7 +2060,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 456,
+   "tokens": 452,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-002/r00.events.jsonl"
   },
   {
@@ -2068,7 +2068,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 525,
+   "tokens": 521,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-006/r00.events.jsonl"
   },
   {
@@ -2076,7 +2076,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 669,
+   "tokens": 665,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-011/r00.events.jsonl"
   },
   {
@@ -2084,7 +2084,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 395,
+   "tokens": 391,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-018/r00.events.jsonl"
   },
   {
@@ -2092,7 +2092,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 513,
+   "tokens": 509,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-022/r00.events.jsonl"
   },
   {
@@ -2100,7 +2100,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 368,
+   "tokens": 364,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-012/r00.events.jsonl"
   },
   {
@@ -2108,7 +2108,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 677,
+   "tokens": 673,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-021/r01.events.jsonl"
   },
   {
@@ -2116,7 +2116,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 1104,
+   "tokens": 1100,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-006/r01.events.jsonl"
   },
   {
@@ -2124,7 +2124,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 1108,
+   "tokens": 1104,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-008/r01.events.jsonl"
   },
   {
@@ -2132,7 +2132,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 658,
+   "tokens": 654,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-012/r01.events.jsonl"
   },
   {
@@ -2140,7 +2140,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 747,
+   "tokens": 743,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-002/r01.events.jsonl"
   },
   {
@@ -2148,7 +2148,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 1075,
+   "tokens": 1071,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-025/r01.events.jsonl"
   },
   {
@@ -2156,7 +2156,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 992,
+   "tokens": 988,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-019/r01.events.jsonl"
   },
   {
@@ -2164,7 +2164,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 389,
+   "tokens": 385,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-015/r00.events.jsonl"
   },
   {
@@ -2172,7 +2172,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 312,
+   "tokens": 308,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-007/r00.events.jsonl"
   },
   {
@@ -2180,7 +2180,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 413,
+   "tokens": 409,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-004/r00.events.jsonl"
   },
   {
@@ -2188,7 +2188,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 453,
+   "tokens": 449,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-013/r00.events.jsonl"
   },
   {
@@ -2196,7 +2196,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 320,
+   "tokens": 316,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-054/r00.events.jsonl"
   },
   {
@@ -2204,7 +2204,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 451,
+   "tokens": 447,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-016/r00.events.jsonl"
   },
   {
@@ -2212,7 +2212,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 481,
+   "tokens": 477,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-016/r00.events.jsonl"
   },
   {
@@ -2220,7 +2220,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 524,
+   "tokens": 520,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-024/r00.events.jsonl"
   },
   {
@@ -2228,7 +2228,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 354,
+   "tokens": 350,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-015/r00.events.jsonl"
   },
   {
@@ -2236,7 +2236,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 425,
+   "tokens": 421,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-022/r00.events.jsonl"
   },
   {
@@ -2244,7 +2244,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 330,
+   "tokens": 326,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-005/r00.events.jsonl"
   },
   {
@@ -2252,7 +2252,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 1033,
+   "tokens": 1029,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-024/r00.events.jsonl"
   },
   {
@@ -2260,7 +2260,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 483,
+   "tokens": 479,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-012/r00.events.jsonl"
   },
   {
@@ -2268,7 +2268,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 340,
+   "tokens": 336,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-006/r00.events.jsonl"
   },
   {
@@ -2276,7 +2276,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 243,
+   "tokens": 239,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-025/r00.events.jsonl"
   },
   {
@@ -2284,7 +2284,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 449,
+   "tokens": 445,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-013/r00.events.jsonl"
   },
   {
@@ -2292,7 +2292,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 940,
+   "tokens": 936,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-011/r00.events.jsonl"
   },
   {
@@ -2300,7 +2300,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 315,
+   "tokens": 311,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-011/r00.events.jsonl"
   },
   {
@@ -2308,7 +2308,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 313,
+   "tokens": 309,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-010/r00.events.jsonl"
   },
   {
@@ -2316,7 +2316,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 439,
+   "tokens": 435,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/csv-019/r00.events.jsonl"
   },
   {
@@ -2324,7 +2324,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 478,
+   "tokens": 474,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-017/r00.events.jsonl"
   },
   {
@@ -2332,7 +2332,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 417,
+   "tokens": 413,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-008/r00.events.jsonl"
   },
   {
@@ -2340,7 +2340,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 450,
+   "tokens": 446,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-006/r00.events.jsonl"
   },
   {
@@ -2348,7 +2348,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 435,
+   "tokens": 431,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-003/r00.events.jsonl"
   },
   {
@@ -2356,7 +2356,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 425,
+   "tokens": 421,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-023/r00.events.jsonl"
   },
   {
@@ -2364,7 +2364,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 632,
+   "tokens": 628,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-026/r00.events.jsonl"
   },
   {
@@ -2372,7 +2372,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 391,
+   "tokens": 387,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-012/r00.events.jsonl"
   },
   {
@@ -2380,7 +2380,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 703,
+   "tokens": 699,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-022/r00.events.jsonl"
   },
   {
@@ -2388,7 +2388,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 397,
+   "tokens": 393,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-055/r00.events.jsonl"
   },
   {
@@ -2396,7 +2396,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 410,
+   "tokens": 406,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-008/r00.events.jsonl"
   },
   {
@@ -2404,7 +2404,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 493,
+   "tokens": 489,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-017/r00.events.jsonl"
   },
   {
@@ -2412,7 +2412,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 241,
+   "tokens": 237,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-012/r00.events.jsonl"
   },
   {
@@ -2420,7 +2420,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 343,
+   "tokens": 339,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-025/r00.events.jsonl"
   },
   {
@@ -2428,7 +2428,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 487,
+   "tokens": 483,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-040/r00.events.jsonl"
   },
   {
@@ -2436,7 +2436,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 400,
+   "tokens": 396,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-007/r00.events.jsonl"
   },
   {
@@ -2444,7 +2444,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 495,
+   "tokens": 491,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-011/r00.events.jsonl"
   },
   {
@@ -2452,7 +2452,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 435,
+   "tokens": 431,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-001/r00.events.jsonl"
   },
   {
@@ -2460,7 +2460,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 243,
+   "tokens": 239,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-010/r00.events.jsonl"
   },
   {
@@ -2468,7 +2468,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 383,
+   "tokens": 379,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-001/r00.events.jsonl"
   },
   {
@@ -2476,7 +2476,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 305,
+   "tokens": 301,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-006/r00.events.jsonl"
   },
   {
@@ -2484,7 +2484,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 671,
+   "tokens": 667,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-010/r00.events.jsonl"
   },
   {
@@ -2492,7 +2492,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 517,
+   "tokens": 513,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-049/r00.events.jsonl"
   },
   {
@@ -2500,7 +2500,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 348,
+   "tokens": 344,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-017/r00.events.jsonl"
   },
   {
@@ -2508,7 +2508,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 403,
+   "tokens": 399,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-015/r00.events.jsonl"
   },
   {
@@ -2516,7 +2516,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 473,
+   "tokens": 469,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-035/r00.events.jsonl"
   },
   {
@@ -2524,7 +2524,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 644,
+   "tokens": 640,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-002/r00.events.jsonl"
   },
   {
@@ -2532,7 +2532,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 1222,
+   "tokens": 1218,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-010/r00.events.jsonl"
   },
   {
@@ -2540,7 +2540,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 404,
+   "tokens": 400,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-019/r00.events.jsonl"
   },
   {
@@ -2548,7 +2548,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 646,
+   "tokens": 642,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-014/r00.events.jsonl"
   },
   {
@@ -2556,7 +2556,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 526,
+   "tokens": 522,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-038/r00.events.jsonl"
   },
   {
@@ -2564,7 +2564,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 239,
+   "tokens": 235,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-013/r00.events.jsonl"
   },
   {
@@ -2572,7 +2572,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 419,
+   "tokens": 415,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-022/r00.events.jsonl"
   },
   {
@@ -2580,7 +2580,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 1518,
+   "tokens": 1514,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-024/r00.events.jsonl"
   },
   {
@@ -2588,7 +2588,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 785,
+   "tokens": 781,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-015/r00.events.jsonl"
   },
   {
@@ -2596,7 +2596,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 415,
+   "tokens": 411,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-002/r00.events.jsonl"
   },
   {
@@ -2604,7 +2604,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 415,
+   "tokens": 411,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-009/r00.events.jsonl"
   },
   {
@@ -2612,7 +2612,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 460,
+   "tokens": 456,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-052/r00.events.jsonl"
   },
   {
@@ -2620,7 +2620,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 407,
+   "tokens": 403,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-013/r00.events.jsonl"
   },
   {
@@ -2628,7 +2628,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 589,
+   "tokens": 585,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-003/r00.events.jsonl"
   },
   {
@@ -2636,7 +2636,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 289,
+   "tokens": 285,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-057/r00.events.jsonl"
   },
   {
@@ -2644,7 +2644,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 334,
+   "tokens": 330,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-050/r00.events.jsonl"
   },
   {
@@ -2652,7 +2652,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 453,
+   "tokens": 449,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/csv-011/r00.events.jsonl"
   },
   {
@@ -2660,7 +2660,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 461,
+   "tokens": 457,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-060/r00.events.jsonl"
   },
   {
@@ -2668,7 +2668,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 710,
+   "tokens": 706,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-042/r00.events.jsonl"
   },
   {
@@ -2676,7 +2676,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 241,
+   "tokens": 237,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-024/r00.events.jsonl"
   },
   {
@@ -2684,7 +2684,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 247,
+   "tokens": 243,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-020/r00.events.jsonl"
   },
   {
@@ -2692,7 +2692,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 422,
+   "tokens": 418,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-018/r00.events.jsonl"
   },
   {
@@ -2700,7 +2700,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 601,
+   "tokens": 597,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-005/r00.events.jsonl"
   },
   {
@@ -2708,7 +2708,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 429,
+   "tokens": 425,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-010/r00.events.jsonl"
   },
   {
@@ -2716,7 +2716,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 255,
+   "tokens": 251,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-011/r00.events.jsonl"
   },
   {
@@ -2724,7 +2724,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 489,
+   "tokens": 485,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-037/r00.events.jsonl"
   },
   {
@@ -2732,7 +2732,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 239,
+   "tokens": 235,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-006/r00.events.jsonl"
   },
   {
@@ -2740,7 +2740,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 1136,
+   "tokens": 1132,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-025/r00.events.jsonl"
   },
   {
@@ -2748,7 +2748,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 463,
+   "tokens": 459,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-004/r00.events.jsonl"
   },
   {
@@ -2756,7 +2756,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 1120,
+   "tokens": 1116,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-012/r00.events.jsonl"
   },
   {
@@ -2764,7 +2764,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 686,
+   "tokens": 682,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-019/r00.events.jsonl"
   },
   {
@@ -2772,7 +2772,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 483,
+   "tokens": 479,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-008/r00.events.jsonl"
   },
   {
@@ -2780,7 +2780,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 517,
+   "tokens": 513,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-056/r00.events.jsonl"
   },
   {
@@ -2788,7 +2788,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 490,
+   "tokens": 486,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-020/r00.events.jsonl"
   },
   {
@@ -2796,7 +2796,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 257,
+   "tokens": 253,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-003/r00.events.jsonl"
   },
   {
@@ -2804,7 +2804,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 549,
+   "tokens": 545,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-036/r00.events.jsonl"
   },
   {
@@ -2812,7 +2812,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 261,
+   "tokens": 257,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-026/r00.events.jsonl"
   },
   {
@@ -2820,7 +2820,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 473,
+   "tokens": 469,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-009/r00.events.jsonl"
   },
   {
@@ -2828,7 +2828,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 340,
+   "tokens": 336,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-023/r00.events.jsonl"
   },
   {
@@ -2836,7 +2836,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 488,
+   "tokens": 484,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-002/r00.events.jsonl"
   },
   {
@@ -2844,7 +2844,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 462,
+   "tokens": 458,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-004/r00.events.jsonl"
   },
   {
@@ -2852,7 +2852,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 435,
+   "tokens": 431,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-025/r00.events.jsonl"
   },
   {
@@ -2860,7 +2860,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 297,
+   "tokens": 293,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-044/r00.events.jsonl"
   },
   {
@@ -2868,7 +2868,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 589,
+   "tokens": 585,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-019/r00.events.jsonl"
   },
   {
@@ -2876,7 +2876,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 330,
+   "tokens": 326,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-058/r00.events.jsonl"
   },
   {
@@ -2884,7 +2884,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 517,
+   "tokens": 513,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/csv-002/r00.events.jsonl"
   },
   {
@@ -2892,7 +2892,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 271,
+   "tokens": 267,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-005/r00.events.jsonl"
   },
   {
@@ -2900,7 +2900,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 485,
+   "tokens": 481,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-001/r00.events.jsonl"
   },
   {
@@ -2908,7 +2908,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 304,
+   "tokens": 300,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-021/r00.events.jsonl"
   },
   {
@@ -2916,7 +2916,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 411,
+   "tokens": 407,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-021/r00.events.jsonl"
   },
   {
@@ -2924,7 +2924,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 411,
+   "tokens": 407,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-001/r00.events.jsonl"
   },
   {
@@ -2932,7 +2932,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 435,
+   "tokens": 431,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-002/r00.events.jsonl"
   },
   {
@@ -2940,7 +2940,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 241,
+   "tokens": 237,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-018/r00.events.jsonl"
   },
   {
@@ -2948,7 +2948,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 516,
+   "tokens": 512,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-003/r01.events.jsonl"
   },
   {
@@ -2956,7 +2956,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 515,
+   "tokens": 511,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-007/r01.events.jsonl"
   },
   {
@@ -2964,7 +2964,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 548,
+   "tokens": 544,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-030/r01.events.jsonl"
   },
   {
@@ -2972,7 +2972,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 618,
+   "tokens": 614,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-013/r01.events.jsonl"
   },
   {
@@ -2980,7 +2980,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 491,
+   "tokens": 487,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-016/r01.events.jsonl"
   },
   {
@@ -2988,7 +2988,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 595,
+   "tokens": 591,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-024/r01.events.jsonl"
   },
   {
@@ -2996,7 +2996,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 627,
+   "tokens": 623,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-016/r01.events.jsonl"
   },
   {
@@ -3004,7 +3004,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 502,
+   "tokens": 498,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-026/r01.events.jsonl"
   },
   {
@@ -3012,7 +3012,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 676,
+   "tokens": 672,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-015/r01.events.jsonl"
   },
   {
@@ -3020,7 +3020,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 421,
+   "tokens": 417,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-024/r01.events.jsonl"
   },
   {
@@ -3028,7 +3028,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 337,
+   "tokens": 333,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-012/r01.events.jsonl"
   },
   {
@@ -3036,7 +3036,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 386,
+   "tokens": 382,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-006/r01.events.jsonl"
   },
   {
@@ -3044,7 +3044,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 502,
+   "tokens": 498,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-019/r01.events.jsonl"
   },
   {
@@ -3052,7 +3052,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 588,
+   "tokens": 584,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-011/r01.events.jsonl"
   },
   {
@@ -3060,7 +3060,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 409,
+   "tokens": 405,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-011/r01.events.jsonl"
   },
   {
@@ -3068,7 +3068,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 538,
+   "tokens": 534,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-018/r01.events.jsonl"
   },
   {
@@ -3076,7 +3076,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 596,
+   "tokens": 592,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-008/r01.events.jsonl"
   },
   {
@@ -3084,7 +3084,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 328,
+   "tokens": 324,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-016/r01.events.jsonl"
   },
   {
@@ -3092,7 +3092,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 568,
+   "tokens": 564,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-003/r01.events.jsonl"
   },
   {
@@ -3100,7 +3100,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 411,
+   "tokens": 407,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-026/r01.events.jsonl"
   },
   {
@@ -3108,7 +3108,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 389,
+   "tokens": 385,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-012/r01.events.jsonl"
   },
   {
@@ -3116,7 +3116,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 452,
+   "tokens": 448,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-023/r01.events.jsonl"
   },
   {
@@ -3124,7 +3124,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 415,
+   "tokens": 411,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-022/r01.events.jsonl"
   },
   {
@@ -3132,7 +3132,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 530,
+   "tokens": 526,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-055/r01.events.jsonl"
   },
   {
@@ -3140,7 +3140,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 506,
+   "tokens": 502,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-017/r01.events.jsonl"
   },
   {
@@ -3148,7 +3148,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 428,
+   "tokens": 424,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-014/r01.events.jsonl"
   },
   {
@@ -3156,7 +3156,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 660,
+   "tokens": 656,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-008/r01.events.jsonl"
   },
   {
@@ -3164,7 +3164,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 609,
+   "tokens": 605,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-025/r01.events.jsonl"
   },
   {
@@ -3172,7 +3172,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 501,
+   "tokens": 497,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-011/r01.events.jsonl"
   },
   {
@@ -3180,7 +3180,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 1069,
+   "tokens": 1065,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-040/r01.events.jsonl"
   },
   {
@@ -3188,7 +3188,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 465,
+   "tokens": 461,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-001/r01.events.jsonl"
   },
   {
@@ -3196,7 +3196,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 350,
+   "tokens": 346,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-010/r01.events.jsonl"
   },
   {
@@ -3204,7 +3204,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 338,
+   "tokens": 334,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-017/r01.events.jsonl"
   },
   {
@@ -3212,7 +3212,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 420,
+   "tokens": 416,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-010/r01.events.jsonl"
   },
   {
@@ -3220,7 +3220,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 399,
+   "tokens": 395,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-002/r01.events.jsonl"
   },
   {
@@ -3228,7 +3228,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 1159,
+   "tokens": 1155,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-014/r01.events.jsonl"
   },
   {
@@ -3236,7 +3236,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 624,
+   "tokens": 620,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-024/r01.events.jsonl"
   },
   {
@@ -3244,7 +3244,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 245,
+   "tokens": 241,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-013/r01.events.jsonl"
   },
   {
@@ -3252,7 +3252,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 437,
+   "tokens": 433,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-015/r01.events.jsonl"
   },
   {
@@ -3260,7 +3260,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 348,
+   "tokens": 344,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-052/r01.events.jsonl"
   },
   {
@@ -3268,7 +3268,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 393,
+   "tokens": 389,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-013/r01.events.jsonl"
   },
   {
@@ -3276,7 +3276,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 452,
+   "tokens": 448,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-003/r01.events.jsonl"
   },
   {
@@ -3284,7 +3284,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 309,
+   "tokens": 305,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-046/r01.events.jsonl"
   },
   {
@@ -3292,7 +3292,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 302,
+   "tokens": 298,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-060/r01.events.jsonl"
   },
   {
@@ -3300,7 +3300,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 461,
+   "tokens": 457,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-057/r01.events.jsonl"
   },
   {
@@ -3308,7 +3308,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 301,
+   "tokens": 297,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-020/r01.events.jsonl"
   },
   {
@@ -3316,7 +3316,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 985,
+   "tokens": 981,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-042/r01.events.jsonl"
   },
   {
@@ -3324,7 +3324,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 598,
+   "tokens": 594,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-018/r01.events.jsonl"
   },
   {
@@ -3332,7 +3332,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 402,
+   "tokens": 398,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-007/r01.events.jsonl"
   },
   {
@@ -3340,7 +3340,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 436,
+   "tokens": 432,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-005/r01.events.jsonl"
   },
   {
@@ -3348,7 +3348,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 448,
+   "tokens": 444,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-011/r01.events.jsonl"
   },
   {
@@ -3356,7 +3356,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 436,
+   "tokens": 432,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-025/r01.events.jsonl"
   },
   {
@@ -3364,7 +3364,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 416,
+   "tokens": 412,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-012/r01.events.jsonl"
   },
   {
@@ -3372,7 +3372,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 421,
+   "tokens": 417,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-026/r01.events.jsonl"
   },
   {
@@ -3380,7 +3380,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 541,
+   "tokens": 537,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-004/r01.events.jsonl"
   },
   {
@@ -3388,7 +3388,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 591,
+   "tokens": 587,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-019/r01.events.jsonl"
   },
   {
@@ -3396,7 +3396,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 703,
+   "tokens": 699,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-008/r01.events.jsonl"
   },
   {
@@ -3404,7 +3404,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 479,
+   "tokens": 475,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-056/r01.events.jsonl"
   },
   {
@@ -3412,7 +3412,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 437,
+   "tokens": 433,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-020/r01.events.jsonl"
   },
   {
@@ -3420,7 +3420,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 520,
+   "tokens": 516,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-009/r01.events.jsonl"
   },
   {
@@ -3428,7 +3428,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 310,
+   "tokens": 306,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-026/r01.events.jsonl"
   },
   {
@@ -3436,7 +3436,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 263,
+   "tokens": 259,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-004/r01.events.jsonl"
   },
   {
@@ -3444,7 +3444,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 326,
+   "tokens": 322,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-008/r01.events.jsonl"
   },
   {
@@ -3452,7 +3452,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 241,
+   "tokens": 237,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-023/r01.events.jsonl"
   },
   {
@@ -3460,7 +3460,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 626,
+   "tokens": 622,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-002/r01.events.jsonl"
   },
   {
@@ -3468,7 +3468,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 428,
+   "tokens": 424,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-004/r01.events.jsonl"
   },
   {
@@ -3476,7 +3476,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 437,
+   "tokens": 433,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-024/r01.events.jsonl"
   },
   {
@@ -3484,7 +3484,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 346,
+   "tokens": 342,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-019/r01.events.jsonl"
   },
   {
@@ -3492,7 +3492,7 @@
    "rollout": 1,
    "family": "csv",
    "documents": 1,
-   "tokens": 453,
+   "tokens": 449,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/csv-002/r01.events.jsonl"
   },
   {
@@ -3500,7 +3500,7 @@
    "rollout": 1,
    "family": "csv",
    "documents": 1,
-   "tokens": 525,
+   "tokens": 521,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/csv-003/r01.events.jsonl"
   },
   {
@@ -3508,7 +3508,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 237,
+   "tokens": 233,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-001/r01.events.jsonl"
   },
   {
@@ -3516,7 +3516,7 @@
    "rollout": 1,
    "family": "create",
    "documents": 1,
-   "tokens": 285,
+   "tokens": 281,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-005/r01.events.jsonl"
   },
   {
@@ -3524,7 +3524,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 328,
+   "tokens": 324,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-025/r01.events.jsonl"
   },
   {
@@ -3532,7 +3532,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 586,
+   "tokens": 582,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-002/r01.events.jsonl"
   },
   {
@@ -3540,7 +3540,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-054.events.jsonl"
   },
   {
@@ -3548,7 +3548,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-011.events.jsonl"
   },
   {
@@ -3556,7 +3556,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 597,
+   "tokens": 593,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-037.events.jsonl"
   },
   {
@@ -3564,7 +3564,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-031.events.jsonl"
   },
   {
@@ -3572,7 +3572,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-036.events.jsonl"
   },
   {
@@ -3580,7 +3580,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-064.events.jsonl"
   },
   {
@@ -3588,7 +3588,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 612,
+   "tokens": 608,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-057.events.jsonl"
   },
   {
@@ -3596,7 +3596,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-004.events.jsonl"
   },
   {
@@ -3604,7 +3604,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 567,
+   "tokens": 563,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-023.events.jsonl"
   },
   {
@@ -3612,7 +3612,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-024.events.jsonl"
   },
   {
@@ -3620,7 +3620,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 612,
+   "tokens": 608,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-005.events.jsonl"
   },
   {
@@ -3628,7 +3628,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-034.events.jsonl"
   },
   {
@@ -3636,7 +3636,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-007.events.jsonl"
   },
   {
@@ -3644,7 +3644,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 597,
+   "tokens": 593,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-049.events.jsonl"
   },
   {
@@ -3652,7 +3652,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 597,
+   "tokens": 593,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-006.events.jsonl"
   },
   {
@@ -3660,7 +3660,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-063.events.jsonl"
   },
   {
@@ -3668,7 +3668,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-056.events.jsonl"
   },
   {
@@ -3676,7 +3676,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 597,
+   "tokens": 593,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-028.events.jsonl"
   },
   {
@@ -3684,7 +3684,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-044.events.jsonl"
   },
   {
@@ -3692,7 +3692,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-060.events.jsonl"
   },
   {
@@ -3700,7 +3700,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 597,
+   "tokens": 593,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-039.events.jsonl"
   },
   {
@@ -3708,7 +3708,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-009.events.jsonl"
   },
   {
@@ -3716,7 +3716,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 567,
+   "tokens": 563,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-061.events.jsonl"
   },
   {
@@ -3724,7 +3724,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 612,
+   "tokens": 608,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-062.events.jsonl"
   },
   {
@@ -3732,7 +3732,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 612,
+   "tokens": 608,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-008.events.jsonl"
   },
   {
@@ -3740,7 +3740,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 597,
+   "tokens": 593,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-010.events.jsonl"
   },
   {
@@ -3748,7 +3748,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 612,
+   "tokens": 608,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-042.events.jsonl"
   },
   {
@@ -3756,7 +3756,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 597,
+   "tokens": 593,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-029.events.jsonl"
   },
   {
@@ -3764,7 +3764,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-016.events.jsonl"
   },
   {
@@ -3772,7 +3772,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 597,
+   "tokens": 593,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-050.events.jsonl"
   },
   {
@@ -3780,7 +3780,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-030.events.jsonl"
   },
   {
@@ -3788,7 +3788,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 597,
+   "tokens": 593,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-033.events.jsonl"
   },
   {
@@ -3796,7 +3796,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-019.events.jsonl"
   },
   {
@@ -3804,7 +3804,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 597,
+   "tokens": 593,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-003.events.jsonl"
   },
   {
@@ -3812,7 +3812,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-017.events.jsonl"
   },
   {
@@ -3820,7 +3820,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-059.events.jsonl"
   },
   {
@@ -3828,7 +3828,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 597,
+   "tokens": 593,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-048.events.jsonl"
   },
   {
@@ -3836,7 +3836,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 612,
+   "tokens": 608,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-013.events.jsonl"
   },
   {
@@ -3844,7 +3844,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-055.events.jsonl"
   },
   {
@@ -3852,7 +3852,7 @@
    "rollout": 0,
    "family": "rename",
    "documents": 1,
-   "tokens": 582,
+   "tokens": 578,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/rename-synth/rename-020.events.jsonl"
   }
  ],
@@ -3862,7 +3862,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 489,
+   "tokens": 485,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-021/r00.events.jsonl"
   },
   {
@@ -3870,7 +3870,7 @@
    "rollout": 3,
    "family": "csv",
    "documents": 1,
-   "tokens": 480,
+   "tokens": 476,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-021/r03.events.jsonl"
   },
   {
@@ -3878,7 +3878,7 @@
    "rollout": 1,
    "family": "csv",
    "documents": 1,
-   "tokens": 500,
+   "tokens": 496,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/csv-021/r01.events.jsonl"
   },
   {
@@ -3886,7 +3886,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 397,
+   "tokens": 393,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-020/r00.events.jsonl"
   },
   {
@@ -3894,7 +3894,7 @@
    "rollout": 3,
    "family": "sort",
    "documents": 1,
-   "tokens": 362,
+   "tokens": 358,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-020/r03.events.jsonl"
   },
   {
@@ -3902,7 +3902,7 @@
    "rollout": 2,
    "family": "sort",
    "documents": 1,
-   "tokens": 389,
+   "tokens": 385,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-020/r02.events.jsonl"
   },
   {
@@ -3910,7 +3910,7 @@
    "rollout": 1,
    "family": "sort",
    "documents": 1,
-   "tokens": 390,
+   "tokens": 386,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-020/r01.events.jsonl"
   },
   {
@@ -3918,7 +3918,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 532,
+   "tokens": 528,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-007/r00.events.jsonl"
   },
   {
@@ -3926,7 +3926,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 523,
+   "tokens": 519,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-007/r02.events.jsonl"
   },
   {
@@ -3934,7 +3934,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 537,
+   "tokens": 533,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-007/r01.events.jsonl"
   },
   {
@@ -3942,7 +3942,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 563,
+   "tokens": 559,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-007/r03.events.jsonl"
   },
   {
@@ -3950,7 +3950,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 414,
+   "tokens": 410,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-018/r00.events.jsonl"
   },
   {
@@ -3958,7 +3958,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 407,
+   "tokens": 403,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-018/r03.events.jsonl"
   },
   {
@@ -3966,7 +3966,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 581,
+   "tokens": 577,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-021/r00.events.jsonl"
   },
   {
@@ -3974,7 +3974,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 537,
+   "tokens": 533,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-018/r01.events.jsonl"
   },
   {
@@ -3982,7 +3982,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 454,
+   "tokens": 450,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-018/r02.events.jsonl"
   },
   {
@@ -3990,7 +3990,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 601,
+   "tokens": 597,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-021/r03.events.jsonl"
   },
   {
@@ -3998,7 +3998,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 617,
+   "tokens": 613,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-021/r01.events.jsonl"
   },
   {
@@ -4006,7 +4006,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 552,
+   "tokens": 548,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-021/r02.events.jsonl"
   },
   {
@@ -4014,7 +4014,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 459,
+   "tokens": 455,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-020/r00.events.jsonl"
   },
   {
@@ -4022,7 +4022,7 @@
    "rollout": 1,
    "family": "json",
    "documents": 1,
-   "tokens": 524,
+   "tokens": 520,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-020/r01.events.jsonl"
   },
   {
@@ -4030,7 +4030,7 @@
    "rollout": 2,
    "family": "json",
    "documents": 1,
-   "tokens": 528,
+   "tokens": 524,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-020/r02.events.jsonl"
   },
   {
@@ -4038,7 +4038,7 @@
    "rollout": 3,
    "family": "json",
    "documents": 1,
-   "tokens": 486,
+   "tokens": 482,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-020/r03.events.jsonl"
   },
   {
@@ -4046,7 +4046,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 404,
+   "tokens": 400,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-023/r00.events.jsonl"
   },
   {
@@ -4054,7 +4054,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 407,
+   "tokens": 403,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-023/r01.events.jsonl"
   },
   {
@@ -4062,7 +4062,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 413,
+   "tokens": 409,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-023/r03.events.jsonl"
   },
   {
@@ -4070,7 +4070,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 660,
+   "tokens": 656,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-023/r02.events.jsonl"
   },
   {
@@ -4078,7 +4078,7 @@
    "rollout": 1,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 550,
+   "tokens": 546,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-005/r01.events.jsonl"
   },
   {
@@ -4086,7 +4086,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 571,
+   "tokens": 567,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-005/r00.events.jsonl"
   },
   {
@@ -4094,7 +4094,7 @@
    "rollout": 2,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 521,
+   "tokens": 517,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-005/r02.events.jsonl"
   },
   {
@@ -4102,7 +4102,7 @@
    "rollout": 3,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 550,
+   "tokens": 546,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-005/r03.events.jsonl"
   },
   {
@@ -4110,7 +4110,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 624,
+   "tokens": 620,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-017/r00.events.jsonl"
   },
   {
@@ -4118,7 +4118,7 @@
    "rollout": 1,
    "family": "regex",
    "documents": 1,
-   "tokens": 687,
+   "tokens": 683,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-017/r01.events.jsonl"
   },
   {
@@ -4126,7 +4126,7 @@
    "rollout": 2,
    "family": "regex",
    "documents": 1,
-   "tokens": 588,
+   "tokens": 584,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-017/r02.events.jsonl"
   },
   {
@@ -4134,7 +4134,7 @@
    "rollout": 3,
    "family": "regex",
    "documents": 1,
-   "tokens": 761,
+   "tokens": 757,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/regex-017/r03.events.jsonl"
   },
   {
@@ -4142,7 +4142,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 344,
+   "tokens": 340,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-002/r00.events.jsonl"
   },
   {
@@ -4150,7 +4150,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 356,
+   "tokens": 352,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-016/r00.events.jsonl"
   },
   {
@@ -4158,7 +4158,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 447,
+   "tokens": 443,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/create-008/r00.events.jsonl"
   },
   {
@@ -4166,7 +4166,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 967,
+   "tokens": 963,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-022/r00.events.jsonl"
   },
   {
@@ -4174,7 +4174,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 529,
+   "tokens": 525,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/json-007/r00.events.jsonl"
   },
   {
@@ -4182,7 +4182,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 406,
+   "tokens": 402,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/sort-016/r00.events.jsonl"
   },
   {
@@ -4190,7 +4190,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 491,
+   "tokens": 487,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/fix-023/r00.events.jsonl"
   },
   {
@@ -4198,7 +4198,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 777,
+   "tokens": 773,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-004/r01.events.jsonl"
   },
   {
@@ -4206,7 +4206,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 869,
+   "tokens": 865,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-016/r01.events.jsonl"
   },
   {
@@ -4214,7 +4214,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 1188,
+   "tokens": 1184,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-010/r01.events.jsonl"
   },
   {
@@ -4222,7 +4222,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 1038,
+   "tokens": 1034,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai/shell-022/r01.events.jsonl"
   },
   {
@@ -4230,7 +4230,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 429,
+   "tokens": 425,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-048/r00.events.jsonl"
   },
   {
@@ -4238,7 +4238,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 394,
+   "tokens": 390,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-001/r00.events.jsonl"
   },
   {
@@ -4246,7 +4246,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 418,
+   "tokens": 414,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-020/r00.events.jsonl"
   },
   {
@@ -4254,7 +4254,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 646,
+   "tokens": 642,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-064/r00.events.jsonl"
   },
   {
@@ -4262,7 +4262,7 @@
    "rollout": 0,
    "family": "csv",
    "documents": 1,
-   "tokens": 453,
+   "tokens": 449,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/csv-020/r00.events.jsonl"
   },
   {
@@ -4270,7 +4270,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 302,
+   "tokens": 298,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-062/r00.events.jsonl"
   },
   {
@@ -4278,7 +4278,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 411,
+   "tokens": 407,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-014/r00.events.jsonl"
   },
   {
@@ -4286,7 +4286,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 243,
+   "tokens": 239,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-002/r00.events.jsonl"
   },
   {
@@ -4294,7 +4294,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 493,
+   "tokens": 489,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-034/r00.events.jsonl"
   },
   {
@@ -4302,7 +4302,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 318,
+   "tokens": 314,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-023/r00.events.jsonl"
   },
   {
@@ -4310,7 +4310,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 409,
+   "tokens": 405,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-016/r00.events.jsonl"
   },
   {
@@ -4318,7 +4318,7 @@
    "rollout": 0,
    "family": "sort",
    "documents": 1,
-   "tokens": 388,
+   "tokens": 384,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/sort-020/r00.events.jsonl"
   },
   {
@@ -4326,7 +4326,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 309,
+   "tokens": 305,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-016/r00.events.jsonl"
   },
   {
@@ -4334,7 +4334,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 245,
+   "tokens": 241,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-019/r00.events.jsonl"
   },
   {
@@ -4342,7 +4342,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 472,
+   "tokens": 468,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-007/r00.events.jsonl"
   },
   {
@@ -4350,7 +4350,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 247,
+   "tokens": 243,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-008/r00.events.jsonl"
   },
   {
@@ -4358,7 +4358,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 581,
+   "tokens": 577,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-005/r00.events.jsonl"
   },
   {
@@ -4366,7 +4366,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 331,
+   "tokens": 327,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-003/r00.events.jsonl"
   },
   {
@@ -4374,7 +4374,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 233,
+   "tokens": 229,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-063/r00.events.jsonl"
   },
   {
@@ -4382,7 +4382,7 @@
    "rollout": 0,
    "family": "json",
    "documents": 1,
-   "tokens": 662,
+   "tokens": 658,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/json-007/r00.events.jsonl"
   },
   {
@@ -4390,7 +4390,7 @@
    "rollout": 0,
    "family": "fix_test",
    "documents": 1,
-   "tokens": 495,
+   "tokens": 491,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/fix-021/r00.events.jsonl"
   },
   {
@@ -4398,7 +4398,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 327,
+   "tokens": 323,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-018/r00.events.jsonl"
   },
   {
@@ -4406,7 +4406,7 @@
    "rollout": 0,
    "family": "regex",
    "documents": 1,
-   "tokens": 412,
+   "tokens": 408,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/regex-017/r00.events.jsonl"
   },
   {
@@ -4414,7 +4414,7 @@
    "rollout": 0,
    "family": "create",
    "documents": 1,
-   "tokens": 1090,
+   "tokens": 1086,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/create-022/r00.events.jsonl"
   },
   {
@@ -4422,7 +4422,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 298,
+   "tokens": 294,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-066/r00.events.jsonl"
   },
   {
@@ -4430,7 +4430,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 364,
+   "tokens": 360,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-065/r00.events.jsonl"
   },
   {
@@ -4438,7 +4438,7 @@
    "rollout": 0,
    "family": "shell",
    "documents": 1,
-   "tokens": 769,
+   "tokens": 765,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-017/r00.events.jsonl"
   },
   {
@@ -4446,7 +4446,7 @@
    "rollout": 1,
    "family": "shell",
    "documents": 1,
-   "tokens": 370,
+   "tokens": 366,
    "events": "/home/sehaxe/dormouse2/train/data-agentic/trajectories/bonsai-night/shell-048/r01.events.jsonl"
   }
  ]

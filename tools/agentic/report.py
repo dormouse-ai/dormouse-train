@@ -35,10 +35,13 @@ def _rows(label: str) -> list[dict[str, Any]]:
     return unique
 
 
+def _rate(part: int, whole: int) -> float | None:
+    """A rate over zero items is unknown, not zero."""
+    return round(part / whole, 4) if whole else None
+
+
 def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     total = len(rows)
-    if not total:
-        return {"total": 0}
     resolved = sum(1 for row in rows if row.get("resolved"))
     valid = sum(1 for row in rows if row.get("valid_tool_call"))
     stopped = sum(1 for row in rows if row.get("stopped"))
@@ -47,13 +50,13 @@ def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "total": total,
         "resolved": resolved,
-        "pass_rate": round(resolved / total, 4),
+        "pass_rate": _rate(resolved, total),
         "valid_tool_call": valid,
-        "valid_rate": round(valid / total, 4),
+        "valid_rate": _rate(valid, total),
         "stopped": stopped,
-        "stop_rate": round(stopped / total, 4),
-        "mean_steps": round(sum(steps) / total, 2),
-        "mean_seconds": round(sum(seconds) / total, 2),
+        "stop_rate": _rate(stopped, total),
+        "mean_steps": round(sum(steps) / total, 2) if total else None,
+        "mean_seconds": round(sum(seconds) / total, 2) if total else None,
         "tokens_out": sum(int(row.get("tokens_out") or 0) for row in rows),
     }
 

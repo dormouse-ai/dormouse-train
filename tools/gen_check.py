@@ -38,19 +38,36 @@ PROMPTS = (
 K = 16
 
 
-def repetition(ids: list[int]) -> float:
-    """Fraction of 16-gram occurrences that repeat an earlier one."""
+def repetition_counts(ids: list[int]) -> tuple[int, int]:
+    """Duplicate 16-gram occurrences and total 16-grams in one reply."""
     if len(ids) < K:
-        return 0.0
+        return 0, 0
     seen: set[tuple[int, ...]] = set()
     duplicate = 0
-    for start in range(len(ids) - K + 1):
+    total = len(ids) - K + 1
+    for start in range(total):
         gram = tuple(ids[start : start + K])
         if gram in seen:
             duplicate += 1
         else:
             seen.add(gram)
-    return duplicate / (len(ids) - K + 1)
+    return duplicate, total
+
+
+def repetition(ids: list[int]) -> float | None:
+    """Fraction of 16-gram occurrences that repeat an earlier one, None below one gram."""
+    duplicate, total = repetition_counts(ids)
+    return duplicate / total if total else None
+
+
+def _rate(part: int, whole: int) -> float | None:
+    """A rate over zero items is unknown, not zero."""
+    return round(part / whole, 4) if whole else None
+
+
+def _shown(value: Any) -> str:
+    """A metric, or `—` when there was nothing to measure."""
+    return "—" if value is None else str(value)
 
 
 def generate(
@@ -79,12 +96,14 @@ def generate(
             logits = session._step()[:, -1:]
             session.pos.add_(1)
     text = tok.decode(produced, skip_special_tokens=False).split("<|end|>", 1)[0]
+    duplicate = repetition(produced)
     return {
         "prompt": user,
         "text": text.strip(),
+        "ids": produced,
         "tokens": len(produced),
         "stopped": stopped,
-        "rep16": round(repetition(produced), 4),
+        "rep16": None if duplicate is None else round(duplicate, 4),
     }
 
 
@@ -122,19 +141,24 @@ def main() -> int:
         generate(model, tok, user, end_id, args.tokens, config.model.seq_len, device)
         for _, user in PROMPTS
     ]
-    stop_rate = sum(row["stopped"] for row in rows) / len(rows)
-    rep = sum(row["rep16"] for row in rows) / len(rows)
+    stop_rate = _rate(sum(row["stopped"] for row in rows), len(rows))
+    #: Pooled grams over the judged replies, like `tools/chat_eval.py`: an average of
+    #: per-reply rates lets a short reply weigh as much as a long one.
+    judged = [row for row in rows if row["rep16"] is not None]
+    duplicate = sum(repetition_counts(row["ids"])[0] for row in judged)
+    grams = sum(repetition_counts(row["ids"])[1] for row in judged)
+    rep = _rate(duplicate, grams)
     payload = {
         "checkpoint": str(args.checkpoint),
-        "stop_rate": round(stop_rate, 4),
-        "repetition_rate_16": round(rep, 4),
+        "stop_rate": stop_rate,
+        "repetition_rate_16": rep,
         "rows": rows,
     }
     args.out.write_text(json.dumps(payload, indent=1, ensure_ascii=False))
     print(json.dumps({k: v for k, v in payload.items() if k != "rows"}, ensure_ascii=False))
     for row in rows:
-        print(f"  stop={row['stopped']} rep={row['rep16']} {row['text'][:100]!r}")
-    return 1 if rep > args.limit else 0
+        print(f"  stop={row['stopped']} rep={_shown(row['rep16'])} {row['text'][:100]!r}")
+    return 1 if rep is not None and rep > args.limit else 0
 
 
 if __name__ == "__main__":

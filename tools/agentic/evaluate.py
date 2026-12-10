@@ -515,6 +515,40 @@ def summary_totals(path: Path) -> tuple[set[tuple[str, int]], int, int]:
     return done_pairs, episodes, resolved
 
 
+def family_totals(path: Path, tasks: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Per-family counts over the whole label file, the same set `episodes` describes.
+
+    The selected tasks name every family and its task count; the file supplies the
+    episodes and resolved tasks, so a resumed session cannot report a one-session slice.
+    """
+    by_id = {str(task["id"]): str(task["family"]) for task in tasks}
+    families = sorted({str(task["family"]) for task in tasks})
+    stats = {
+        family: {"episodes": 0, "resolved": 0, "tasks": 0, "tasks_resolved_any": 0}
+        for family in families
+    }
+    resolved_tasks: dict[str, set[str]] = {}
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        family = str(row.get("family") or by_id.get(str(row.get("task")), "?"))
+        entry = stats.setdefault(
+            family, {"episodes": 0, "resolved": 0, "tasks": 0, "tasks_resolved_any": 0}
+        )
+        entry["episodes"] += 1
+        if row.get("resolved"):
+            entry["resolved"] += 1
+            resolved_tasks.setdefault(family, set()).add(str(row.get("task")))
+    for family, entry in stats.items():
+        entry["tasks"] = sum(1 for task in tasks if str(task["family"]) == family)
+        entry["tasks_resolved_any"] = len(resolved_tasks.get(family, ()))
+    return stats
+
+
 def main() -> None:
     global OUT
     parser = argparse.ArgumentParser(description=__doc__)
@@ -578,7 +612,6 @@ def main() -> None:
     started = time.time()
     done = 0
     resolved = 0
-    families: dict[str, dict[str, int]] = {}
     with summary_path.open(mode) as sink:
         for task in tasks:
             task_resolved = False
@@ -607,22 +640,11 @@ def main() -> None:
                 done += 1
                 resolved += int(record["resolved"])
                 task_resolved = task_resolved or record["resolved"]
-                stats = families.setdefault(
-                    task["family"], {"episodes": 0, "resolved": 0, "tasks": 0}
-                )
-                stats["episodes"] += 1
-                stats["resolved"] += int(record["resolved"])
                 if done % 10 == 0 or done == len(tasks) * args.samples:
                     print(
                         f"{done} resolved={resolved} ({time.time() - started:.0f}s)",
                         flush=True,
                     )
-            stats = families.setdefault(task["family"], {"episodes": 0, "resolved": 0, "tasks": 0})
-            stats["tasks"] += 1
-            if task_resolved:
-                families[task["family"]]["tasks_resolved_any"] = (
-                    families[task["family"]].get("tasks_resolved_any", 0) + 1
-                )
             if args.stop_on_success and task_resolved:
                 continue
     #: `episodes` and `pass_at_1` describe the label file, not only this session:
@@ -640,7 +662,7 @@ def main() -> None:
         "episodes": episodes,
         "resolved": resolved_total,
         "pass_at_1": resolved_total / episodes if episodes else None,
-        "families": families,
+        "families": family_totals(summary_path, tasks),
         "seconds": round(time.time() - started, 1),
     }
     (OUT / f"{args.label}.json").write_text(json.dumps(meta, indent=1))

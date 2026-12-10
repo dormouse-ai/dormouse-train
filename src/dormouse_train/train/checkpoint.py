@@ -30,6 +30,7 @@ from dormouse_core.journal import Journal
 from torch import nn
 
 from ..config import Config
+from .code_identity import tree_sha256
 
 #: torch's shipped stubs leave `cuda.is_initialized` untyped; the cast restores the signature.
 _CUDA_INITIALIZED: Callable[[], bool] = cast(Callable[[], bool], torch.cuda.is_initialized)
@@ -112,6 +113,9 @@ class Checkpoint:
     #: encodes. A self-modification run writes it so a resume can prove the checkpoint
     #: rebuilds the shape it was trained as, not a silently different one.
     structure: dict[str, Any] | None = None
+    #: The source tree the run started from: its digest, the commit and whether the tree
+    #: was dirty. A checkpoint carrying it can be refused when the tree no longer matches.
+    code: dict[str, Any] | None = None
     #: The process RNG state at the save. The loop draws from the global generator when
     #: loop-depth sampling picks a pass count or a bf16 master is stochastically rounded;
     #: without this a resume restarts the stream and the first resumed step is a different
@@ -167,6 +171,7 @@ def save(
     clip: dict[str, Any] | None = None,
     structure: dict[str, Any] | None = None,
     rng: dict[str, Any] | None = None,
+    code: dict[str, Any] | None = None,
     copy_to: str | Path | None = None,
 ) -> Path:
     """Write `ckpt.pt`, creating its directory; return the path written.
@@ -198,6 +203,9 @@ def save(
         **({"param_clip": clip} if clip is not None else {}),
         #: The structural history a self-modification run needs to rebuild this shape.
         **({"structure": structure} if structure is not None else {}),
+        #: What code produced these weights: a dirty tree is stamped, so no artifact from
+        #: it can be mistaken for a commit build.
+        **({"code": code} if code is not None else {}),
         #: Every generator the step draws from, taken at this instant.
         **({"rng": rng} if rng is not None else {}),
     }
@@ -325,12 +333,18 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def load(path: str | Path) -> Checkpoint:
-    """Read `ckpt.pt`, refusing a missing file or an unknown version.
+def load(path: str | Path, *, allow_code_drift: bool = True) -> Checkpoint:
+    """Read `ckpt.pt`, refusing a missing file, an unknown version or a different tree.
 
     The directory flock is shared with `save`: reading the weights after a save has
     published them but before it has published its `ckpt.step` would compare two
     different saves and refuse a pair that is about to become consistent.
+
+    A checkpoint that recorded its source tree is refused when the running tree's
+    digest differs: the weights are otherwise loadable but no longer reproducible from
+    this checkout. A different tree is warned about and recorded, not refused: this
+    project edits its own engine between runs, so a fatal drift check would make
+    every resume impossible. `allow_code_drift=False` is the strict arm.
     """
     source = Path(path)
     if not source.exists():
@@ -346,9 +360,25 @@ def load(path: str | Path) -> Checkpoint:
     lock = os.open(source.parent, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_SH)
-        return _read_checkpoint(source)
+        checkpoint = _read_checkpoint(source)
     finally:
         os.close(lock)
+    if checkpoint.code is not None:
+        saved = checkpoint.code.get("tree_sha256")
+        current = tree_sha256()
+        if saved != current:
+            named = (
+                f"checkpoint tree {saved} (head {checkpoint.code.get('head')!r}, "
+                f"dirty {checkpoint.code.get('dirty')}), running tree {current}"
+            )
+            if not allow_code_drift:
+                raise LoudError(
+                    f"checkpoint {source} was written from a different source tree: {named}",
+                    "pass --allow-code-drift to accept the mismatch; the checkpoint cannot "
+                    "be rebuilt from this tree",
+                )
+            print(f"checkpoint: code drift accepted: {named}")
+    return checkpoint
 
 
 def _read_checkpoint(source: Path) -> Checkpoint:
@@ -408,6 +438,7 @@ def _read_checkpoint(source: Path) -> Checkpoint:
         param_clip=cast(dict[str, Any] | None, raw.get("param_clip")),
         structure=cast(dict[str, Any] | None, raw.get("structure")),
         rng=cast(dict[str, Any] | None, raw.get("rng")),
+        code=cast(dict[str, Any] | None, raw.get("code")),
         optimizer=cast(dict[str, Any], raw["optimizer"]),
     )
 

@@ -73,6 +73,20 @@ def _flag(table: dict[str, object], key: str, default: bool) -> bool:
     return _bool(table, "antihalluc", key) if key in table else default
 
 
+def _shadow_dtype(train: dict[str, object]) -> str:
+    """The master-weight store: bf16 in the product, fp32 only as an omitted legacy key."""
+    if "shadow_dtype" not in train:
+        return "fp32"
+    value = _str(train, "train", "shadow_dtype")
+    if value == "fp32":
+        raise LoudError(
+            "train.shadow_dtype='fp32' is not a product mode",
+            "the product stores bf16 master weights and needs optimizer='adamw8bit'; "
+            "fp32 is a test-local reference and cannot be selected by a config",
+        )
+    return value
+
+
 def _str_list(table: dict[str, object], section: str, key: str) -> tuple[str, ...]:
     """Return one TOML array of strings as a tuple."""
     value = _field(table, section, key)
@@ -119,7 +133,11 @@ def load_config(path: str | Path) -> Config:
             d_ffn=_int(model, "model", "d_ffn"),
             vocab=_int(model, "model", "vocab"),
             seq_len=_int(model, "model", "seq_len"),
-            weight_qat=(_str(model, "model", "weight_qat") if "weight_qat" in model else "none"),
+            #: The product builds ternary or int4 weights; a config that omits the key
+            #: gets the ternary arm, and the dense reference needs `train.research`.
+            weight_qat=(
+                _str(model, "model", "weight_qat") if "weight_qat" in model else "ternary_native"
+            ),
             weight_bits_schedule=(
                 _str(model, "model", "weight_bits_schedule")
                 if "weight_bits_schedule" in model
@@ -447,9 +465,11 @@ def load_config(path: str | Path) -> Config:
             #: mechanisms whose config key was read nowhere; the test in
             #: `tests/test_freeze.py` pins the round trip.
             trainable=_str(train, "train", "trainable") if "trainable" in train else "all",
-            shadow_dtype=(
-                _str(train, "train", "shadow_dtype") if "shadow_dtype" in train else "fp32"
-            ),
+            #: `fp32` is a test-local reference, not a product mode: a config that names
+            #: it is refused here. An omitted key keeps the legacy default so the archive
+            #: still loads; every shipped config states bf16 explicitly.
+            shadow_dtype=_shadow_dtype(train),
+            research=(_bool(train, "train", "research") if "research" in train else False),
             lr_muon=_float(train, "train", "lr_muon") if "lr_muon" in train else 2.5e-4,
             lr_adamw=_float(train, "train", "lr_adamw") if "lr_adamw" in train else 2e-4,
             omega=_float(train, "train", "omega") if "omega" in train else 4.0,
