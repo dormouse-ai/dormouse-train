@@ -493,11 +493,14 @@ def rename_tasks() -> list[dict]:
             f"assert run(2, 3) == 14\n"
             'print("ok")\n'
         )
+        #: `check.py` imports the old name and asserts on it: a rename confined to `pkg/`
+        #: cannot pass, so the prompt is unfair unless it names `check.py`. 66 of 66 rename
+        #: tasks had this shape and 1% resolved. The oracle already renames both.
         prompt = (
             f"The package pkg/ in the current directory uses the symbol {old}. Rename it to "
-            f"{new} in every file under pkg/ (definitions, imports, calls, exports). The file "
-            "check.py must still pass and no occurrence of the old name may remain. Run "
-            "`python3 check.py` to verify."
+            f"{new} in every file under pkg/ and in check.py (its import, its asserts, its "
+            "calls), so no occurrence of the old name remains anywhere. check.py must "
+            "still pass afterwards. Run `python3 check.py` to verify."
         )
         checker = (
             "python3 check.py && python3 - <<'PY'\n"
