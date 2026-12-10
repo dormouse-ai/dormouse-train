@@ -1,0 +1,37 @@
+{
+ "kind": "mixed-chat-sft",
+ "distillation": true,
+ "format": "render_chat turns, uint16",
+ "dtype": "uint16",
+ "tokens": 41782,
+ "supervised_tokens": 13706,
+ "supervised_fraction": 0.328,
+ "documents": 94,
+ "bytes_per_token": 2.983893,
+ "tokenizer_sha": "0eaa43c92f155dde",
+ "chat_tokens": 1893,
+ "agent_tokens": 39889,
+ "chat_share": 0.0453,
+ "chat_epochs": 20,
+ "agent_epochs": 1,
+ "sources": {
+  "agent": {
+   "path": "/home/sehaxe/dormouse2/train/data-agentic-special/heldout.bin",
+   "tokens": 39889,
+   "documents": 74
+  },
+  "chat": {
+   "path": "/home/sehaxe/dormouse2/train/data-chat-distil/heldout.bin",
+   "tokens": 1893,
+   "copies": 1
+  }
+ },
+ "source_share": {
+  "agent": 0.954693409,
+  "chat": 0.045306591
+ },
+ "source_tokens": {
+  "agent": 39889,
+  "chat": 1893
+ }
+}

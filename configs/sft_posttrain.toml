@@ -1,0 +1,105 @@
+# sft_posttrain: the real post-training run on the cont_v2 base.
+#
+# What this replaces. `sft_agent_v2` was 124 steps, two epochs of a 477-document,
+# 253,929-token corpus, 83,205 supervised. At 4 x 1024 that is one epoch per 62 steps:
+# the "post-training" corpus was smaller than one pretraining shard. The defect was not
+# the step count alone, it was 0.25M tokens pretending to be a post-training set.
+#
+# Corpus (`tools/build_sft_posttrain.py`, `data-posttrain/train.bin.json`):
+#   agentic-special  253,929 tokens  83,205 supervised (32.77 %)  477 documents  34.59 %
+#   chat             480,205 tokens 348,444 supervised (72.56 %)  535 documents  65.41 %
+#   merged           734,134 tokens 431,649 supervised (58.80 %) 1,012 documents
+# The 65.4 % chat share is deliberate and accepted: it is the shipped `sft_merged`
+# ratio (65.28 chat / 34.72 agent) and it keeps general conversation from being
+# squeezed out by the tool-call dialect. The generated trajectories extend the same
+# file later; the corpus is 265,866 tokens short of the 1M target today.
+#
+# Shape. One epoch is 734,134 / 4,096 = 179.2 steps. 20 epochs = 3,584 steps =
+# 14,680,064 tokens, 19.996 passes because the step budget rounds down. Every document
+# is a uniform draw in expectation, so every document of both corpora is exposed 20.0
+# times: the agentic corpus 5.08M tokens, the chat corpus 9.60M. At the measured
+# 8,900 tok/s that is ~27.5 minutes.
+#
+# Two gates, because post-training can fail in two directions.
+#   * `gate_every = 50` scores the pretraining held-out (`data.base_heldout`) and
+#     aborts on a 2 % loss rise, a 1.5x spike, or a 1 % tied-table norm move. A model
+#     that gains chat and loses the base is broken, not post-trained.
+#   * `eval_every = 100` scores the agent SFT held-out (`data.heldout`, 39,889 tokens,
+#     38 windows; `eval_batches = 8` scores 32 of them). Overfitting shows as the
+#     held-out SFT loss turning up while the train loss falls: the signal the 124-step
+#     run could not produce.
+# The curve, every 100 steps, is `python tools/sft_curve.py --config configs/sft_posttrain.toml`
+# (train loss, held-out SFT loss, base BPB). A run without the curve cannot be judged.
+#
+# Do not start this run until the base probe reports: the chat plan depends on it.
+# `tokens` must be updated in the same commit as a corpus rebuild.
+
+[model]
+layers = 12
+d_model = 768
+n_heads = 12
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32773
+seq_len = 1024
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_form = "residual"
+loop_spectral = 0.0
+loop_no_skip = false
+activation_store = "bf16"
+format_rank = 64
+format_vocab = 32773
+
+[data]
+kind = "sft"
+train = "data-posttrain/train.bin"
+heldout = "data-agentic-special/heldout.bin"
+replay = "data-pretrain-bound/train.bin"
+replay_fraction = 0.1
+base_heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "tokenizer32k_special.json"
+dtype = "uint16"
+
+[train]
+# 3,584 steps * 4 * 1024 = 14,680,064 tokens = 19.996 epochs of 734,134.
+tokens = 14_680_064
+batch = 4
+accum = 1
+lr = 1e-5
+warmup = 0.05
+schedule = "cosine"
+# The cosine lands on 10 % of peak; a 0.0 tail spends the last steps learning nothing.
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/sft_posttrain"
+init_from = "../train-frozen/runs/cont_v2/ckpt.pt"
+trainable = "format_frozen"
+gate_every = 50
+eval_every = 100
+eval_batches = 8
+ckpt_every = 250
+grad_clip = 1.0
+#: Fallback only: the held-out split's own manifest supplies 2.90629 and the eval
+#: measures the bytes of the tokens it actually scores, so this value is unused today.
+bytes_per_token = 2.90629
+grad_checkpoint = true
+cuda_graph = false
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 90

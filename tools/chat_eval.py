@@ -20,6 +20,7 @@ of 13 judged replies repeated a 16-gram.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import statistics
 import sys
@@ -30,10 +31,14 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tools" / "agentic"))
 
 from evaluate import SYSTEM, AgentSession  # noqa: E402
 from protocol import serialize_tool_call  # noqa: E402
+
+from build_chat_corpus import CHAT_SYSTEM  # noqa: E402
+from chat_checks import extract_code, parses, sorts  # noqa: E402
 
 from dormouse_train.config_load import load_config  # noqa: E402
 from dormouse_train.data.sft import render_chat  # noqa: E402
@@ -41,13 +46,6 @@ from dormouse_train.model.model import DormouseModel  # noqa: E402
 from dormouse_train.train.checkpoint import warm_start  # noqa: E402
 
 K = 16
-
-#: The instructions every held-out prompt is asked under. No terminator and no marker:
-#: the model stops by learning `<|end|>`, and a magic string would leak the eval format.
-CHAT_SYSTEM = (
-    "You are a helpful assistant. Answer the user directly, in the same language as the "
-    "question, and stop when the answer is complete."
-)
 
 
 def repetition_counts(ids: list[int]) -> tuple[int, int]:
@@ -161,6 +159,34 @@ def _rate(part: int, whole: int) -> float | None:
     return round(part / whole, 4) if whole else None
 
 
+def token_agreement(tok: Any, text: str, reference: str | None) -> float | None:
+    """SequenceMatcher ratio between the reply's and the teacher's token ids.
+
+    A 191M student will not match the teacher exactly; this says how much of the
+    teacher's token sequence the reply reproduced in order, so a short plausible answer
+    scores higher than `Н` and higher than an empty reply.
+    """
+    if reference is None:
+        return None
+    left = tok.encode(text, add_special_tokens=False).ids
+    right = tok.encode(reference, add_special_tokens=False).ids
+    if not left and not right:
+        return 1.0
+    return round(difflib.SequenceMatcher(None, left, right, autojunk=False).ratio(), 4)
+
+
+def code_flags(text: str, check: str | None) -> dict[str, Any]:
+    """The no-model judgement: does the reply carry Python, and does it sort?
+
+    A fenced block is the expected shape. On a code prompt a fence-less reply is tried
+    whole, so a bare function is not punished for the missing fence.
+    """
+    code = extract_code(text)
+    if code is None and check:
+        code = text.strip()
+    return {"parses": parses(code), "parsed_sorts": sorts(code) if check == "sorts" else None}
+
+
 def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """The gate: short/repeat/duplicate rates plus the median length, never the mean.
 
@@ -173,6 +199,9 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     duplicate_grams = sum(repetition_counts(row["ids"])[0] for row in judged)
     grams = sum(repetition_counts(row["ids"])[1] for row in judged)
     duplicate = duplicate_completion_rate([row["ids"] for row in rows])
+    code_rows = [row for row in rows if row["check"]]
+    sort_rows = [row for row in rows if row["parsed_sorts"] is not None]
+    agreements = [row["agreement"] for row in rows if row["agreement"] is not None]
     return {
         "prompts": len(rows),
         "stop_rate": _rate(sum(row["stopped"] for row in rows), len(rows)),
@@ -180,6 +209,13 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "duplicate_completion_rate": None if duplicate is None else round(duplicate, 4),
         "repetition_rate_16": _rate(duplicate_grams, grams),
         "any_repeat_rate": _rate(sum(row["repeated16"] for row in judged), len(judged)),
+        "exact_match": _rate(sum(row["exact"] for row in rows), len(rows)),
+        "token_agreement": (
+            round(statistics.fmean(agreements), 4) if agreements else None
+        ),
+        "parses": _rate(sum(row["parses"] for row in rows), len(rows)),
+        "parses_code": _rate(sum(row["parses"] for row in code_rows), len(code_rows)),
+        "sorts": _rate(sum(row["parsed_sorts"] for row in sort_rows), len(sort_rows)),
         #: An empty set has no median. 0.0 would claim every reply was zero tokens; a
         #: renderer prints `—` for the absence.
         "median_tokens": (
@@ -237,7 +273,15 @@ def main() -> None:
     chat_rows = []
     for row in rows[: args.n]:
         message = row["messages"]
-        user = message[0]["content"]
+        #: The first user turn, not the first message: a corpus row may open with the
+        #: system turn, and scoring the system text as the question measures nothing.
+        user = next(
+            (m["content"] for m in message if str(m.get("role")) == "user"), ""
+        )
+        teacher = row.get("teacher") or next(
+            (m["content"] for m in message if str(m.get("role")) == "assistant"), None
+        )
+        check = row.get("check")
         #: The dataset's own system turns are dropped: the eval asks every prompt the
         #: same way, so a system message in the corpus cannot choose part of the score.
         prompt_messages = [
@@ -253,6 +297,11 @@ def main() -> None:
             args.tokens,
         )
         result["prompt"] = user
+        result["teacher"] = teacher
+        result["check"] = check
+        result["exact"] = teacher is not None and result["text"] == str(teacher).strip()
+        result["agreement"] = token_agreement(tok, result["text"], teacher)
+        result.update(code_flags(result["text"], check))
         chat_rows.append(result)
         with (out / "chat_eval.partial.jsonl").open("a") as handle:
             handle.write(json.dumps(result, ensure_ascii=False) + "\n")
@@ -287,6 +336,17 @@ def main() -> None:
             args.tokens,
         )
         result["prompt"] = user
+        #: No teacher reply exists after a tool episode: these rows are judged on shape
+        #: only, and `None` says so rather than scoring a fabricated reference.
+        result.update(
+            {
+                "teacher": None,
+                "check": None,
+                "exact": False,
+                "agreement": None,
+                **code_flags(result["text"], None),
+            }
+        )
         after.append(result)
         print(f"[after-tool {len(after)}/{args.post_tool}] stop={result['stopped']}", flush=True)
 
@@ -315,8 +375,8 @@ def main() -> None:
         lines += [f"## {group} samples", ""]
         for index, item in enumerate(items):
             lines += [
-                f"### {index + 1}. stop={item['stopped']} rep16={item['rep16']} "
-                f"tokens={item['tokens']}",
+                f"### {index + 1}. stop={item['stopped']} reps={item['rep16']} "
+                f"tokens={item['tokens']} parses={item['parses']}",
                 "",
                 "**user**",
                 "",
