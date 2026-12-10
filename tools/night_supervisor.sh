@@ -166,7 +166,7 @@ print_plan() {
     esac
     echo
   done
-  echo "dependency graph: 02<-01  03<-01  04<-01,03  05<-04  06<-none"
+  echo "dependency graph: 02<-01  03<-01  04<-01  05<-04  06<-none"
   echo "02 (CPU) and 03 (card) are independent, but the capture runs first by design."
 }
 
