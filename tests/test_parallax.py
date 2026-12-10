@@ -86,7 +86,7 @@ def test_switch_deepest_only_touches_the_deepest_gqa_slots() -> None:
 
 def test_config_loads_attn_parallax(tmp_path: Path) -> None:
     """The TOML knob reaches `ModelConfig` and the count is validated."""
-    source = Path("configs/train_100m_v2_kda_gqa.toml").read_text(encoding="utf-8")
+    source = Path("configs/archive/train_100m_v2_kda_gqa.toml").read_text(encoding="utf-8")
     good = tmp_path / "good.toml"
     good.write_text(source.replace("kda_chunk = 64", "kda_chunk = 64\nattn_parallax = 4"))
     assert load_config(good).model.attn_parallax == 4

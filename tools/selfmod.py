@@ -47,7 +47,7 @@ from dormouse_train.train.selfmod import (
 from dormouse_train.train.trainer import Trainer
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_CONFIG = ROOT / "configs" / "anchor_l0_d768.toml"
+DEFAULT_CONFIG = ROOT / "configs" / "archive" / "anchor_l0_d768.toml"
 DEFAULT_CKPT = ROOT / "runs" / "anchor" / "l0_d768" / "ckpt.pt"
 DEFAULT_OUT = ROOT / "runs" / "selfmod"
 

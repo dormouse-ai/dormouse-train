@@ -7,7 +7,7 @@ consecutive passes, plus each pass's CE scored the way the training journal scor
 (norm into the tied head). It also prints the learned per-pass signal, so an arm whose
 `e_k` never left zero is visible as inert instead of only as a flat curve.
 
-    python tools/pass_state.py --config configs/passsig_p1.toml \
+    python tools/pass_state.py --config configs/archive/passsig_p1.toml \
         --ckpt runs/passsig/p1/ckpt.pt --passes 8 --out runs/passsig/p1_move.json
 """
 

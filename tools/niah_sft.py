@@ -108,7 +108,7 @@ def load_compatible(model: DormouseModel, state: dict[str, torch.Tensor]) -> lis
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default=str(ROOT / "configs/long256k_eval_3l.toml"))
+    ap.add_argument("--config", default=str(ROOT / "configs/archive/long256k_eval_3l.toml"))
     ap.add_argument("--ckpt", default=str(ROOT / "runs/masterpiece/ckpt.pt"))
     ap.add_argument("--out", default=str(ROOT / "runs/long256k/niah_sft.pt"))
     ap.add_argument("--steps", type=int, default=500)

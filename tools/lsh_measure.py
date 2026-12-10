@@ -1,7 +1,7 @@
 """Measure one LSH-memory arm: packed budget, held-out/train BPB, address usage,
 gate quartiles, measured FFN FLOPs and a controlled throughput pass.
 
-    python tools/lsh_measure.py --config configs/lsh_m.toml \\
+    python tools/lsh_measure.py --config configs/archive/lsh_m.toml \\
         --checkpoint runs/lsh_memory/arm_m/ckpt.pt \\
         --out runs/lsh_memory/probe_m.json
 

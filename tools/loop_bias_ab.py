@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from dormouse_train.config import Config
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_CONFIG = ROOT / "configs" / "train_100m_v2_kda_gqa.toml"
+DEFAULT_CONFIG = ROOT / "configs" / "archive" / "train_100m_v2_kda_gqa.toml"
 DEFAULT_OUT = ROOT / "runs" / "loop_bias_ab"
 
 #: A candidate must beat the control by this much BPB to replace the default.

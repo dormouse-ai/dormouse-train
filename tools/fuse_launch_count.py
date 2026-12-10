@@ -9,7 +9,7 @@ The count is per *call*, so it does not depend on the window: a 2048-token step 
 320-token step dispatch the same list of ops. What changes is the token-dependent
 part, which is why the eager step's time is flat in sequence length.
 
-    python tools/fuse_launch_count.py --config configs/train_100m_tsct.toml
+    python tools/fuse_launch_count.py --config configs/archive/train_100m_tsct.toml
 """
 
 from __future__ import annotations

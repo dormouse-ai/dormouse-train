@@ -10,10 +10,10 @@ import pytest
 import torch
 from torch import nn
 
+from dormouse_train.config import ModelConfig
 from dormouse_train.data.sft import SFTBin
 from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token
 from dormouse_train.eval.sft import sft_heldout_loss
-from dormouse_train.config import ModelConfig
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.model.slots import SlotMemory
 from dormouse_train.train.gradclip import PerParamClip
@@ -87,14 +87,18 @@ def test_sft_bpb_divides_assistant_nats_by_assistant_bytes(tmp_path: Path) -> No
     """The journal's SFT BPB uses bytes per stream token, the loss is per assistant token."""
     from tokenizers import Tokenizer
 
-    tok = Tokenizer.from_file(str(Path(__file__).resolve().parents[2] / "app" / "tokenizer32k.json"))
+    tok = Tokenizer.from_file(
+        str(Path(__file__).resolve().parents[2] / "app" / "tokenizer32k.json")
+    )
     text = ("<|user|>" + "x" * 400 + "<|end|><|assistant|>Hi there.<|end|>") * 20
     ids = np.asarray(tok.encode(text).ids, dtype=np.uint16)
     stream = tmp_path / "heldout.bin"
     stream.write_bytes(ids.tobytes())
     bpt = len(text.encode()) / len(ids)
     stream.with_suffix(".bin.json").write_text(f'{{"bytes_per_token": {bpt}}}')
-    sb = SFTBin.from_tokenizer(stream, Path(__file__).resolve().parents[2] / "app" / "tokenizer32k.json")
+    sb = SFTBin.from_tokenizer(
+        stream, Path(__file__).resolve().parents[2] / "app" / "tokenizer32k.json"
+    )
     model = DormouseModel(
         ModelConfig(
             layers=1,
@@ -109,7 +113,7 @@ def test_sft_bpb_divides_assistant_nats_by_assistant_bytes(tmp_path: Path) -> No
     )
     loss = sft_heldout_loss(model, sb, batches=1, batch=2, seq_len=32, seed=0)
     reported = bpb(loss, heldout_bytes_per_token(stream, bpt))
-    x, y, mask = sb.eval_batch(0, 2, 32)
+    _x, y, mask = sb.eval_batch(0, 2, 32)
     supervised = y[mask.bool()]
     sup_bytes = sum(len(tok.decode([int(i)]).encode()) for i in supervised)
     correct = loss / math.log(2.0) / (sup_bytes / supervised.numel())

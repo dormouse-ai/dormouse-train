@@ -1,0 +1,194 @@
+{
+ "checkpoint": "runs/sft_agent_clean/ckpt.pt",
+ "model": "dormouse-027f6b85",
+ "step": 277,
+ "stop_text": "<|end|>",
+ "limit": 96,
+ "prompts": 30,
+ "stopped": 30,
+ "rate": 1.0,
+ "seconds": 1894.5,
+ "measured_at": "2026-12-10T16:26:53+0300",
+ "turns": [
+  {
+   "id": "rename-054",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 69
+  },
+  {
+   "id": "rename-036",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 64
+  },
+  {
+   "id": "json-016",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 43
+  },
+  {
+   "id": "rename-034",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 65
+  },
+  {
+   "id": "rename-006",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 67
+  },
+  {
+   "id": "sort-018",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 45
+  },
+  {
+   "id": "rename-028",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 65
+  },
+  {
+   "id": "rename-060",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 64
+  },
+  {
+   "id": "json-022",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 43
+  },
+  {
+   "id": "create-012",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 58
+  },
+  {
+   "id": "fix-006",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 44
+  },
+  {
+   "id": "fix-010",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 44
+  },
+  {
+   "id": "create-009",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 58
+  },
+  {
+   "id": "sort-019",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 45
+  },
+  {
+   "id": "json-024",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 43
+  },
+  {
+   "id": "json-002",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 43
+  },
+  {
+   "id": "sort-013",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 45
+  },
+  {
+   "id": "json-018",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 43
+  },
+  {
+   "id": "fix-012",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 44
+  },
+  {
+   "id": "create-006",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 58
+  },
+  {
+   "id": "shell-006",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 46
+  },
+  {
+   "id": "rename-045",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 64
+  },
+  {
+   "id": "fix-009",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 44
+  },
+  {
+   "id": "csv-018",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 46
+  },
+  {
+   "id": "shell-058",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 46
+  },
+  {
+   "id": "create-005",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 47
+  },
+  {
+   "id": "rename-015",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 64
+  },
+  {
+   "id": "rename-052",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 65
+  },
+  {
+   "id": "shell-051",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 46
+  },
+  {
+   "id": "shell-016",
+   "stopped_by": "model",
+   "finish_reason": "stop",
+   "completion_tokens": 46
+  }
+ ]
+}

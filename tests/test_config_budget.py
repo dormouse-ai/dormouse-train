@@ -7,7 +7,8 @@ the trainer's own: ``weight_bits_for`` is the gate, not a copy of it.
 A config whose external artifact is absent from this checkout (a gitignored corpus, a
 ``/mnt`` shard, a tokenizer, a checkpoint) is skipped with the reason; that is an
 environment gap, not a budget failure. ``train3b`` alone is a 7 s meta build, so a full
-run of the eleven cap-bearing configs is about half a minute.
+run of the twelve cap-bearing shipped configs is about half a minute. ``configs/archive/``
+is the retired surface and is never scanned.
 """
 
 from __future__ import annotations
@@ -25,7 +26,9 @@ from dormouse_train.model.bits import buckets_of, file_size_mb, weight_bits_for
 from dormouse_train.model.model import DormouseModel
 
 ROOT = Path(__file__).resolve().parents[1]
+#: The shipped surface only: `glob`, not `rglob`, so `configs/archive/` is never scanned.
 CONFIGS = sorted((ROOT / "configs").glob("*.toml"))
+ARCHIVE = ROOT / "configs" / "archive"
 
 #: A config with no declared cap is not a budgeted design; it is not this test's business.
 BUDGETED = [
@@ -37,12 +40,14 @@ BUDGETED = [
 #: A config that refuses at load cannot be sized, so its budget is a recorded gap, never a
 #: silent skip. Every entry names the refusal; a new one without an entry fails the suite.
 UNBUDGETED: dict[str, str] = {
-    "model19b.toml": "cuda_graph needs moe_dispatch='capacity'",
+    "archive/model19b.toml": "cuda_graph needs moe_dispatch='capacity'",
 }
 
 #: Only these mean "an external artifact is absent from this checkout".
 SKIPPABLE = (OSError, ValueError, LoudError)
-BUDGETED = [path for path in BUDGETED if path.name not in UNBUDGETED]
+BUDGETED = [
+    path for path in BUDGETED if path.relative_to(ROOT / "configs").as_posix() not in UNBUDGETED
+]
 
 #: Module-scoped lazy build: a real model is built once per config and never at collection.
 _SIZES: dict[Path, float] = {}
@@ -117,3 +122,42 @@ def test_every_unbudgeted_config_is_refused_for_the_recorded_reason() -> None:
         assert path.exists(), name
         with pytest.raises(LoudError, match=reason):
             load_config(path)
+
+
+def test_the_archive_is_not_scanned() -> None:
+    archived = sorted(ARCHIVE.glob("*.toml"))
+    assert archived, "the archive is empty; the shipped-surface split would be vacuous"
+    assert not set(CONFIGS) & set(archived)
+
+
+#: The paths a config must be able to open before its first step.
+PATH_KEYS = ("train", "heldout", "tokenizer", "replay", "base_heldout")
+
+
+def _mount_absent(target: Path) -> bool:
+    """An absolute path under a top-level mount that this machine does not have."""
+    if not target.is_absolute() or len(target.parts) < 3:
+        return False
+    return not (Path(target.anchor) / target.parts[1]).exists()
+
+
+@pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+    """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+    data = tomllib.loads(path.read_text())["data"]
+    absent = []
+    for key in PATH_KEYS:
+        value = data.get(key)
+        if not isinstance(value, str):
+            continue
+        target = Path(value)
+        target = target if target.is_absolute() else ROOT / target
+        if not target.is_file():
+            absent.append((f"{key}={value}", target))
+    if not absent:
+        return
+    drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+    assert not drift, (
+        f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+    )
+    pytest.skip(f"{path.name}: external mount absent: " + "; ".join(n for n, _ in absent))

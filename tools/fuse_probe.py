@@ -4,7 +4,7 @@ The step is one `train_step`/`GraphStep.step`; the question is whether wall time
 dispatched kernel-by-kernel from python (eager) or replayed as one graph, and how
 many device kernels either arm still issues.
 
-    python tools/fuse_probe.py --config configs/fuse_small.toml --mode eager
+    python tools/fuse_probe.py --config configs/archive/fuse_small.toml --mode eager
 
 Prints one json line (and `--out` a file): ms/step, tokens/s, achieved TFLOP/s
 (the honest "fraction of the card" with other tenants on it), kernel launches per

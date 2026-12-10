@@ -1,6 +1,6 @@
 """Three arms of one production step: eager, fixed-shape eager, captured.
 
-    python tools/graph_arms.py --config configs/graph_arms.toml --steps 500
+    python tools/graph_arms.py --config configs/archive/graph_arms.toml --steps 500
 
 G0 is the step as it was: a `torch.isfinite(...).all()` per parameter, so one device
 sync per parameter before the clip. G1 is the same path with those checks stacked

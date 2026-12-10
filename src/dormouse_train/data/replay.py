@@ -3,8 +3,11 @@
 Fine-tuning on the assistant objective alone moves the model away from the language the
 base was pretrained on. Replay of a small share of the base distribution is the measured
 repair: 1% of the base data cut forgetting 27.7% (arXiv 2610.09835), and self-generated
-replay nearly eliminates it (arXiv 2605.26097). The replay rows are masked unsupervised:
-they teach the language, not the dialect.
+replay nearly eliminates it (arXiv 2605.26097). The replay rows are supervised with a
+plain next-token loss, exactly as pretraining was: their mask is all ones, so they enter
+the same mean and the same denominator as the assistant targets. Zeroing it instead (the
+first version) left the loss with no term for them at all, and the configured share was
+just a smaller SFT batch.
 
 The share is a quota, not a Bernoulli draw: `floor(batch * fraction + u)` with `u` a
 per-window uniform, so a 128-row batch draws 12 or 13 rows (9.4% or 10.2%) and the
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import numpy as np
 import torch
+from dormouse_core.counters import Counters
 
 from .bin import TokenBin
 from .sft import SFTBin
@@ -30,8 +34,8 @@ def replay_rows(batch: int, fraction: float, rng: np.random.Generator) -> np.nda
     """Indices of the rows drawn from the replay stream for one window."""
     if batch <= 0:
         raise ValueError(f"batch must be > 0, got {batch}")
-    if not 0.0 <= fraction < 1.0:
-        raise ValueError(f"replay fraction must be in [0, 1), got {fraction}")
+    if not 0.0 <= fraction <= 1.0:
+        raise ValueError(f"replay fraction must be in [0, 1], got {fraction}")
     if fraction == 0.0:
         return np.empty(0, dtype=np.int64)
     count = int(batch * fraction + float(rng.random()))
@@ -41,17 +45,26 @@ def replay_rows(batch: int, fraction: float, rng: np.random.Generator) -> np.nda
 
 
 class ReplayMix:
-    """An SFT stream whose batch mixes in a share of pretraining rows, masked out."""
+    """An SFT stream whose batch mixes in a share of supervised pretraining rows."""
 
-    def __init__(self, primary: SFTBin, replay: TokenBin, fraction: float) -> None:
-        if not 0.0 < fraction < 1.0:
+    def __init__(
+        self,
+        primary: SFTBin,
+        replay: TokenBin,
+        fraction: float,
+        *,
+        counters: Counters | None = None,
+    ) -> None:
+        if not 0.0 < fraction <= 1.0:
             raise ValueError(
-                f"replay_fraction={fraction} must be in (0, 1): 0 builds no mix and 1 "
-                "would train on no assistant tokens"
+                f"replay_fraction={fraction} must be in (0, 1]: 0 builds no mix, and 1 "
+                "is a pure base-text step, which belongs in a pretrain config"
             )
         self.primary = primary
         self.replay = replay
         self.fraction = float(fraction)
+        #: The proof that the replay share was counted, not merely drawn.
+        self.counters = counters
 
     def __len__(self) -> int:
         """How many tokens the SFT stream holds; the replay stream is not counted."""
@@ -72,6 +85,12 @@ class ReplayMix:
             rx, ry = self.replay.batch(step, int(rows.size), seq_len, seed)
             x[rows] = rx
             y[rows] = ry
-            #: Replay teaches the base language; the assistant loss must not score it.
-            mask[rows] = 0
+            #: All ones: the replay targets are scored as base text, so the loss has a
+            #: term for them and the assistant mask still zeroes the SFT prompts.
+            mask[rows] = 1
+            if self.counters is not None:
+                #: `replay_loss_mass` is the mass the loss divides by that came from these
+                #: rows: the counter moves only when the gradient does.
+                self.counters.count("replay_rows", int(rows.size))
+                self.counters.count("replay_loss_mass", int(rows.size) * seq_len)
         return x, y, mask

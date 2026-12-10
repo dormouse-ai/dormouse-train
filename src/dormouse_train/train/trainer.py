@@ -439,11 +439,13 @@ class Trainer:
                     train_bin,
                     TokenBin(config.data.replay, config.data.dtype),
                     config.data.replay_fraction,
+                    counters=counters,
                 )
             counters.enable(
                 "sft_mask",
                 counter="sft_tokens",
-                why="the loss covers assistant turns only",
+                why="the loss is the mean over scored targets: assistant turns, plus the "
+                "replay rows when the mix is on",
             )
         else:
             train_bin = TokenBin(config.data.train, config.data.dtype)

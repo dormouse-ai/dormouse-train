@@ -314,7 +314,7 @@ def test_accumulation_matches_one_large_batch() -> None:
 
 def test_recipe_config_is_the_adana_recipe() -> None:
     root = Path(__file__).resolve().parent.parent
-    config = load_config(root / "configs" / "train_100m_adana_recipe.toml")
+    config = load_config(root / "configs" / "archive" / "train_100m_adana_recipe.toml")
     train = config.train
     assert (train.batch, train.accum) == (2, 4)
     assert (train.warmup, train.warmup_start) == (0.02, 0.01)

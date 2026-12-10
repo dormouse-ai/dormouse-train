@@ -4,7 +4,7 @@ Verdict: **defer**. Do not add a JEPA objective to the 2B-token run as it stands
 measurement shows that a latent-prediction objective reaches the same loss with fewer tokens. The
 one applicable variant is cheap enough to test, so the answer is "run the kill test", not "never".
 
-The model in question: 17,783,999 parameters (measured by instantiating `configs/diag_scan.toml`),
+The model in question: 17,783,999 parameters (measured by instantiating `configs/archive/diag_scan.toml`),
 3 blocks (2 KDA + 1 GQA) looped 8 times, d_model 768, vocab 32768, batch 1, seq 2048, 16 GB card,
 8.4 GB in use.
 
@@ -138,7 +138,7 @@ when samples are scarce, and convergence at large P. A miss at 100M tokens is th
 for 2B, while a hit at 100M would still need confirmation at 1B.
 **Cheapest experiment.** Two arms, three seeds, 100M tokens each.
 
-- A: `configs/diag_scan.toml`, unchanged (NTP control).
+- A: `configs/archive/diag_scan.toml`, unchanged (NTP control).
 - B: same, plus a NextLat head: 2-layer MLP 768 wide, d = 1, lambda_next = 1.0, lambda_KL = 1.0,
   stop-gradient on the target, predictor dropped at inference. No EMA, no paired views, no batch
   statistic.

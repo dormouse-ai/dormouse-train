@@ -1,6 +1,6 @@
 """Print a model's parameter bill, packed file budget and per-step shape without allocating it.
 
-    python tools/plan_model.py --config configs/model19b.toml
+    python tools/plan_model.py --config configs/archive/model19b.toml
 
 The model is built on the `meta` device: shapes and module classes are real, storage is
 not. That is what lets a 19B config be planned on a 16 GB card. Active parameters are the

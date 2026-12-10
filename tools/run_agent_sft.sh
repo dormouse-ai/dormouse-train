@@ -27,22 +27,71 @@ esac
 DEMO=$OUT/demo
 
 DRY_RUN=0
-if [ "${1:-}" = "--dry-run" ]; then DRY_RUN=1; fi
+DEVICE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1 ;;
+    --device)
+      DEVICE="${2:?--device needs a value}"
+      shift
+      ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+# The card is the fast path and the default; --device cpu is the demo path while the
+# pretrain job holds it. Resolved from the installed torch, not from a hardcoded flag:
+# the old literal `--device cpu` made a CPU-only script out of a CUDA machine.
+if [ -z "$DEVICE" ]; then
+  if $PY -c 'import sys, torch; sys.exit(0 if torch.cuda.is_available() else 1)'; then
+    DEVICE=cuda
+  else
+    DEVICE=cpu
+  fi
+fi
+
+# Two config fields are CUDA-only, and a CPU run does not fail cleanly on either: the
+# bf16 master is refused at build, and nvfp4 aborts at the first `counters.check()`
+# with `MissingReport: lowbit`. Refuse here, by name, instead of editing the config.
+if [ "$DEVICE" = cpu ]; then
+  if ! $PY - "$CONFIG" <<'PY'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as handle:
+    config = tomllib.load(handle)
+lowbit = config.get("model", {}).get("lowbit_mode", "off")
+shadow = config.get("train", {}).get("shadow_dtype", "fp32")
+bad = []
+if lowbit != "off":
+    bad.append(f"model.lowbit_mode={lowbit!r} (the lowbit counters never report on CPU)")
+if shadow == "bf16":
+    bad.append(f"train.shadow_dtype={shadow!r} (the trainer needs CUDA for a bf16 master)")
+if bad:
+    print("refusing a CPU run: " + "; ".join(bad), file=sys.stderr)
+    print("run with --device cuda, or set both fields for CPU: lowbit_mode='off', shadow_dtype='fp32'", file=sys.stderr)
+    sys.exit(3)
+PY
+  then
+    exit 3
+  fi
+fi
 
 if [ "$DRY_RUN" = 1 ]; then
   cat <<EOF
-dry-run in $(pwd); no plan, no eval, no training, no CUDA work:
+dry-run in $(pwd); device=$DEVICE; no plan, no eval, no training, no CUDA work:
   $PY -m dormouse_train.cli plan --config $CONFIG
-  $PY tools/agentic/evaluate.py --config $CONFIG --checkpoint $BASE --label base --split heldout --limit 3 --max-steps 4 --max-new 192 --device cpu --out $DEMO/base
-  $PY -m dormouse_train.cli train --config $CONFIG --device cpu
-  $PY tools/agentic/evaluate.py --config $CONFIG --checkpoint $OUT/ckpt.pt --label sft --split heldout --limit 3 --max-steps 4 --max-new 192 --device cpu --out $DEMO/sft
+  $PY tools/agentic/evaluate.py --config $CONFIG --checkpoint $BASE --label base --split heldout --limit 3 --max-steps 4 --max-new 192 --device $DEVICE --out $DEMO/base
+  $PY -m dormouse_train.cli train --config $CONFIG --device $DEVICE
+  $PY tools/agentic/evaluate.py --config $CONFIG --checkpoint $OUT/ckpt.pt --label sft --split heldout --limit 3 --max-steps 4 --max-new 192 --device $DEVICE --out $DEMO/sft
   summarise -> $DEMO/demo_report.json
-the real run refuses first while PID 1905152 lives (exit 1)
+the real run refuses first while PID 1905152 lives, for a cuda run only (exit 1)
 EOF
   exit 0
 fi
 
-if kill -0 1905152 2>/dev/null; then
+if [ "$DEVICE" = cuda ] && kill -0 1905152 2>/dev/null; then
   echo "refusing: PID 1905152 still holds the card" >&2
   exit 1
 fi
@@ -54,14 +103,14 @@ $PY -m dormouse_train.cli plan --config "$CONFIG"
 
 # The correction head is zero (or absent) at step 0, so the base must score like the base.
 $PY tools/agentic/evaluate.py --config "$CONFIG" --checkpoint "$BASE" \
-  --label base --split heldout --limit 3 --max-steps 4 --max-new 192 --device cpu \
+  --label base --split heldout --limit 3 --max-steps 4 --max-new 192 --device "$DEVICE" \
   --out "$DEMO/base"
 
-$PY -m dormouse_train.cli train --config "$CONFIG" --device cpu
+$PY -m dormouse_train.cli train --config "$CONFIG" --device "$DEVICE"
 
 # The three-task agent eval: resolved, valid calls, and how each episode stopped.
 $PY tools/agentic/evaluate.py --config "$CONFIG" --checkpoint "$OUT/ckpt.pt" \
-  --label sft --split heldout --limit 3 --max-steps 4 --max-new 192 --device cpu \
+  --label sft --split heldout --limit 3 --max-steps 4 --max-new 192 --device "$DEVICE" \
   --out "$DEMO/sft"
 
 $PY - "$DEMO" "$CONFIG" "$BASE" "$OUT" "$head" "$dirty" <<'EOF'

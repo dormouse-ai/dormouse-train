@@ -5,7 +5,7 @@ the prompt and compares the final `answer:` line, with the trace exact match rep
 beside it: a model can carry every column and still miss the last digit, and the two
 numbers say different things.
 
-    python tools/arith_exact.py --config configs/virtual_vs_real_v.toml \
+    python tools/arith_exact.py --config configs/archive/virtual_vs_real_v.toml \
         --ckpt runs/virtual_vs_real/v/ckpt.pt --tasks 200 --max-width 3
 """
 

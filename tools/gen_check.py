@@ -4,7 +4,7 @@ Runs on CPU so it can read a checkpoint while the trainer owns the card. Exits 1
 the mean repetition crosses the guard, which is the signal to stop a broken run early
 rather than finish it.
 
-    python tools/gen_check.py --config configs/sft_chat_v4.toml \
+    python tools/gen_check.py --config configs/archive/sft_chat_v4.toml \
         --checkpoint runs/sft_chat_v4/ckpt.pt --out runs/sft_chat_v4/gen_125.json
 """
 

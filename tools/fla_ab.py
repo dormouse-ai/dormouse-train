@@ -44,7 +44,7 @@ SEEDS = (7, 17, 27)
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
     """Read the run's knobs."""
     parser = argparse.ArgumentParser(prog="fla_ab")
-    parser.add_argument("--config", type=Path, default=Path("configs/train_100m_v2_kda_gqa.toml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/archive/train_100m_v2_kda_gqa.toml"))
     parser.add_argument("--steps", type=int, default=200)
     parser.add_argument("--batch", type=int, default=1)
     parser.add_argument("--eval-batches", type=int, default=32)

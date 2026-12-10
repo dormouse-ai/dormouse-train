@@ -8,8 +8,8 @@ Both numbers come from the executed graph, not from a formula:
 * `usage` loads a checkpoint, runs held-out batches and turns the per-block hit buffers
   into entropy. Entropy near zero is a collapsed address space, not a routing choice.
 
-    python tools/memory_ffn_measure.py flops --config configs/mem_arm_m.toml
-    python tools/memory_ffn_measure.py usage --config configs/mem_arm_m.toml \
+    python tools/memory_ffn_measure.py flops --config configs/archive/mem_arm_m.toml
+    python tools/memory_ffn_measure.py usage --config configs/archive/mem_arm_m.toml \
         --checkpoint runs/memory_ffn/arm_m/ckpt.pt
 
 `PYTHONPATH=src:../core/src:../dormouse-kernels/src` is required, as for the trainer.

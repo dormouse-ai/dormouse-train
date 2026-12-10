@@ -44,7 +44,7 @@ BIN = Path("/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bi
 HELD = Path("/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin")
 OUT = ROOT / "runs/retrieval"
 BASE = ROOT / "runs/long256k/niah_sft.pt"
-CONFIG = ROOT / "configs/long256k_eval_3l.toml"
+CONFIG = ROOT / "configs/archive/long256k_eval_3l.toml"
 MARGIN = 8
 BITS = (2, 4, 8)
 

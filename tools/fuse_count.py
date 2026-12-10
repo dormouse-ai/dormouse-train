@@ -9,7 +9,7 @@ is meant to delete).
 `--layers 1` and `--layers 2` on the same config differ by exactly one block pass, so
 the delta is per block-pass with no attribution guesswork.
 
-    python tools/fuse_count.py --config configs/train_100m_tsct.toml --layers 1
+    python tools/fuse_count.py --config configs/archive/train_100m_tsct.toml --layers 1
 """
 
 from __future__ import annotations

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import signal
+from pathlib import Path
 
 from dormouse_train.train.stopflag import Flag, armed
 
@@ -32,13 +33,27 @@ def test_an_unset_flag_names_none() -> None:
     assert Flag().name() == "none"
 
 
-def test_the_trainer_owns_a_flag_and_checks_it() -> None:
-    """The mechanism must be wired, not just available."""
-    import inspect
+def test_the_trainer_stops_at_the_next_boundary_and_saves_it(tmp_path: Path) -> None:
+    """A raised flag must end in a checkpoint and a `stop` journal line, not a hard kill."""
+    from dormouse_core.journal import Journal
+    from test_trainer import tiny_config
 
-    from dormouse_train.train import trainer as trainer_module
+    from dormouse_train.train.checkpoint import load
+    from dormouse_train.train.trainer import Trainer
 
-    source = inspect.getsource(trainer_module)
-    assert "self.stop = _StopFlag()" in source
-    assert "if self.stop.set:" in source
-    assert 'journal.write("stop"' in source
+    config = tiny_config(tmp_path, name="stop", steps=3)
+    trainer = Trainer(config, steps=3, device="cpu")
+    assert trainer.stop.set is False, "a run must start unstopped"
+    trainer.stop.request(signal.SIGTERM.value)
+    trainer.run()
+
+    records = Journal.open(config.train.out / "run.jsonl").records
+    stops = [record for record in records if record["kind"] == "stop"]
+    assert len(stops) == 1
+    assert stops[0]["step"] == 0, "the flag was only read after the step's work"
+    assert stops[0]["signal"] == "SIGTERM"
+    assert stops[0]["saved"] is True
+    assert load(config.train.out / "ckpt.pt").step == 0
+    assert not [record for record in records if record["kind"] == "step"], (
+        "the loop trained through the raised flag"
+    )

@@ -72,7 +72,7 @@ def example(tok, buf, rng, total, depth, word):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default=str(ROOT / "configs/long256k_eval_3l.toml"))
+    ap.add_argument("--config", default=str(ROOT / "configs/archive/long256k_eval_3l.toml"))
     ap.add_argument("--ckpt", default=str(ROOT / "runs/long256k/niah_sft.pt"))
     ap.add_argument("--lengths", default="2048,32768,262144")
     ap.add_argument("--depths", default="0.05,0.25,0.5,0.9")

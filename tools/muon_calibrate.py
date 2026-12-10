@@ -26,7 +26,7 @@ from dormouse_train.model.model import DormouseModel
 from dormouse_train.optim.muon import Muon, route
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_CONFIG = ROOT / "configs" / "train_100m_muon.toml"
+DEFAULT_CONFIG = ROOT / "configs" / "archive" / "train_100m_muon.toml"
 
 #: The acceptance band from the task: Muon's step RMS within 10% of AdamW's.
 TOLERANCE = 0.10

@@ -6,7 +6,7 @@ checkpoint with a power iteration over Jacobian-vector products, so the number i
 property of the trained model, not of a guess about it.
 
     python tools/jacobian_norm.py --ckpt runs/tsct_scratch/ckpt.pt \
-        --config configs/train_100m_tsct.toml --tokens 512 --iters 8
+        --config configs/archive/train_100m_tsct.toml --tokens 512 --iters 8
 """
 
 from __future__ import annotations

@@ -15,7 +15,7 @@ The accounting is deliberately conservative:
 * norms, gates and biases stay at 16 bits;
 * `scale_overhead` covers per-group fp16 scales and container headers.
 
-    python -m dormouse_train.model.bits configs/train_100m_tsct.toml
+    python -m dormouse_train.model.bits configs/archive/train_100m_tsct.toml
 """
 
 from __future__ import annotations

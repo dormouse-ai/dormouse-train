@@ -12,7 +12,7 @@ same text; a comparison is only worth reading when the prompts are identical.
 
     python tools/bench.py prepare --out data/bench
     python tools/bench.py run --ckpt runs/tsct_scratch/ckpt.pt \
-        --config configs/train_100m_tsct.toml --suite data/bench --limit 200
+        --config configs/archive/train_100m_tsct.toml --suite data/bench --limit 200
 """
 
 from __future__ import annotations
