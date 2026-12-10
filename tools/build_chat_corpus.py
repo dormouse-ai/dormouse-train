@@ -171,7 +171,7 @@ def _model_id(base_url: str) -> str:
         with urllib.request.urlopen(f"{base_url}/models", timeout=10) as response:
             payload = json.load(response)
     except (urllib.error.URLError, OSError) as error:
-        raise SystemExit(f"teacher {base_url} is not reachable: {error}")
+        raise SystemExit(f"teacher {base_url} is not reachable: {error}") from error
     models = payload.get("data") or payload.get("models") or []
     if not models:
         raise SystemExit(f"teacher {base_url} lists no model")
@@ -207,13 +207,13 @@ def _ask(base_url: str, model: str, user: str, timeout: float) -> str:
             payload = json.load(response)
     except urllib.error.HTTPError as error:
         detail = error.read().decode(errors="replace")[:500]
-        raise SystemExit(f"teacher refused {user!r}: HTTP {error.code} {detail}")
+        raise SystemExit(f"teacher refused {user!r}: HTTP {error.code} {detail}") from error
     except (urllib.error.URLError, OSError) as error:
-        raise SystemExit(f"teacher {base_url} failed on {user!r}: {error}")
+        raise SystemExit(f"teacher {base_url} failed on {user!r}: {error}") from error
     try:
         text = payload["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as error:
-        raise SystemExit(f"teacher returned no message for {user!r}: {error}")
+        raise SystemExit(f"teacher returned no message for {user!r}: {error}") from error
     if not isinstance(text, str) or not text.strip():
         raise SystemExit(f"teacher returned an empty reply for {user!r}")
     return text.strip()
@@ -539,7 +539,6 @@ optimizer = "adamw8bit"
     print(f"config {config}", flush=True)
 
 
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--teacher", default="http://127.0.0.1:8092/v1")
@@ -551,7 +550,9 @@ def main() -> None:
     parser.add_argument("--chat-epochs", type=int, default=10)
     parser.add_argument("--batch", type=int, default=4)
     parser.add_argument("--mix-out", type=Path, default=ROOT / "data-chat-distil" / "mixed")
-    parser.add_argument("--config", type=Path, default=ROOT / "runs" / "chat_distil" / "config.toml")
+    parser.add_argument(
+        "--config", type=Path, default=ROOT / "runs" / "chat_distil" / "config.toml"
+    )
     args = parser.parse_args()
 
     tokenizer = Tokenizer.from_file(str(TOKENIZER))

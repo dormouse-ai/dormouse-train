@@ -130,6 +130,10 @@ PARAM_LITERAL = re.compile(r"\b1?\d{1,3},\d{3},\d{3}\b|\b\d{2,3},\d{3},\d{3}\b")
 #: Every comma-grouped count is either a measured number with its file, or retired.
 KNOWN_MEASURED = {
     "191,351,292": "research/ROUTER-INERT.md",
+    # Not a parameter count: the SFT step budget, 734,134 tokens x 20 epochs. The scan
+    # cannot tell a token budget from a weight count, so it is named here with its
+    # derivation in the config header.
+    "14,680,064": "configs/sft_posttrain.toml",
     "169,878,605": "research/ROUTER-INERT.md",
     "84,934,689": "research/ROUTER-INERT.md",
     "17,160,879": "research/ROUTER-INERT.md",

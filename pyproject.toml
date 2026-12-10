@@ -70,6 +70,10 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 [tool.ruff.lint.per-file-ignores]
 # Greek letters are the equation's notation, not prose typos.
 "src/dormouse_train/model/kda.py" = ["RUF002"]
+# These two quote the model's own Russian output and hold Russian prompts. The
+# Cyrillic letters are the data, not a typo for Latin ones.
+"tools/chat_eval.py" = ["RUF002"]
+"tools/build_chat_corpus.py" = ["RUF001"]
 # The script inserts the sibling checkouts into sys.path before importing the package, so
 # its imports cannot sit at the top of the file.
 "tools/depth_reason.py" = ["E402"]

@@ -34,11 +34,10 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tools" / "agentic"))
 
-from evaluate import SYSTEM, AgentSession  # noqa: E402
-from protocol import serialize_tool_call  # noqa: E402
-
 from build_chat_corpus import CHAT_SYSTEM  # noqa: E402
 from chat_checks import extract_code, parses, sorts  # noqa: E402
+from evaluate import SYSTEM, AgentSession  # noqa: E402
+from protocol import serialize_tool_call  # noqa: E402
 
 from dormouse_train.config_load import load_config  # noqa: E402
 from dormouse_train.data.sft import render_chat  # noqa: E402
@@ -199,9 +198,9 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     duplicate_grams = sum(repetition_counts(row["ids"])[0] for row in judged)
     grams = sum(repetition_counts(row["ids"])[1] for row in judged)
     duplicate = duplicate_completion_rate([row["ids"] for row in rows])
-    code_rows = [row for row in rows if row["check"]]
-    sort_rows = [row for row in rows if row["parsed_sorts"] is not None]
-    agreements = [row["agreement"] for row in rows if row["agreement"] is not None]
+    code_rows = [row for row in rows if row.get("check")]
+    sort_rows = [row for row in rows if row.get("parsed_sorts") is not None]
+    agreements = [row["agreement"] for row in rows if row.get("agreement") is not None]
     return {
         "prompts": len(rows),
         "stop_rate": _rate(sum(row["stopped"] for row in rows), len(rows)),
@@ -209,11 +208,9 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "duplicate_completion_rate": None if duplicate is None else round(duplicate, 4),
         "repetition_rate_16": _rate(duplicate_grams, grams),
         "any_repeat_rate": _rate(sum(row["repeated16"] for row in judged), len(judged)),
-        "exact_match": _rate(sum(row["exact"] for row in rows), len(rows)),
-        "token_agreement": (
-            round(statistics.fmean(agreements), 4) if agreements else None
-        ),
-        "parses": _rate(sum(row["parses"] for row in rows), len(rows)),
+        "exact_match": _rate(sum(1 for row in rows if row.get("exact")), len(rows)),
+        "token_agreement": (round(statistics.fmean(agreements), 4) if agreements else None),
+        "parses": _rate(sum(1 for row in rows if row.get("parses")), len(rows)),
         "parses_code": _rate(sum(row["parses"] for row in code_rows), len(code_rows)),
         "sorts": _rate(sum(row["parsed_sorts"] for row in sort_rows), len(sort_rows)),
         #: An empty set has no median. 0.0 would claim every reply was zero tokens; a
@@ -275,9 +272,7 @@ def main() -> None:
         message = row["messages"]
         #: The first user turn, not the first message: a corpus row may open with the
         #: system turn, and scoring the system text as the question measures nothing.
-        user = next(
-            (m["content"] for m in message if str(m.get("role")) == "user"), ""
-        )
+        user = next((m["content"] for m in message if str(m.get("role")) == "user"), "")
         teacher = row.get("teacher") or next(
             (m["content"] for m in message if str(m.get("role")) == "assistant"), None
         )

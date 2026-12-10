@@ -172,6 +172,14 @@ class DecodeSession:
         self.graph: torch.cuda.CUDAGraph | None = None
         self.every = max(int(config.loop_gqa_every), 1)
         self.logits: torch.Tensor | None = None
+        #: The KDA kernel tiles the window, so a prefill whose length is not a whole
+        #: number of these runs the tiled prefix and steps the rest. All KDA blocks are
+        #: built from one `kda_chunk`; the first one names it.
+        self.tile = 1
+        for block in cast(Any, model.blocks):
+            if isinstance(block.attn, KDA):
+                self.tile = max(int(block.attn.chunk), 1)
+                break
 
     # ------------------------------------------------------------------ pieces
     def _kda_step(self, kda: KDA, x: torch.Tensor, st: _KDAState) -> torch.Tensor:
@@ -334,11 +342,24 @@ class DecodeSession:
 
     @torch.no_grad()
     def prefill(self, ids: torch.Tensor, on_pass: Any = None) -> torch.Tensor:
-        """Run the prompt once and leave every state at the last position."""
+        """Run the prompt and leave every state at the last real position.
+
+        The KDA kernel tiles the window: a length that is not a whole number of chunks
+        is run as the largest tiled prefix plus one exact recurrence step per leftover
+        token. Right-padding the window instead would feed the pad id through the
+        recurrence. The logits at the real positions are causal-invariant, but the
+        carried `S` would summarise pad tokens the user never wrote, so the next
+        token would be read from a state that saw sixty fake positions.
+        """
         if ids.shape[1] > self.max_seq:
             raise LoudError(
                 f"prefill of {ids.shape[1]} exceeds max_seq={self.max_seq}",
                 "shorten the prompt or build the session with the window it needs",
+            )
+        if ids.shape[1] < 1:
+            raise LoudError(
+                "prefill of an empty prompt has no position to read",
+                "pass at least one token",
             )
         for row in self.states:
             for st in row:
@@ -348,6 +369,22 @@ class DecodeSession:
                 else:
                     st.S.zero_()
                     st.conv.zero_()
+        self.pos.zero_()
+        seq = ids.shape[1]
+        head = (seq // self.tile) * self.tile
+        pieces: list[torch.Tensor] = []
+        if head:
+            pieces.append(self._prefill_window(ids[:, :head], on_pass))
+            self.pos.fill_(head)
+            self.token.copy_(pieces[-1][:, -1].argmax(-1).view(self.batch, 1))
+        for index in range(head, seq):
+            self.token.copy_(ids[:, index : index + 1])
+            pieces.append(self._step())
+            self.pos.add_(1)
+        return torch.cat(pieces, dim=1)
+
+    def _prefill_window(self, ids: torch.Tensor, on_pass: Any) -> torch.Tensor:
+        """One chunked forward over a window whose length tiles the KDA chunk."""
         model = self.model
         seq = ids.shape[1]
         h = model.embed(ids)
@@ -391,13 +428,7 @@ class DecodeSession:
                     on_pass(index, h)
         h = model._tail(h)
         model._aux = []
-        logits = model.head(h)
-        #: The next token is written at the first free slot. Prefill has consumed
-        #: positions 0..seq-1, so `pos` is the *next* index, not the last one; keeping
-        #: it at `seq - 1` overwrote the prompt's last key with the sampled token.
-        self.pos.fill_(seq)
-        self.token.copy_(logits[:, -1].argmax(-1).view(self.batch, 1))
-        return cast(torch.Tensor, logits)
+        return cast(torch.Tensor, model.head(h))
 
     def _block_prefill(self, block: Any, x: torch.Tensor, st: Any, seq: int) -> torch.Tensor:
         """`Block.run` over the prompt, filling the state the step will carry."""
