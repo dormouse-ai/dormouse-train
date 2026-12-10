@@ -103,3 +103,29 @@ def test_every_field_has_a_parser() -> None:
         field.name for field in dataclasses.fields(ModelConfig) if f"{field.name}=" not in source
     )
     assert not missing, f"ModelConfig fields with no parser: {missing}"
+
+
+def test_a_model_smaller_than_its_tokenizer_is_refused(tmp_path) -> None:
+    """A corpus the model cannot index dies on the first embedding lookup.
+
+    The adapter config kept vocab 32768 while the merged corpus carried ids up to 32772,
+    so the first batch would have raised an index error instead of a config refusal.
+    """
+    import dataclasses
+    import json
+
+    from dormouse_train.config_load import load_config
+    from dormouse_train.config_validate import validate
+
+    tokenizer = tmp_path / "special.json"
+    tokenizer.write_text(
+        json.dumps({"model": {"vocab": {"a": 0}}, "added_tokens": [{"id": 40000, "content": "<x>"}]})
+    )
+    config = load_config("configs/sft_format.toml")
+    config = dataclasses.replace(
+        config,
+        data=dataclasses.replace(config.data, tokenizer=tokenizer),
+        model=dataclasses.replace(config.model, vocab=32768),
+    )
+    with pytest.raises(ValueError, match="cannot index"):
+        validate(config)

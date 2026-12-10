@@ -202,17 +202,27 @@ def load(path: str | Path) -> Checkpoint:
             f"no checkpoint at {source}",
             "train first, or pass the path the run wrote",
         )
+    if source.stat().st_size == 0:
+        raise LoudError(
+            f"checkpoint {source} is empty (0 bytes)",
+            "restore it from a copy; an empty file cannot be resumed",
+        )
     #: `weights_only=True` refuses pickled classes, so a shared checkpoint cannot execute
     #: code on load; the payload holds only tensors and primitives. A version-1 file
     #: stores `Path` objects and fails here, which is reported as a migration, not as a
     #: pickle traceback.
     try:
         raw = cast(dict[str, Any], torch.load(source, map_location="cpu", weights_only=True))
-    except (pickle.UnpicklingError, RuntimeError) as exc:
+    except pickle.UnpicklingError as exc:
         raise LoudError(
             f"checkpoint {source} stores python objects (version 1 payload)",
             "convert it with tools/migrate_checkpoint.py, or retrain: the safe loader "
             "refuses pickled classes on purpose",
+        ) from exc
+    except (EOFError, OSError, RuntimeError) as exc:
+        raise LoudError(
+            f"checkpoint {source} is corrupt or unreadable: {exc}",
+            "restore it from a copy; a truncated or damaged file cannot be resumed",
         ) from exc
     version = raw.get("version")
     if version != VERSION:

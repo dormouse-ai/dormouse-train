@@ -44,6 +44,13 @@ _RESUME_KEYS = (
     ("train", "min_lr_ratio"),
     ("train", "grad_clip"),
     ("model", "seq_len"),
+    #: The vocabulary and the correction head decide the tied table's shape. A 32768
+    #: config resumed a 32773 checkpoint past this check and died later inside a raw
+    #: `load_state_dict`, and two checkpoints differing only in the head's width were
+    #: accepted and failed only at the head.
+    ("model", "vocab"),
+    ("model", "format_rank"),
+    ("model", "format_vocab"),
     #: The stack's shape. A resume rebuilds the model from this config, so a different
     #: layer count, width, head split or attention pattern would silently load a
     #: checkpoint into a differently shaped tree. The self-modification loop changes

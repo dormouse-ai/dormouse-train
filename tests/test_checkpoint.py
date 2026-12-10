@@ -131,6 +131,27 @@ def test_missing_checkpoint_is_refused(tmp_path: Path) -> None:
         load(tmp_path / "absent.pt")
 
 
+def test_an_empty_checkpoint_is_refused_by_name(tmp_path: Path) -> None:
+    path = tmp_path / "empty.pt"
+    path.write_bytes(b"")
+    with pytest.raises(LoudError, match=rf"{path} is empty"):
+        load(path)
+
+
+def test_a_truncated_checkpoint_is_corruption_not_a_version_one_file(tmp_path: Path) -> None:
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    path = save(
+        tmp_path / "ckpt.pt", model=model, optimizer=optimizer, step=3, config=tiny_config(tmp_path)
+    )
+    size = path.stat().st_size
+    with path.open("r+b") as handle:
+        handle.truncate(int(size * 0.6))
+    with pytest.raises(LoudError, match=rf"{path} is corrupt") as error:
+        load(path)
+    assert "version 1" not in str(error.value)
+
+
 def test_an_unknown_version_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "ckpt.pt"
     torch.save({"version": VERSION + 1}, path)
@@ -292,3 +313,33 @@ def test_realigning_refuses_a_changed_name_set() -> None:
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
     with pytest.raises(LoudError, match="do not match"):
         realign_optimizer(ckpt, model, optimizer)
+
+
+def test_resume_identity_covers_the_table_shape() -> None:
+    """A vocabulary change must be refused before the weights are touched.
+
+    A 32768 config resumed a 32773 checkpoint past the identity check and failed later
+    inside a raw `load_state_dict`; two checkpoints differing only in the correction
+    head's width were accepted and died at the head.
+    """
+    from dormouse_train.train.resume import _RESUME_KEYS
+
+    for key in (("model", "vocab"), ("model", "format_rank"), ("model", "format_vocab")):
+        assert key in _RESUME_KEYS, f"{key} is not part of the resume identity"
+
+
+def test_a_vocabulary_mismatch_is_refused(tmp_path) -> None:
+    import dataclasses
+
+    from dormouse_train.config_load import load_config
+    from dormouse_train.train.resume import _changed_config
+
+    config = load_config("configs/train138m.toml")
+
+    #: The checkpoint stores the config as nested dicts, so the test compares the same
+    #: shape the identity check reads.
+    saved = dataclasses.asdict(config)
+    saved["model"] = dict(saved["model"])
+    saved["model"]["vocab"] = 32773
+    changed = _changed_config(saved, config)
+    assert any("vocab" in name for name in changed), changed

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import warnings
 from collections.abc import Callable
 from typing import Any
@@ -34,6 +37,33 @@ SCAN_INCOMPATIBLE: dict[str, Callable[[Any, Any], bool]] = {
     "sleep_chunks": lambda m, t: m.sleep_chunks > 0,
     "activation_store": lambda m, t: t.grad_checkpoint and m.activation_store != "bf16",
 }
+
+
+def _tokenizer_size(path: Path) -> int:
+    """Read a tokenizer's vocabulary size from its JSON, or 0 when it is not a file.
+
+    The size comes from the file rather than from a constant so the check follows the
+    tokenizer that will actually load, including one with added special ids. A byte level
+    model stores its vocabulary as a token table and its special ids as a separate list;
+    either can be the widest.
+    """
+    try:
+        payload = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return 0
+    size = 0
+    model = payload.get("model")
+    if isinstance(model, dict):
+        table = model.get("vocab")
+        if isinstance(table, int):
+            size = table
+        elif isinstance(table, dict) and table:
+            size = max(int(index) for index in table.values()) + 1
+    added = payload.get("added_tokens")
+    if isinstance(added, list) and added:
+        highest = max(int(item.get("id", 0)) for item in added if isinstance(item, dict))
+        size = max(size, highest + 1)
+    return size
 
 
 def validate(config: Config) -> None:
@@ -318,9 +348,24 @@ def validate(config: Config) -> None:
             )
     #: A byte model runs on 256 values plus an end marker; a token model on the shared
     #: vocabulary. Anything else means two vocabularies compete for the same answer.
-    if model.vocab not in (DEFAULT_VOCAB, CHAT_VOCAB, 257):
+    #: The corpus and the model must share one index space. A corpus encoded with the
+    #: special ids and a model built on the base table dies on the first embedding lookup,
+    #: and a mask built from the wrong tokenizer finds no turns at all and reports a clean
+    #: zero rather than an error.
+    _vocabularies = {DEFAULT_VOCAB, CHAT_VOCAB, 257}
+    if config.data.tokenizer.name == "tokenizer32k_special.json":
+        _vocabularies.add(CHAT_VOCAB)
+    if model.vocab not in _vocabularies:
         raise ValueError(
             f"model.vocab must be {DEFAULT_VOCAB}, {CHAT_VOCAB} or 257, got {model.vocab}"
+        )
+    #: A byte model keeps a tokenizer path for the chat format but encodes its corpus as
+    #: raw bytes plus an end marker, so the comparison does not apply to it.
+    _tokenizer_vocab = 0 if model.vocab == 257 else _tokenizer_size(config.data.tokenizer)
+    if _tokenizer_vocab and model.vocab < _tokenizer_vocab:
+        raise ValueError(
+            f"model.vocab={model.vocab} cannot index {config.data.tokenizer.name}, which "
+            f"emits ids up to {_tokenizer_vocab - 1}: the corpus would embed out of range"
         )
     if train.tokens <= 0:
         raise ValueError(f"train.tokens must be > 0, got {train.tokens}")
@@ -535,6 +580,32 @@ def validate(config: Config) -> None:
         raise ValueError(f"model.embed_rank must be >= 0, got {model.embed_rank}")
     if model.embed_rank and model.embed_rank >= model.d_model:
         raise ValueError(f"model.embed_rank={model.embed_rank} must be < d_model={model.d_model}")
+    if model.format_rank < 0:
+        raise ValueError(f"model.format_rank must be >= 0, got {model.format_rank}")
+    if model.format_rank:
+        #: Only the paths that call `model.head` can carry the residual. Patch mode
+        #: scores the local decoder's own logits through an identity head, and a
+        #: separate MTP arm builds untied per-horizon heads, so either would build the
+        #: correction and never apply it (or apply it to one horizon only).
+        refused = [
+            name
+            for name, on in (
+                ("patch_size > 1", model.patch_size > 1),
+                (
+                    "mtp_mode = 'separate' with mtp_tokens > 0",
+                    model.mtp_tokens > 0 and model.mtp_mode == "separate",
+                ),
+            )
+            if on
+        ]
+        if refused:
+            raise LoudError(
+                f"model.format_rank={model.format_rank} does not run {', '.join(refused)}: "
+                "the correction is added at the one shared output head, and those paths "
+                "read logits from a different head the format head cannot reach",
+                "patch mode supervises the local decoder, and separate MTP heads score "
+                "every horizon with its own matrix; run the format head on the tied head",
+            )
     if model.ffn_act not in FFN_ACTS:
         raise ValueError(
             f"model.ffn_act must be one of {', '.join(FFN_ACTS)}, got {model.ffn_act!r}"
