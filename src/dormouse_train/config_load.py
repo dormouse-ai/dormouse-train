@@ -212,8 +212,9 @@ def load_config(path: str | Path) -> Config:
             loop_self_distill=(
                 _float(model, "model", "loop_self_distill") if "loop_self_distill" in model else 0.0
             ),
+            #: The cap is off unless a file asks for it, as the dataclass documents.
             loop_spectral=(
-                _float(model, "model", "loop_spectral") if "loop_spectral" in model else 1.0
+                _float(model, "model", "loop_spectral") if "loop_spectral" in model else 0.0
             ),
             loop_start_frac=(
                 _float(model, "model", "loop_start_frac") if "loop_start_frac" in model else 0.25
@@ -483,7 +484,7 @@ def load_config(path: str | Path) -> Config:
                 _bool(train, "train", "torch_compile") if "torch_compile" in train else False
             ),
             #: A file that predates the defaults keeps its old run shape; the production
-            #: config names both explicitly, and the dataclass carries the new default.
+            #: config names both explicitly, and the dataclass default is the same off.
             cuda_graph=_bool(train, "train", "cuda_graph") if "cuda_graph" in train else False,
             pack_docs=_int(train, "train", "pack_docs") if "pack_docs" in train else 1,
             param_clip=(_float(train, "train", "param_clip") if "param_clip" in train else 4.0),

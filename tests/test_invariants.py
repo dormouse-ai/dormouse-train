@@ -147,6 +147,9 @@ KNOWN_MEASURED = {
     "26,155,029": "research/DEMO-AUDIT.md",
     "3,141,973": "research/BENCHMARKS.md",
     "399,998,976": "research/BENCHMARKS.md",
+    #: Byte counts quoted from a cited upstream source, not parameter counts.
+    "1,021,212": "research/REPO-STRUCTURE.md",
+    "7,409,664": "research/REPO-STRUCTURE.md",
 }
 
 #: The retired hand formula and one number that only existed inside it.

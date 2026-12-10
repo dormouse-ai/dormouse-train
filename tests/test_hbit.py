@@ -83,6 +83,7 @@ def test_the_flag_wraps_only_the_two_rotated_projections() -> None:
         "vocab": 32768,
         "seq_len": 16,
         "attn_pattern": ("gqa", "gqa"),
+        "weight_qat": "none",
     }
     plain = DormouseModel(ModelConfig(**base))
     rotated = DormouseModel(ModelConfig(**base, hbit_bits=4))

@@ -438,6 +438,9 @@ def test_the_spectral_bound_caps_every_looped_matrix() -> None:
             vocab=32768,
             seq_len=16,
             loop_passes=2,
+            #: The cap is off by default; this test is about the cap, so it asks for it.
+            loop_spectral=0.9,
+            weight_qat="none",
         )
     )
     for block in model.blocks:

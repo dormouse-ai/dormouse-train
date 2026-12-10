@@ -143,8 +143,8 @@ class NativeFactorLinear(FactorLinear):
         """Two GEMMs on ternary codes, one STE backward to the fp32 shadows."""
         if packed.enabled_for(x):
             if self.bits == 4:
-                u, su = packed.int4_codes(self, "u", self.u)
-                v, sv = packed.int4_codes(self, "v", self.v)
+                u, su = packed.transposed_int4_codes(self, "u", self.u)
+                v, sv = packed.transposed_int4_codes(self, "v", self.v)
                 return packed.int4_matmul(packed.int4_matmul(x, u, su), v, sv)
             half = packed.ternary_matmul(
                 x, packed.transposed_codes(self, "u", self.u), self.scale_u

@@ -53,6 +53,7 @@ SMALL = ModelConfig(
     d_ffn=64,
     vocab=256,
     seq_len=16,
+    weight_qat="none",
 )
 
 TERNARY = ModelConfig(
@@ -287,6 +288,7 @@ def test_ffn_rank_replaces_all_three_matrices() -> None:
             vocab=256,
             seq_len=16,
             ffn_tsct_rank=8,
+            weight_qat="none",
         )
     )
     mlp = model.blocks[0].mlp

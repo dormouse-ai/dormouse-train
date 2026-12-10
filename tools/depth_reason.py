@@ -299,7 +299,7 @@ def build_model(
         cuda_graph=False,
         param_clip=0.0,
     )
-    data = DataConfig(train=BYTES, heldout=BYTES, tokenizer=BYTES)
+    data = DataConfig(train=BYTES, heldout=BYTES, tokenizer=BYTES, dtype="uint16")
     built = DormouseModel(model, grad_checkpoint=False)
     config = Config(model=model, data=data, train=train)
     validate(config)

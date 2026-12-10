@@ -371,6 +371,16 @@ class Trainer:
                     "budget; a design that misses the budget is wrong before training starts",
                 )
         counters = wire(config, model, engine=engine, clip=clip, device=self.device)
+        ternary_weights = config.model.weight_qat == "ternary_native"
+        if config.train.grad_checkpoint or not ternary_weights:
+            #: The counter must follow the mechanism, not the other way round. The wiring
+            #: enables `code_cache` for every run, but the cache is off under
+            #: `grad_checkpoint` (above) and a non-ternary model builds no ternary codes at
+            #: all. Leaving the counter enabled then fails the run's own report check with
+            #: "enabled but never reported" - a mechanism the trainer disabled while the
+            #: journal still claimed to watch it.
+            counters.enabled.discard("code_cache")
+            counters.required.pop("code_cache", None)
         if bound is not None:
             #: The bound returned a count and nothing read it: a configured mechanism with
             #: no report is indistinguishable from an inert one. `checked` is the proof it

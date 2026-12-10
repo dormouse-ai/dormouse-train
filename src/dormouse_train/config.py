@@ -59,7 +59,8 @@ class ModelConfig:
     #: `ternary_native` reads `scale·{-1,0,+1}` from step 0, with the fp32 weights kept
     #: as the optimizer's shadow; `int4_native` reads per-row INT4. `none` is the dense
     #: reference and is refused unless `train.research` marks the run as non-product.
-    weight_qat: str = "none"
+    #: An omitted key gets the ternary arm, the same arm the loader hands an old file.
+    weight_qat: str = "ternary_native"
     #: Anneal the quantised body from four bits to ternary over the run:
     #: `"4:0.8,3:0.9,2:1.0"` reads 4 bits to 80% of the budget, 3 bits to 90%, ternary
     #: after. Empty is the fixed `weight_qat` width. Needs `weight_qat=ternary_native`.
@@ -79,7 +80,9 @@ class ModelConfig:
     #: What a checkpointed segment stores: `bf16`, `fp8` or `fp4`. `fp4` is the E2M1
     #: grid with a bf16 scale per 32 values; it needs the per-parameter clip to survive
     #: the KDA spikes (200 finite steps at 0 BPB, 4.05 GiB against bf16's 5.13).
-    activation_store: str = "fp4"
+    #: The default stays bf16: four-bit storage needs a checkpointed segment, and most
+    #: files predate the key. `configs/production.toml` asks for fp4 explicitly.
+    activation_store: str = "bf16"
     #: `>0` stores each FFN projection as the factor pair `u·v` of that rank.
     ffn_tsct_rank: int = 0
     #: Width of the FFN factor read: `2` is ternary, `4` is per-row INT4 absmean.
@@ -185,6 +188,9 @@ class ModelConfig:
     #: per-pass scale and shift to the pass output, `adapter` adds a zero-init rank-4
     #: delta. Every arm is the exact identity at step 0.
     loop_pass_signal: str = "off"
+    #: Rank of the `adapter` signal. Four is the measured arm; sixteen asks whether a
+    #: wider delta makes the passes differ more. Ignored by `off`, `embed` and `film`.
+    loop_pass_rank: int = 4
     #: Learned mixing over earlier passes: the mHC idea at 144 numbers per model.
     #: Leading blocks kept at 4-bit weights while the rest stay ternary. The sensitivity
     #: map puts 48% of the 2-bit damage in block 0, so a few thousand extra bytes there can
@@ -433,7 +439,9 @@ class DataConfig:
     train: Path
     heldout: Path
     tokenizer: Path
-    dtype: str = "uint16"
+    #: Raw token width; required in the loader because reading a uint32 corpus as
+    #: uint16 yields silent garbage rather than an error.
+    dtype: str
     kind: str = "pretrain"
     #: The pretraining stream sampled into every SFT window. `None` trains SFT alone.
     #: The base distribution is what the gate measures: a format pass that forgets it
@@ -514,12 +522,14 @@ class TrainConfig:
     #: `torch.compile(model.loss)`, the whole forward and backward.
     torch_compile: bool = False
     #: Record one step as a CUDA graph and replay it; AdamW only. Measured 4.8-12x
-    #: over the eager step on this card.
-    cuda_graph: bool = True
+    #: over the eager step on this card. Off by default: a capture fixes shapes and
+    #: refuses several loop and MoE arms, so a config asks for it explicitly.
+    cuda_graph: bool = False
     #: Documents packed end to end into one window: a step reads `pack_docs * seq_len`
     #: tokens per batch row, and every layer treats each document as its own sequence.
-    #: `1` is the unpacked path, bit for bit. Measured 5.8x tokens/s at 8 documents.
-    pack_docs: int = 8
+    #: `1` is the unpacked path, bit for bit. Measured 5.8x tokens/s at 8 documents;
+    #: the default stays 1 because SFT masks and the capture-safe arms need it.
+    pack_docs: int = 1
     #: Cap each parameter's gradient at this multiple of its own decaying maximum;
     #: `0` turns the cap off. Measured 0 BPB and a 5.13 -> 4.05 GiB peak, and it is
     #: what keeps the KDA spikes from poisoning the four-bit activation path.

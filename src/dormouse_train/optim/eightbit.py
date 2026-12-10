@@ -1,4 +1,4 @@
-"""Block-wise 8-bit AdamW (Dettmers et al. 2022), with bitsandbytes when it loads.
+"""Block-wise 8-bit AdamW (Dettmers et al. 2022).
 
 AdamW keeps two fp32 moments per parameter: 8 bytes that outlive every step and, at
 1B parameters, 9.2 GB of the device budget. The paper quantises each moment to int8
@@ -7,14 +7,13 @@ parameter instead of 8 — a 4x cut, exact for sizes that are a multiple of the 
 proportionally worse for small tensors, which `state_bytes` reports rather than hides. A
 step dequantises the block, applies the AdamW update, and quantises the new moments back.
 
-WHICH ENGINE. `bitsandbytes.optim.AdamW8bit` is used when the package imports and the
-parameters are on CUDA; its quantisation is a kernel, so it is the fast path. On CPU,
-or when the installed wheel does not cover the card, the torch implementation below
-runs. The trainer journals `optimizer_engine`, so a run never claims the fused path it
-did not get.
+WHICH ENGINE. There is one engine: the torch implementation below. It runs on CPU
+and CUDA, which is what the numerical tests cover. A `bitsandbytes` arm existed but
+was never reachable here (the package is not a dependency) and it dropped the decay
+partition, so it was removed rather than kept untested.
 
 EXACTNESS. The fp32 path is unchanged; this module only replaces the moment storage.
-The decode is `code * absmax / 127`, the same symmetric range bitsandbytes uses.
+The decode is `code * absmax / 127`, the same symmetric range the paper uses.
 """
 
 from __future__ import annotations
@@ -613,18 +612,6 @@ def take_8bit_steps() -> int:
     return seen
 
 
-def _bnb(params: list[nn.Parameter], lr: float) -> Optimizer | None:
-    """`bitsandbytes.optim.AdamW8bit` when it loads, else None."""
-    try:
-        import bitsandbytes.optim as bnb
-    except (ImportError, OSError):
-        return None
-    try:
-        return bnb.AdamW8bit(params, lr=lr, betas=BETAS, weight_decay=WEIGHT_DECAY)  # type: ignore[no-any-return]
-    except (RuntimeError, OSError):
-        return None
-
-
 def build_8bit(model: nn.Module, config: Config) -> Optimizer:
     """Build the same AdamW that `build_optimizer` builds, with 8-bit moments.
 
@@ -649,15 +636,6 @@ def build_8bit(model: nn.Module, config: Config) -> Optimizer:
             "train.trainable selected a slice that matches nothing"
         )
     device = params[0].device
-    if device.type == "cuda":
-        fused = _bnb(params, config.train.lr)
-        if fused is not None:
-            if config.train.row_lr:
-                raise SystemExit(
-                    "train.row_lr needs the built-in AdamW8Bit; the fused bitsandbytes arm "
-                    "does not expose the table to it"
-                )
-            return fused
     #: The Triton arm is the measured fast path (0.05 s against the loop's 1.5 s at the
     #: 1.605B shape). The CPU path stays on the reference loop: it is the arm the
     #: numerical tests compare against, and it is not what the card is waiting for.

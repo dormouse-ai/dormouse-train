@@ -151,8 +151,7 @@ def wire(
         )
     if engine == "AdamW8Bit":
         # The torch 8-bit engine reports its own step; `optim_steps` is every
-        # optimizer's count and cannot prove this one ran. bitsandbytes owns its
-        # step and is journaled through `optimizer_engine` instead.
+        # optimizer's count and cannot prove this one ran.
         counters.enable(
             "adamw8bit",
             counter="eightbit_steps",

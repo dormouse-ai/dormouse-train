@@ -180,7 +180,12 @@ class DormouseModel(LossMixin, nn.Module):
         #: before the blocks and without touching the global RNG, so two arms with the
         #: same seed have identical weights and identical logits at step 0.
         self.pass_signals = (
-            PassSignals(config.d_model, self.loop_passes, config.loop_pass_signal)
+            PassSignals(
+                config.d_model,
+                self.loop_passes,
+                config.loop_pass_signal,
+                config.loop_pass_rank,
+            )
             if config.loop_pass_signal != "off"
             else None
         )

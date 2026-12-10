@@ -292,7 +292,15 @@ def write_sft_tokenizer(path: Path) -> Path:
     """A minimal vocabulary that names the two role ids the SFT stream uses."""
     inner = HFTokenizer(
         models.WordLevel(
-            {"<|end|>": 4, "<|assistant|>": 7, "[UNK]": 0},
+            {
+                "[UNK]": 0,
+                "a": 6,
+                "b": 30,
+                "c": 40,
+                "d": 41,
+                "<|end|>": 4,
+                "<|assistant|>": 7,
+            },
             unk_token="[UNK]",
         )
     )

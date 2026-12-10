@@ -151,7 +151,11 @@ def colrow(x: torch.Tensor, eps: float = COLROW_EPS) -> torch.Tensor:
 
 def route(name: str, param: torch.Tensor) -> str:
     """Which update rule owns `name`, refusing a shape neither rule claims."""
-    if name.endswith(("embed.weight", "head.weight")):
+    #: The token table is whatever the table is called: the dense `embed.weight`, a tied
+    #: or separate `head.weight`, or the two factors of `FactoredEmbedding`
+    #: (`embed.a`, `embed.b`), whose names have no `*.weight` suffix. Routing by shape
+    #: alone sent both factors to Muon, which is the rule for a body matrix.
+    if name.startswith(("embed.", "head.")) or name.endswith(("embed.weight", "head.weight")):
         return "adamw"
     if param.ndim == 2:
         return "muon"

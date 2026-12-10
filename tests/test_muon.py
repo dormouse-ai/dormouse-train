@@ -8,6 +8,7 @@ not about the iteration count.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -202,7 +203,7 @@ def tiny_config(tmp_path: Path, *, optimizer: str) -> Config:
             vocab=256,
             seq_len=8,
         ),
-        data=DataConfig(train=root / "t", heldout=root / "h", tokenizer=root / "k"),
+        data=DataConfig(train=root / "t", heldout=root / "h", tokenizer=root / "k", dtype="uint16"),
         train=TrainConfig(
             tokens=1,
             batch=1,
@@ -265,6 +266,25 @@ def test_decay_groups_partition_both_arms(tmp_path: Path) -> None:
         }
         assert decayed == decay_ids, optimizer_name
         assert plain == no_decay_ids, optimizer_name
+
+
+def test_a_factored_token_table_lands_in_the_adamw_arm(tmp_path: Path) -> None:
+    """`embed.a`/`embed.b` are the table too; the suffix rule missed both."""
+    config = tiny_config(tmp_path, optimizer="muon")
+    config = replace(config, model=replace(config.model, embed_rank=4))
+    model = DormouseModel(config.model)
+    optimizer = build_optimizer(model, config)
+    arm: dict[int, bool] = {}
+    for group in optimizer.param_groups:
+        for param in group["params"]:
+            assert id(param) not in arm, "a parameter landed in two groups"
+            arm[id(param)] = bool(group["use_muon"])
+    names = dict(model.named_parameters())
+    assert "embed.a" in names and "embed.b" in names
+    for name in ("embed.a", "embed.b"):
+        assert arm[id(names[name])] is False, f"{name} is in the Muon arm"
+    live = {id(param) for param in model.parameters() if param.requires_grad}
+    assert live == set(arm), "a live parameter is missing from every group"
 
 
 def test_adamw_stays_the_default(tmp_path: Path) -> None:

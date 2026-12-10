@@ -43,6 +43,7 @@ SMALL = ModelConfig(
     d_ffn=256,
     vocab=512,
     seq_len=64,
+    weight_qat="none",
 )
 
 #: 18L x 576, 9 heads x 64, 3 KV heads - 106.5M parameters.

@@ -28,3 +28,22 @@ def corpus() -> Path:
 #: then refuse the next one, or refuse outright because the pretrain holds it. Sharing is
 #: deliberate here and only here.
 os.environ.setdefault("DORMOUSE_ALLOW_SHARED", "1")
+
+
+@pytest.fixture(autouse=True)
+def _restore_global_quant_state() -> object:
+    """Put the module-level quantiser switches back after every test.
+
+    `quant.set_code_cache` and friends are process globals, and a test that turns the
+    cache off leaves it off for every later test. That is not a test defect: it made a
+    trainer run fail its own report check with "code_cache: enabled but never reported"
+    in the full suite while passing alone, because the mechanism had been disabled by an
+    earlier test rather than by the run.
+    """
+    from dormouse_train.model import quant
+
+    saved = (quant._code_cache, getattr(quant, "_width", None))
+    yield None
+    quant._code_cache = saved[0]
+    if saved[1] is not None:
+        quant._width = saved[1]
