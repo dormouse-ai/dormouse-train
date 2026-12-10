@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     if not journal.exists():
         print(f"no journal at {journal}", file=sys.stderr)
         return 2
+    requested_at = 0.0
     target_step = args.tokens // args.per_step
     print(f"stop at step {target_step} ({args.tokens / 1e9:.2f}B tokens)", flush=True)
     while True:
@@ -58,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
             pass
         if step >= target_step:
             print(f"reached step {step}; sending SIGTERM", flush=True)
+            requested_at = time.time()
             os.kill(args.pid, signal.SIGTERM)
             break
         print(f"  step {step}/{target_step}", flush=True)
@@ -74,7 +76,21 @@ def main(argv: list[str] | None = None) -> int:
     if not checkpoint.exists():
         print(f"no checkpoint at {checkpoint}: the stop lost the run", file=sys.stderr)
         return 1
-    print(f"stopped clean at step {step}; checkpoint {checkpoint.stat().st_size / 1e9:.2f} GB")
+    stamp = Path(args.run) / "ckpt.step"
+    saved = stamp.read_text().strip() if stamp.exists() else "?"
+    #: A checkpoint that predates the signal is the last periodic save, not this stop.
+    #: Saying "stopped clean" over it was a claim the tool could not support.
+    if checkpoint.stat().st_mtime < requested_at - 1.0:
+        print(
+            f"the checkpoint predates the stop: saved at step {saved}, "
+            f"signal sent at step {step}. The run fell back to its periodic save.",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"stopped at step {step}; checkpoint holds step {saved}, "
+        f"{checkpoint.stat().st_size / 1e9:.2f} GB, written after the signal"
+    )
     return 0
 
 

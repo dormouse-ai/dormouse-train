@@ -85,6 +85,13 @@ class Trainer:
         self.config = config
         #: Resume the weights but rebuild AdamW's moments; see `--reset-optimizer`.
         self.reset_optimizer = reset_optimizer
+        #: A SIGTERM becomes a checkpointed stop instead of a hard kill; the handler only
+        #: records the request, and the loop above is what saves.
+        from .stopflag import Flag as _StopFlag
+        from .stopflag import armed as _arm_stop
+
+        self.stop = _StopFlag()
+        _arm_stop(self.stop)
         #: Claim the card before any allocation. A second run on one card measured a
         #: twenty percent loss on the first, and prompt-level instruction did not stop
         #: it, so the check lives here.
@@ -388,6 +395,11 @@ class Trainer:
         else:
             train_bin = TokenBin(config.data.train, config.data.dtype)
             heldout_bin = TokenBin(config.data.heldout, config.data.dtype)
+        #: An SFT loss is per supervised token, so its BPB must divide by the bytes of
+        #: those tokens; the stream's bytes per token is a denominator from another stream.
+        eval_bytes = self.heldout_bytes
+        if isinstance(heldout_bin, SFTBin):
+            eval_bytes = heldout_bin.supervised_bytes_per_token()
         lowbit_total: dict[str, int] = {}
         tokens_seen = 0
         for step in range(start, total):
@@ -627,7 +639,7 @@ class Trainer:
                         device=self.device,
                     )
                     model.load_state_dict(live)
-                    average_bpb = round(bpb(average_loss, self.heldout_bytes), 6)
+                    average_bpb = round(bpb(average_loss, eval_bytes), 6)
                 if bool(alpha_clamped(model)):
                     journal.write("alpha_clamped", step=done)
                     reset_alpha_clamped(model)
@@ -698,7 +710,7 @@ class Trainer:
                     "eval",
                     step=step,
                     loss=round(loss, 6),
-                    bpb=round(bpb(loss, self.heldout_bytes), 6),
+                    bpb=round(bpb(loss, eval_bytes), 6),
                     bpb_avg=average_bpb,
                     flip_total=(flip_stats["flips"] if flip_stats is not None else None),
                     flip_reversals_total=(
@@ -732,6 +744,21 @@ class Trainer:
                     gate=gate,
                     keystore=eval_store,
                 )
+            if self.stop.set:
+                #: A signalled stop is a normal stop: save and leave, so the checkpoint,
+                #: the journal and the exit code agree about where the run ended.
+                saved = save(
+                    checkpoint_path,
+                    model=model,
+                    optimizer=optimizer,
+                    step=done,
+                    config=config,
+                    corpus=corpus,
+                    average=(average.state() if average is not None and average.updates else None),
+                    clip=(clip.state() if clip is not None else None),
+                )
+                journal.write("stop", step=done, signal=self.stop.name(), saved=bool(saved))
+                return
             if (
                 config.model.loop_lipschitz
                 and done % config.model.loop_lipschitz_every == 0

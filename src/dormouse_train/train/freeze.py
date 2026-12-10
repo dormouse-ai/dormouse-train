@@ -17,18 +17,19 @@ import torch
 __all__ = ["PATTERNS", "apply", "trainable_parameters"]
 
 #: Each pattern is a regular expression over `named_parameters()` names. The last block,
-#: the two norms that bracket it, and the head are the smallest slice that can express a
-#: new output format; the embeddings stay frozen because they carry the vocabulary the
-#: base already learned.
+#: the final norm, and the output head are the smallest slice that can express a new
+#: output format. The head is tied: `FactoredHead` holds no parameter of its own and the
+#: dense path names the shared weight `embed.weight`, so a `head\.` pattern matches
+#: nothing. The slice names the tie directly; a frozen table is a frozen head.
 PATTERNS: dict[str, str] = {
     "all": ".*",
     "last_block": r"blocks\.\d+\.(mlp|attn)\.(down|up|gate|o_proj|q_proj|k_proj|v_proj|scale)",
-    "norms": r"norm",
-    "head": r"(head|norm_f)",
+    "norms": r"(^norm\.|\.norm[12]\.|head_norm|q_norm|k_norm)",
+    "head": r"(^head\.|embed\.(a|b|weight)$)",
     #: `{last}` is replaced by the deepest block index the model actually has. Writing
     #: `blocks\.11\.` unconditionally silently matched nothing on any other depth, which
     #: is how a slice can look configured and freeze everything.
-    "format": r"(blocks\.{last}\.|norm_f|head|norm2|norm1)",
+    "format": r"(blocks\.{last}\..*|^(norm|norm_f)\.weight$|^head\.|embed\.(a|b|weight)$)",
 }
 
 
