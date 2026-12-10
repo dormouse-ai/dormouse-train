@@ -1,0 +1,77 @@
+# sft_agent_v2_full: the whole body moves, at the continuation rate, with the gate armed.
+#
+# Why. The format and last_block slices may be too small to install a multi-turn call
+# protocol. The escape hatch is a full fine-tune, and the only safe way to take it on
+# this base is the continuation lr (3e-6, not the 5e-5 that moved heldout 2.385 ->
+# 22.547) plus 10 % pretraining replay plus `gate_every=25`. The gate aborts on a 2 %
+# heldout rise, a 1.5x jump, or a 1 % tied-table norm move, so a destructive step stops
+# the run instead of being discovered after step 277.
+#
+# format_rank = 0: with `all` trainable the real tied table (including the cont_v2 rows
+# 32768-32772) is the output head; a separate zero head would only slow the special rows.
+#
+# This is the escalation config, not the first shot: 193.5M trainable params on a
+# 255,674-token corpus at 3e-6 is the regime the gate exists to watch.
+
+[model]
+layers = 12
+d_model = 768
+n_heads = 12
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 3072
+vocab = 32773
+seq_len = 1024
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_form = "residual"
+loop_spectral = 0.0
+loop_no_skip = false
+activation_store = "bf16"
+
+[data]
+kind = "sft"
+train = "data-agentic-special/train.bin"
+heldout = "data-agentic-special/heldout.bin"
+replay = "data-pretrain-bound/train.bin"
+replay_fraction = 0.1
+base_heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "tokenizer32k_special.json"
+dtype = "uint16"
+
+[train]
+tokens = 511348
+batch = 4
+accum = 1
+lr = 3e-6
+warmup = 0.05
+schedule = "cosine"
+seed = 7
+out = "runs/sft_agent_v2_full"
+init_from = "../train-frozen/runs/cont_v2/ckpt.pt"
+trainable = "all"
+gate_every = 25
+cuda_graph = false
+max_file_mb = 90
+eval_batches = 4
+eval_every = 50
+ckpt_every = 25
+grad_clip = 1.0
+bytes_per_token = 2.963993
+grad_checkpoint = true
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"

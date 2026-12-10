@@ -451,10 +451,14 @@ def load_model(
     CPU inference is the demo path when the card is busy, so the load is shared by the
     scorer and the best-of-N driver rather than repeated in each entry point.
     """
+    from dormouse_train.train.checkpoint import warm_start
+
     config = load_config(str(config_path))
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)
     model = DormouseModel(config.model).to(device)
-    model.load_state_dict(state["model"])
+    #: The base checkpoint has no `head.*`; the format head keeps its zero `up`, and any
+    #: other missing or unexpected key is still refused.
+    warm_start(model, state["model"])
     del state
     if device.startswith("cuda"):
         torch.cuda.empty_cache()
@@ -499,6 +503,7 @@ def main() -> None:
     parser.add_argument("--stop-on-success", action="store_true")
     parser.add_argument("--low-memory", action="store_true")
     parser.add_argument("--cache-prefill", action="store_true")
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--out", type=Path, default=OUT)
     args = parser.parse_args()
@@ -516,17 +521,19 @@ def main() -> None:
     if not tasks:
         raise SystemExit("no tasks selected")
 
-    model, tokenizer, config = load_model(args.config, args.checkpoint)
+    device = args.device
+    model, tokenizer, config = load_model(args.config, args.checkpoint, device)
     seq_len = int(config.model.seq_len)
-    #: Compile the fused KDA kernel for the largest window once, and build the weight
-    #: code caches, before the first scored episode (otherwise the first task pays it).
-    warm = torch.randint(0, int(config.model.vocab), (1, 1024), device="cuda")
-    quant.set_code_cache(args.cache_prefill)
-    AgentSession(model, max_seq=seq_len, batch=1).prefill(warm)
-    quant.set_code_cache(True)
-    torch.cuda.synchronize()
-    del warm
-    torch.cuda.empty_cache()
+    if device.startswith("cuda"):
+        #: Compile the fused KDA kernel for the largest window once, and build the weight
+        #: code caches, before the first scored episode (otherwise the first task pays it).
+        warm = torch.randint(0, int(config.model.vocab), (1, 1024), device="cuda")
+        quant.set_code_cache(args.cache_prefill)
+        AgentSession(model, max_seq=seq_len, batch=1).prefill(warm)
+        quant.set_code_cache(True)
+        torch.cuda.synchronize()
+        del warm
+        torch.cuda.empty_cache()
 
     OUT.mkdir(parents=True, exist_ok=True)
     summary_path = OUT / f"{args.label}.jsonl"
@@ -565,6 +572,7 @@ def main() -> None:
                     keep=args.keep,
                     graph=not args.no_graph,
                     cache_prefill=args.cache_prefill,
+                    device=device,
                 )
                 sink.write(json.dumps(record) + "\n")
                 sink.flush()
