@@ -1,4 +1,4 @@
-# cont_v1: continue the 1.2B-token 138M run, and let the chat format in at 5%.
+# cont_v1: continue the 1.2B-token base run (`runs/train138m`), and let the chat format in at 5%.
 #
 # Why a continuation and not a fine-tune. The released table is the embedding table, and
 # measured, a fine-tune at 5e-5 took the heldout from 2.385 to 22.547 in 60 steps; the
@@ -7,8 +7,9 @@
 # without entering the destructive regime. Nothing here is frozen or output-scoped: it is
 # the base recipe, more tokens, and a mixture.
 #
-#   base at 1.2B tokens = 0.44x Chinchilla (2.72B) for this shape.
-#   +0.7B tokens = 1.9B = 0.70x Chinchilla, and 21.7 tok/param at 138,412,032 params.
+#   base at 1.2B tokens = 0.31x Chinchilla (3.83B) for this shape.
+#   +0.7B tokens = 1.9B = 0.50x Chinchilla, and 9.9 tok/param at 191,351,292 params.
+#   Measured, not a hand formula: each block builds two SwiGLU FFNs (moe_shared plus moe_experts).
 #   at the measured 24,700 tok/s that is 7.9 h; at the task's 23,618 it is 8.2 h.
 #
 # THE VOCABULARY. `tokenizer32k_special.json` adds five ids (32768-32772:
@@ -18,7 +19,7 @@
 #
 # THE OVER-FITTING CORNER, stated as a corner. The chat share is 5% of 0.7B = 35M tokens
 # over a 623,281-token corpus: 56 passes. Every one of those passes is the same text in the
-# same order, so a 138M model will partly memorise the chat corpus as the run goes on.
+# same order, so a 191M model will partly memorise the chat corpus as the run goes on.
 # Ceiling: this is acceptable only while the pretraining heldout is watched at every eval
 # (2,000 steps); if heldout loss rises for two evals in a row the run is wrong and the
 # chat share drops. Upgrade path: a larger chat corpus, or 1-2 passes with replay, which

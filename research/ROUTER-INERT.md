@@ -125,7 +125,7 @@ Every place a count is written by hand instead of summed from the built model:
 | place | what it says | status |
 |---|---|---|
 | `configs/train138m.toml:8-11` | `4*768^2 + 3*768*3072` per layer, total `~ 138,412,032` | stale: one FFN per block and a 25,165,824 dense embedding. Measured build: 191,351,292 (+52,939,260). The embedding is factored (4,292,608) and there are two FFNs. |
-| `configs/cont_v1.toml:11` | `21.7 tok/param at 138,412,032 params` | same stale count |
+| `configs/cont_v1.toml:11` | `21.7 tok/param at 138,412,032 params` | corrected in place 2026-12-10: `9.9 tok/param at 191,351,292 params` |
 | `train-frozen/configs/cont_v2.toml:11` | same line | live run, frozen on purpose; do not edit |
 | `research/AGENT-SIZE.md:7,24` | `138.4M` for the 6·N·rate FLOP and Chinchilla figures | stale by 38% |
 | `research/BEAT-SMOLLM.md:34` | `138.4M` in the parameter comparison | stale |
