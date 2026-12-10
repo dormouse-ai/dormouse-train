@@ -41,11 +41,25 @@ class _KDAState:
 
     __slots__ = ("S", "conv")
 
-    def __init__(self, kda: KDA, device: torch.device | str, batch: int = 1) -> None:
-        self.S = torch.zeros(batch, kda.n_heads, kda.head_dim, kda.head_dim, device=device)
+    def __init__(
+        self,
+        kda: KDA,
+        device: torch.device | str,
+        batch: int = 1,
+        dtype: torch.dtype = torch.float32,
+    ) -> None:
+        #: The recurrence stays fp32 for a half-precision model so it does not round
+        #: the decay; a full-precision model keeps its own dtype.
+        state_dtype = torch.float32 if dtype in (torch.bfloat16, torch.float16) else dtype
+        self.S = torch.zeros(
+            batch, kda.n_heads, kda.head_dim, kda.head_dim, device=device, dtype=state_dtype
+        )
         #: The last `conv_width - 1` packed `q|k|v` rows; the conv is causal, so the
-        #: single-token form needs exactly that much history and no more.
-        self.conv = torch.zeros(batch, kda.conv.kernel_size[0] - 1, kda.packed, device=device)
+        #: single-token form needs exactly that much history and no more. It follows
+        #: the model dtype because it feeds the conv weights.
+        self.conv = torch.zeros(
+            batch, kda.conv.kernel_size[0] - 1, kda.packed, device=device, dtype=dtype
+        )
 
 
 class _GQAState:
@@ -53,10 +67,17 @@ class _GQAState:
 
     __slots__ = ("k", "v")
 
-    def __init__(self, gqa: GQA, max_seq: int, device: torch.device | str, batch: int = 1) -> None:
+    def __init__(
+        self,
+        gqa: GQA,
+        max_seq: int,
+        device: torch.device | str,
+        batch: int = 1,
+        dtype: torch.dtype = torch.float32,
+    ) -> None:
         shape = (batch, gqa.n_kv_heads, max_seq, gqa.head_dim)
-        self.k = torch.zeros(shape, device=device)
-        self.v = torch.zeros(shape, device=device)
+        self.k = torch.zeros(shape, device=device, dtype=dtype)
+        self.v = torch.zeros(shape, device=device, dtype=dtype)
 
 
 class DecodeSession:
@@ -132,14 +153,15 @@ class DecodeSession:
         if self.batch < 1:
             raise LoudError(f"decode batch={batch} has no sequence", "use batch >= 1")
         device = next(model.parameters()).device
+        dtype = next(model.parameters()).dtype
         self.states: list[list[Any]] = []
         for _ in range(self.passes):
             row: list[Any] = []
             for block in cast(Any, model.blocks):
                 if isinstance(block.attn, KDA):
-                    row.append(_KDAState(block.attn, device, self.batch))
+                    row.append(_KDAState(block.attn, device, self.batch, dtype))
                 else:
-                    row.append(_GQAState(block.attn, self.max_seq, device, self.batch))
+                    row.append(_GQAState(block.attn, self.max_seq, device, self.batch, dtype))
             self.states.append(row)
         self.token = torch.zeros(self.batch, 1, dtype=torch.long, device=device)
         self.pos = torch.zeros((), dtype=torch.long, device=device)
@@ -172,6 +194,10 @@ class DecodeSession:
         if groups > 1:
             k = k.repeat_interleave(groups, dim=1)
             v = v.repeat_interleave(groups, dim=1)
+        #: `KDA.run` keeps the carried state in fp32; a bf16 model must not round
+        #: the decay or the outer products, so promote the factors for the update and
+        #: cast the write back to the model dtype before `_write`.
+        q, k, v = q.to(st.S.dtype), k.to(st.S.dtype), v.to(st.S.dtype)
         work_x = x.float() if x.dtype in (torch.bfloat16, torch.float16) else x
         with torch.autocast("cuda", enabled=False), torch.autocast("cpu", enabled=False):
             decay = kda.a_up(kda.activation(kda.a_down(work_x))).view(
@@ -179,13 +205,13 @@ class DecodeSession:
             )
             alpha = torch.exp(-F.softplus(decay + kda.a_bias)).transpose(1, 2)[:, :, 0]
         alpha = alpha.clamp_min(kda.alpha_floor).unsqueeze(-1)
-        beta = torch.sigmoid(kda.beta(x)).transpose(1, 2).unsqueeze(-1)
+        beta = torch.sigmoid(kda.beta(x)).to(st.S.dtype).transpose(1, 2).unsqueeze(-1)
         state = st.S * alpha
         state = state - beta * k.unsqueeze(-1) * (k.unsqueeze(-2) @ state)
         state = state + beta * k.unsqueeze(-1) * v.unsqueeze(-2)
         st.S.copy_(state)
         out = torch.einsum("bhdv,bhd->bhv", state, q)
-        return kda._write(x, out.view(x.shape[0], 1, kda.n_heads, kda.head_dim))
+        return kda._write(x, out.to(x.dtype).view(x.shape[0], 1, kda.n_heads, kda.head_dim))
 
     def _gqa_step(self, gqa: GQA, x: torch.Tensor, st: _GQAState) -> torch.Tensor:
         """One position of `GQA.forward`: write the pool, attend over all of it."""
@@ -207,7 +233,7 @@ class DecodeSession:
         #: SDPA at this shape picked the 64x64 CUTLASS tile and cost 243 us a call.
         groups = gqa.n_heads // gqa.n_kv_heads
         heads = q.view(batch, gqa.n_kv_heads, groups, gqa.head_dim)
-        scores = torch.matmul(heads * gqa.scale, st.k.transpose(-2, -1)).reshape(
+        scores = torch.matmul(heads.float() * gqa.scale, st.k.float().transpose(-2, -1)).reshape(
             batch, gqa.n_heads, 1, self.max_seq
         )
         #: The pool is full length on every step so the step has one shape; positions
@@ -215,7 +241,9 @@ class DecodeSession:
         self.mask.fill_(MASK)
         self.mask.masked_fill_(self.keys <= self.pos, 0.0)
         probs = torch.softmax(scores + self.mask, dim=-1)
-        out = torch.matmul(probs.view(batch, gqa.n_kv_heads, groups, self.max_seq), st.v)
+        out = torch.matmul(
+            probs.view(batch, gqa.n_kv_heads, groups, self.max_seq), st.v.float()
+        ).to(q.dtype)
         out = out.reshape(batch, gqa.n_heads, 1, gqa.head_dim)
         return cast(
             torch.Tensor,

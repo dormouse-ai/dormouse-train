@@ -164,6 +164,46 @@ class FakeModel:
         return logits
 
 
+def test_generate_uses_one_prefill_then_one_step_per_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The demo path must not sweep the whole window for every new token."""
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.prefills = 0
+            self.steps = 0
+            self.tokens = iter([1, 2, 3, 0])
+
+        def _logits(self, token: int) -> torch.Tensor:
+            logits = torch.full((1, 1, 32), -10.0)
+            logits[0, -1, token] = 10.0
+            return logits
+
+        def prefill(self, ids: torch.Tensor) -> torch.Tensor:
+            self.prefills += 1
+            return self._logits(next(self.tokens))
+
+        def step(self) -> torch.Tensor:
+            self.steps += 1
+            return self._logits(next(self.tokens))
+
+    session = FakeSession()
+    monkeypatch.setattr(server_mod, "AgentSession", lambda *args, **kwargs: session)
+    engine = object.__new__(Engine)
+    engine.seq_len = 16
+    engine.device = "cpu"
+    engine.stop_text = "<|end|>"
+    engine.tokenizer = FakeTokenizer()
+    engine.model = type("Model", (), {"config": object()})()
+    engine.session = None
+    text, reason, produced = engine.generate([10], 3)
+    assert text == "BCD"
+    assert reason == "length"
+    assert produced == 3
+    assert session.prefills == 1
+    assert session.steps == 2
+    assert engine.session is session
+
+
 def test_generate_honours_a_client_stop_sequence() -> None:
     engine = object.__new__(Engine)
     engine.seq_len = 8
