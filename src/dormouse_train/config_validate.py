@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
-
 import warnings
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from dormouse_core.errors import LoudError
@@ -16,6 +15,7 @@ from .config import (
     Config,
     expand_pattern,
 )
+from .train.schedule import parse_bits_schedule
 
 #: Mechanisms that read a pass as a repeat over the same tokens. A scan pass is a
 #: different slice of the document, so these read the wrong rows or no rows at all. The
@@ -393,6 +393,37 @@ def validate(config: Config) -> None:
         )
     if data.kind not in ("pretrain", "sft"):
         raise ValueError(f"data.kind must be pretrain or sft, got {data.kind!r}")
+    #: Replay is a fraction of every SFT window; a path with no fraction (or a fraction
+    #: with no path) would look configured and replay nothing.
+    if not 0.0 <= data.replay_fraction < 1.0:
+        raise ValueError(
+            f"data.replay_fraction={data.replay_fraction} is not in [0, 1): a negative "
+            "fraction is not a share, and 1.0 would train on no SFT tokens at all"
+        )
+    if data.replay_fraction > 0.0:
+        if data.replay is None:
+            raise ValueError(
+                "data.replay_fraction > 0 needs data.replay: there is no pretraining "
+                "stream to sample, and a replay share with no source is a silent no-op"
+            )
+        if data.kind != "sft":
+            raise ValueError(
+                f"data.replay_fraction={data.replay_fraction} is an SFT mix: set "
+                "data.kind = 'sft', or leave the fraction at 0 for a pretrain stream"
+            )
+    elif data.replay is not None:
+        raise ValueError(
+            "data.replay is set but data.replay_fraction is 0: no window would ever "
+            "draw from it; set the fraction or remove the path"
+        )
+    if train.gate_every < 0:
+        raise ValueError(f"train.gate_every must be >= 0, got {train.gate_every}")
+    if train.gate_every > 0 and data.base_heldout is None:
+        raise LoudError(
+            "train.gate_every > 0 needs data.base_heldout",
+            "the gate measures the pretraining held-out split, not the SFT held-out: "
+            "point data.base_heldout at the base run's held-out bin",
+        )
     if train.optimizer not in ("adamw", "adana", "muon", "adamw8bit", "flip"):
         raise ValueError(
             "train.optimizer must be adamw, adana, muon, adamw8bit or flip, got "
@@ -572,6 +603,54 @@ def validate(config: Config) -> None:
         raise ValueError(
             f"model.weight_qat must be none or ternary_native, got {model.weight_qat!r}"
         )
+    if model.weight_qat == "int4_native":
+        #: The four-bit body swaps to `lowbit.NativeInt4Linear`; the ternary knobs wire a
+        #: path it never calls, so one is a silent no-op and the other arms a counter with
+        #: no build. Refuse the combination instead of training a config that lies.
+        if model.lowbit_mode != "off":
+            raise LoudError(
+                f"model.lowbit_mode={model.lowbit_mode!r} drives the ternary codes' GEMM, "
+                "which a four-bit body never calls",
+                "set lowbit_mode=off, or train the ternary arm with weight_qat=ternary_native",
+            )
+        if model.hi_precision_blocks:
+            raise LoudError(
+                f"model.hi_precision_blocks={model.hi_precision_blocks} widens blocks "
+                "beside ternary ones; every block is already four-bit",
+                "set hi_precision_blocks=0",
+            )
+        if model.ffn_tsct_rank and model.factor_bits != 4:
+            #: The factor pair is a `FactorLinear`, which `native_int4ize` does not reach;
+            #: it reads at `factor_bits`. A two-bit pair would train a width the four-bit
+            #: file anchor never charges, so the two keys have to agree.
+            raise LoudError(
+                f"model.factor_bits={model.factor_bits} with weight_qat=int4_native and "
+                f"ffn_tsct_rank={model.ffn_tsct_rank}",
+                "the four-bit body reads its FFN factor pair at four bits; set "
+                "factor_bits=4, or train the pair with weight_qat=ternary_native",
+            )
+    if model.weight_bits_schedule:
+        #: Parse first: every grammar refusal (a width that rises, a tail under 5%, a last
+        #: width above ternary) is the schedule's own, and its message names the entry.
+        parse_bits_schedule(model.weight_bits_schedule)
+        if model.weight_qat != "ternary_native":
+            raise ValueError(
+                f"model.weight_bits_schedule needs weight_qat=ternary_native, got "
+                f"{model.weight_qat!r}: only the ternarised projections carry a width to anneal"
+            )
+        if model.ffn_tsct_rank:
+            raise LoudError(
+                f"model.weight_bits_schedule does not reach the ffn_tsct_rank="
+                f"{model.ffn_tsct_rank} factor pair",
+                "the factor width is set by factor_bits and the schedule moves only the "
+                "dense projections; run the anneal with ffn_tsct_rank=0",
+            )
+        if train.cuda_graph:
+            raise LoudError(
+                "cuda_graph cannot capture a weight_bits_schedule",
+                "one capture bakes one width into every replay, so the tail would train at "
+                "the width of the first step; run the anneal eager",
+            )
     if model.ffn_tsct_rank < 0:
         raise ValueError(f"model.ffn_tsct_rank must be >= 0, got {model.ffn_tsct_rank}")
     if model.factor_bits not in (2, 4):

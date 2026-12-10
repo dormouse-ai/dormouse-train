@@ -212,7 +212,13 @@ class Block(nn.Module):
             quant.native_ternarize(self)
             tsct.native_ternarize(self, bits=config.factor_bits)
         elif config.weight_qat == "int4_native":
+            #: `native_int4ize` swaps only `nn.Linear`; the FFN factor pair is a
+            #: `FactorLinear`, so the four-bit body needs its own arm or the factors
+            #: would train on their fp32 shadows while the file anchor charges them.
+            #: `factor_bits` is the width validation pins to 4 for this arm, so the
+            #: build and the file accounting read one value.
             lowbit.native_int4ize(self)
+            tsct.native_ternarize(self, bits=config.factor_bits)
 
     def forward(
         self,

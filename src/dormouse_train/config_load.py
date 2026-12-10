@@ -120,6 +120,11 @@ def load_config(path: str | Path) -> Config:
             vocab=_int(model, "model", "vocab"),
             seq_len=_int(model, "model", "seq_len"),
             weight_qat=(_str(model, "model", "weight_qat") if "weight_qat" in model else "none"),
+            weight_bits_schedule=(
+                _str(model, "model", "weight_bits_schedule")
+                if "weight_bits_schedule" in model
+                else ""
+            ),
             lowbit_mode=(_str(model, "model", "lowbit_mode") if "lowbit_mode" in model else "off"),
             lowbit_backward=(
                 _str(model, "model", "lowbit_backward") if "lowbit_backward" in model else "off"
@@ -406,6 +411,11 @@ def load_config(path: str | Path) -> Config:
             tokenizer=_path(data, "data", "tokenizer"),
             dtype=_str(data, "data", "dtype"),
             kind=_str(data, "data", "kind") if "kind" in data else "pretrain",
+            replay=_optional_path(data, "data", "replay"),
+            replay_fraction=(
+                _float(data, "data", "replay_fraction") if "replay_fraction" in data else 0.0
+            ),
+            base_heldout=_optional_path(data, "data", "base_heldout"),
         ),
         train=TrainConfig(
             tokens=_int(train, "train", "tokens"),
@@ -431,6 +441,9 @@ def load_config(path: str | Path) -> Config:
             ),
             init_from=_optional_path(train, "train", "init_from"),
             optimizer=_str(train, "train", "optimizer") if "optimizer" in train else "adamw",
+            #: Read explicitly for the same reason as `trainable`: a config that sets the
+            #: grown rows' rate and is parsed as 0.0 trains them at the body's rate.
+            row_lr=(_float(train, "train", "row_lr") if "row_lr" in train else 0.0),
             #: Without this line the field parses as its default and a run that names a
             #: frozen slice silently trains every weight. This project has shipped four
             #: mechanisms whose config key was read nowhere; the test in
@@ -468,6 +481,7 @@ def load_config(path: str | Path) -> Config:
                 else 0.5
             ),
             gate_lr=(_float(train, "train", "gate_lr") if "gate_lr" in train else 1.0e-2),
+            gate_every=(_int(train, "train", "gate_every") if "gate_every" in train else 0),
         ),
         antihalluc=AntiHallucConfig(
             eval=_flag(anti, "eval", False),

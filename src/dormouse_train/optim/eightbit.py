@@ -28,6 +28,7 @@ from torch.optim import Optimizer
 
 from ..config import Config
 from .muon import BETAS, WEIGHT_DECAY
+from .rowlr import GROWN_VOCAB, body_rate, checkpoint_rows, configure, scale_rows
 
 __all__ = [
     "BLOCK_SIZE",
@@ -252,6 +253,12 @@ class AdamW8Bit(Optimizer):
         #: `loop` is the reference arm and the rollback, `batched` is the chunked
         #: `_foreach` update, `triton` is the one-kernel-per-parameter update.
         self.mode = mode
+        #: The grown token-table rows move at their own absolute rate; `configure` sets
+        #: these three, and they stay inert when the table was never grown.
+        self.row_lr = 0.0
+        self.row_table: nn.Parameter | None = None
+        self.row_from = GROWN_VOCAB
+        self.row_cap = 0.0
         self._coeff: torch.Tensor | None = None
         self._seed: torch.Tensor | None = None
         self._host_coeff: torch.Tensor = torch.empty(0)
@@ -290,12 +297,26 @@ class AdamW8Bit(Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
+        before = None
+        if self.row_table is not None:
+            before = checkpoint_rows(self.row_table, self.row_from)
         if self.mode == "triton":
             self._step_fused()
         elif self.mode == "batched":
             self._step_batched()
         else:
             self._step_per_parameter()
+        if self.row_table is not None and self.row_lr:
+            #: Relative to the schedule's current body rate, so the rows keep their own
+            #: absolute rate while the body decays.
+            rate = body_rate(self)
+            scale_rows(
+                self.row_table,
+                self.row_from,
+                before,
+                self.row_lr / rate if rate > 0 else 1.0,
+                self.row_cap,
+            )
         return loss
 
     @torch.no_grad()
@@ -606,6 +627,11 @@ def build_8bit(model: nn.Module, config: Config) -> Optimizer:
     if device.type == "cuda":
         fused = _bnb(params, config.train.lr)
         if fused is not None:
+            if config.train.row_lr:
+                raise SystemExit(
+                    "train.row_lr needs the built-in AdamW8Bit; the fused bitsandbytes arm "
+                    "does not expose the table to it"
+                )
             return fused
     #: The Triton arm is the measured fast path (0.05 s against the loop's 1.5 s at the
     #: 1.605B shape). The CPU path stays on the reference loop: it is the arm the
@@ -618,4 +644,6 @@ def build_8bit(model: nn.Module, config: Config) -> Optimizer:
             mode = "batched"
         else:
             mode = "triton"
-    return AdamW8Bit(groups, lr=config.train.lr, betas=ADAMW_BETAS, mode=mode)
+    optimizer = AdamW8Bit(groups, lr=config.train.lr, betas=ADAMW_BETAS, mode=mode)
+    configure(optimizer, model, config.train.row_lr)
+    return optimizer

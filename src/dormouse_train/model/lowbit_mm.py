@@ -479,20 +479,38 @@ class _LowBitLinear(torch.autograd.Function):
         g = grad.reshape(-1, n)
         xf = x.reshape(-1, k)
         fp4 = ctx.kind == "fp4"
+        #: A ragged window leaves M off 64 (648 = 8x81 on the SFT shapes) and both fp4
+        #: packs need it. Zero rows add nothing to either product, so pad the pair, run
+        #: the same GEMM, and slice the padding back off. The aligned arm pads nothing.
+        m = g.shape[0]
+        padded = 0
+        if fp4 and (_bwd_dx() or _bwd_dw()) and m % 64:
+            padded = 64 - m % 64
+            g = torch.cat((g, g.new_zeros((padded, g.shape[1]))))
+            xf = torch.cat((xf, xf.new_zeros((padded, xf.shape[1]))))
+            _bump("bwd_pad")
         if fp4 and ctx.dx_pack is not None:
             gp, gs = fp4_bwd.quantise_rows(g, ctx.module, "dx")
             dx = torch._scaled_mm(
                 gp, ctx.dx_pack.t(), scale_a=gs, scale_b=ctx.dx_scale, out_dtype=grad.dtype
             )
-            dx = fp4_bwd.unscale(dx, ctx.module, "dx").reshape(x.shape)
+            dx = fp4_bwd.unscale(dx, ctx.module, "dx")
             fp4_bwd.step(ctx.module, "dx")
             _bump("bwd_dx_fp4")
             _flops("flops_bwd_dx_fp4", 2 * g.shape[0] * n * k)
         else:
-            dx = ((g @ code.to(g.dtype)) * scale.to(g.dtype)).reshape(x.shape)
+            dx = (g @ code.to(g.dtype)) * scale.to(g.dtype)
             _bump("bwd_dx_dense")
             _flops("flops_bwd_dx_dense", 2 * g.shape[0] * n * k)
-        if fp4 and _bwd_dw() and n % 128 == 0 and k % 128 == 0 and g.shape[0] % 64 == 0:
+        dx = dx[:m].reshape(x.shape)
+        if (
+            fp4
+            and _bwd_dw()
+            and not padded
+            and n % 128 == 0
+            and k % 128 == 0
+            and g.shape[0] % 64 == 0
+        ):
             gc, gs = fp4_bwd.quantise_transposed(g, ctx.module, "dwA")
             took = fp4_bwd.take_tpack(x)
             if took is None:

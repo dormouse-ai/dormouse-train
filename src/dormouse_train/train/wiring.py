@@ -101,7 +101,10 @@ def wire(
     caches_codes = (
         config.train.cuda_graph and config.train.optimizer != "adamw8bit"
     ) or not config.train.grad_checkpoint
-    if config.model.weight_qat in ("ternary_native", "int4_native") and caches_codes:
+    #: Only the ternary read builds codes; the four-bit arm is `lowbit.NativeInt4Linear`,
+    #: which `quant.prepare` never visits, so arming this for it is a counter that stays
+    #: zero and a first step that raises `MissingReport`.
+    if config.model.weight_qat == "ternary_native" and caches_codes:
         counters.enable(
             "code_cache",
             counter="code_builds",

@@ -229,10 +229,17 @@ def _decode(
     max_new: int,
     generator: torch.Generator,
     graph: bool,
-) -> tuple[str, bool]:
-    """Sample from `logits`; return (text, saw_end_token)."""
+) -> tuple[str, bool, int, str]:
+    """Sample from `logits`; return (text, saw_end_token, tokens, stopped_by).
+
+    `stopped_by` is `model` when the model chose `<|end|>`, `harness` when it wrote
+    the `<|user|>` boundary, and `budget` when `max_new` tokens ran out first. A
+    checkpoint whose vocabulary cannot express the end id can only ever report
+    `budget`; the record says so instead of calling the turn a stop.
+    """
     produced: list[int] = []
     saw_end = False
+    stopped_by = "budget"
     for _ in range(max_new):
         scores = logits[0, -1].float()
         if temperature <= 0:
@@ -244,8 +251,10 @@ def _decode(
         tail = tokenizer.decode(produced[-8:], skip_special_tokens=False)
         if "<|end|>" in tail:
             saw_end = True
+            stopped_by = "model"
             break
         if "<|user|>" in tail:
+            stopped_by = "harness"
             break
         session.token.copy_(torch.tensor([[nxt]], device=logits.device))
         with torch.no_grad():
@@ -259,7 +268,7 @@ def _decode(
         text = text.split("<|end|>", 1)[0]
     if "<|user|>" in text:
         text = text.split("<|user|>", 1)[0]
-    return text, saw_end
+    return text, saw_end, len(produced), stopped_by
 
 
 def _checker(task: dict[str, Any], workspace: Path) -> tuple[int, str]:
@@ -291,6 +300,7 @@ def episode(
     keep: bool,
     graph: bool,
     cache_prefill: bool,
+    device: str = "cuda",
 ) -> dict[str, Any]:
     workspace = WORK / label / task["id"] / f"s{sample:03d}"
     sandbox = Sandbox(workspace)
@@ -302,7 +312,7 @@ def episode(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    generator = torch.Generator(device="cuda").manual_seed(seed)
+    generator = torch.Generator(device=device).manual_seed(seed)
     messages: list[dict[str, str]] = [
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": task["prompt"]},
@@ -315,6 +325,8 @@ def episode(
     loop_detected = False
     no_progress = False
     context_overflow = False
+    tokens_out = 0
+    stopped_by = "budget"
     repeat_calls = 0
     last_call: tuple[str, str] | None = None
     repeat_run = 0
@@ -322,7 +334,7 @@ def episode(
     unchanged = 0
     started = time.time()
     session = AgentSession(model, max_seq=int(config.model.seq_len), batch=1)
-    if graph:
+    if graph and device.startswith("cuda"):
         torch.cuda.empty_cache()
         with torch.no_grad():
             session.capture()
@@ -338,18 +350,21 @@ def episode(
         #: Off around the prefill it reads each matrix once and frees it; the captured
         #: single-row step keeps its packed 2-bit codes, which are two orders smaller.
         quant.set_code_cache(cache_prefill)
-        torch.cuda.empty_cache()
-        logits = session.prefill(torch.tensor([ids], device="cuda"))
+        if device.startswith("cuda"):
+            torch.cuda.empty_cache()
+        logits = session.prefill(torch.tensor([ids], device=device))
         quant.set_code_cache(True)
-        text, end = _decode(
+        text, end, produced, turn_stop = _decode(
             session,
             logits,
             tokenizer,
             temperature=temperature,
             max_new=max_new,
             generator=generator,
-            graph=graph,
+            graph=graph and device.startswith("cuda"),
         )
+        tokens_out += produced
+        stopped_by = turn_stop
         saw_end = saw_end or end
         ends.append(end)
         raw_turns.append(text)
@@ -404,6 +419,9 @@ def episode(
         "valid_tool_calls": len(calls),
         "valid_tool_call": bool(calls),
         "stopped": saw_end,
+        "stopped_by": stopped_by,
+        "budget_ended": stopped_by == "budget",
+        "tokens_out": tokens_out,
         "clean_finish": terminated and bool(ends) and ends[-1],
         "loop_detected": loop_detected,
         "no_progress": no_progress,
@@ -423,6 +441,41 @@ def episode(
     if not keep:
         shutil.rmtree(workspace, ignore_errors=True)
     return record
+
+
+def load_model(
+    config_path: Path, checkpoint: Path, device: str = "cuda"
+) -> tuple[DormouseModel, Any, Any]:
+    """Load a checkpoint on `device`; returns (model, tokenizer, config).
+
+    CPU inference is the demo path when the card is busy, so the load is shared by the
+    scorer and the best-of-N driver rather than repeated in each entry point.
+    """
+    config = load_config(str(config_path))
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    model = DormouseModel(config.model).to(device)
+    model.load_state_dict(state["model"])
+    del state
+    if device.startswith("cuda"):
+        torch.cuda.empty_cache()
+    model.eval()
+    #: Capacity dispatch pads every expert to `mean + 6 sigma` slots, so a one-token
+    #: decode reads eight rows and loses the packed 2-bit path (enabled only at m=1),
+    #: which materialises a fp32 copy of the whole FFN. With one expert and top-1 the
+    #: exact slot count is the token count, so the same math fits m=1 and captures.
+    from dormouse_train.model.moe import MoEFFN
+
+    for module in model.modules():
+        if isinstance(module, MoEFFN) and module.experts == 1 and module.top_k == 1:
+
+            def _exact(tokens: int, module: MoEFFN = module) -> int:
+                return max(1, tokens)
+
+            module._slots = _exact  # type: ignore[method-assign]
+    from tokenizers import Tokenizer
+
+    tokenizer = Tokenizer.from_file(str(config.data.tokenizer))
+    return model, tokenizer, config
 
 
 def main() -> None:
@@ -463,29 +516,7 @@ def main() -> None:
     if not tasks:
         raise SystemExit("no tasks selected")
 
-    config = load_config(str(args.config))
-    state = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-    model = DormouseModel(config.model).to("cuda")
-    model.load_state_dict(state["model"])
-    del state
-    torch.cuda.empty_cache()
-    model.eval()
-    #: Capacity dispatch pads every expert to `mean + 6 sigma` slots, so a one-token
-    #: decode reads eight rows and loses the packed 2-bit path (enabled only at m=1),
-    #: which materialises a fp32 copy of the whole FFN. With one expert and top-1 the
-    #: exact slot count is the token count, so the same math fits m=1 and captures.
-    from dormouse_train.model.moe import MoEFFN
-
-    for module in model.modules():
-        if isinstance(module, MoEFFN) and module.experts == 1 and module.top_k == 1:
-
-            def _exact(tokens: int, module: MoEFFN = module) -> int:
-                return max(1, tokens)
-
-            module._slots = _exact  # type: ignore[method-assign]
-    from tokenizers import Tokenizer
-
-    tokenizer = Tokenizer.from_file(str(config.data.tokenizer))
+    model, tokenizer, config = load_model(args.config, args.checkpoint)
     seq_len = int(config.model.seq_len)
     #: Compile the fused KDA kernel for the largest window once, and build the weight
     #: code caches, before the first scored episode (otherwise the first task pays it).

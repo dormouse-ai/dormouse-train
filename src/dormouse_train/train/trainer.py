@@ -30,18 +30,18 @@ from ..data.bin import TokenBin
 from ..data.replay import ReplayMix
 from ..data.sft import SFTBin
 from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
-from ..model import lowbit_mm
+from ..model import lowbit_mm, quant
 from ..model.block import Block
 from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
-from .checkpoint import FILENAME, copy_atomic, corpus_stamp, load, rng_state, save
+from .checkpoint import FILENAME, corpus_stamp, load, rng_state, save
 from .ema import WeightAverage
 from .gate import BaseGate
 from .gradclip import PerParamClip
 from .graph import GraphStep
 from .resume import preflight, restore
-from .schedule import lr_at
+from .schedule import bits_at, lr_at, parse_bits_schedule
 from .step import train_step
 from .wiring import wire
 
@@ -151,6 +151,9 @@ class Trainer:
         lowbit_mm.set_mode(config.model.lowbit_mode)
         lowbit_mm.set_backward(config.model.lowbit_backward)
         lowbit_mm.set_stats(lowbit_mm.enabled())
+        #: The annealed width is a process global like the arithmetic mode: a second run in
+        #: one process must not inherit the first one's step width.
+        quant.set_width(2)
         torch.manual_seed(config.train.seed)
         model = DormouseModel(
             config.model,
@@ -230,6 +233,20 @@ class Trainer:
             raise LoudError(
                 f"the budget is {total} steps",
                 "raise train.tokens above one step's token count, or pass --steps",
+            )
+        schedule = (
+            parse_bits_schedule(config.model.weight_bits_schedule)
+            if config.model.weight_bits_schedule
+            else ()
+        )
+        if schedule and bits_at(schedule, total - 1, total) != 2:
+            #: The ternary tail rounds to zero steps at this budget. A schedule that never
+            #: reaches ternary is a failure, not a configuration: refuse before step 0.
+            raise LoudError(
+                f"weight_bits_schedule {config.model.weight_bits_schedule!r} never reaches "
+                f"ternary in {total} steps",
+                "the ternary tail rounds to zero steps: lengthen the run, or move the last "
+                "boundary earlier",
             )
         out = config.train.out
         out.mkdir(parents=True, exist_ok=True)
@@ -374,6 +391,7 @@ class Trainer:
             torch_compile=config.train.torch_compile,
             cuda_graph=config.train.cuda_graph,
             init_from=None if initial is None else str(initial),
+            weight_bits_schedule=config.model.weight_bits_schedule or None,
             #: From the built model, not the config dict: a field the builder ignored
             #: reads as zero here instead of pretending the run had the mechanism.
             mtp_tokens=model.mtp_tokens,
@@ -468,6 +486,23 @@ class Trainer:
                     )
                 )
             model.set_loop_progress(step / total)
+            step_width: int | None = None
+            if schedule:
+                step_width = bits_at(schedule, step, total)
+                if step_width != quant.current_width():
+                    quant.set_width(step_width)
+                    if step_width == 2:
+                        #: The tail re-reads the shadow with the ternary alphabet; refit the
+                        #: scale that alphabet multiplies, from the shadow the wider phase
+                        #: left, so the first ternary step is not judged against a stale one.
+                        quant.refresh_scales(model)
+                key = f"weight_bits_{step_width}"
+                if key not in counters.enabled:
+                    counters.enable(
+                        key,
+                        why=f"the schedule read {step_width}-bit weights at some step",
+                    )
+                counters.count(key)
             fraction = lr_at(
                 step,
                 total,
@@ -605,6 +640,7 @@ class Trainer:
                 loss=round(result.loss, 6),
                 grad_norm=round(result.grad_norm, 6),
                 lr=lr,
+                weight_bits=step_width,
                 step_s=round(step_s, 4),
                 tok_s=round(result.tokens / step_s, 1),
                 tokens=result.tokens,
@@ -812,7 +848,7 @@ class Trainer:
                 measured = calibrate_lipschitz(model, config.model.loop_lipschitz, self.device)
                 journal.write("lipschitz", step=done, measured=round(measured, 4))
             if done % config.train.ckpt_every == 0 or done == total:
-                saved = save(
+                save(
                     checkpoint_path,
                     model=model,
                     optimizer=optimizer,
@@ -822,14 +858,16 @@ class Trainer:
                     average=(average.state() if average is not None and average.updates else None),
                     clip=(clip.state() if clip is not None else None),
                     rng=rng_state(),
-                )
-                if os.environ.get("DORMOUSE_CKPT_COPY", ""):
                     #: One file is all a resume needs; a pass curve at intermediate steps
                     #: needs the artifact, not the final weights. Env-gated so an ordinary
-                    #: run pays no disk for copies nobody measured.
-                    #: Copy to a temp name and rename: a curve reader that opens the
-                    #: final name must never see a half-written artifact.
-                    copy_atomic(saved, out / f"ckpt_step{done}.pt")
+                    #: run pays no disk for copies nobody measured. The save writes it
+                    #: under its own lock, so a copy can never hold another save's step.
+                    copy_to=(
+                        out / f"ckpt_step{done}.pt"
+                        if os.environ.get("DORMOUSE_CKPT_COPY", "")
+                        else None
+                    ),
+                )
         body = sum(
             parameter.numel()
             for name, parameter in model.named_parameters()

@@ -732,3 +732,106 @@ def test_every_table_refuses_an_unknown_key(tmp_path: Path, text: str, match: st
         handle.write(text + "\n")
     with pytest.raises(LoudError, match=match):
         load_config(path)
+
+
+def test_four_bit_weights_refuse_the_ternary_forward_gemm(tmp_path: Path) -> None:
+    """`lowbit_mode` drives the ternary codes' GEMM; a four-bit body never calls it."""
+    path = write_config(tmp_path, weight_qat="int4_native", model={"lowbit_mode": '"nvfp4"'})
+    with pytest.raises(LoudError, match=r"lowbit_mode"):
+        load_config(path)
+
+
+def test_four_bit_weights_quantise_the_ffn_factor_pair(tmp_path: Path) -> None:
+    """`ffn_tsct_rank` is not ternary-only: a four-bit body reads its factors at four bits.
+
+    `configs/train_fp4_rank256.toml` and `train_fp4_rank320.toml` are exactly this
+    combination. `FactorLinear` is not an `nn.Linear`, so a test that only looks at
+    `nn.Linear` never sees the pair; the factors would train on their fp32 shadows while
+    the file anchor charges them four bits. Only the released head stays fp32.
+    """
+    import torch
+    from torch import nn
+
+    from dormouse_train.model.lowbit import NativeInt4Linear
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.model.tsct import NativeFactorLinear
+
+    config = load_config(
+        write_config(
+            tmp_path,
+            weight_qat="int4_native",
+            ffn_tsct_rank=16,
+            model={"factor_bits": 4},
+        )
+    )
+    model = DormouseModel(config.model)
+    mlp = model.blocks[0].mlp
+    assert isinstance(mlp.gate, NativeFactorLinear), "the ffn gate factor pair stayed fp32"
+    assert isinstance(mlp.up, NativeFactorLinear), "the ffn up factor pair stayed fp32"
+    assert isinstance(mlp.down, NativeFactorLinear), "the ffn down factor pair stayed fp32"
+    assert mlp.up.bits == 4
+    #: The read is the per-row INT4 code, not the shadow: every code lies on the
+    #: integer grid `round(w / (absmean(w)/√7))` inside [-8, 7].
+    code = mlp.up.u_code()
+    scale = mlp.up.u.detach().abs().mean(dim=-1, keepdim=True) / torch.tensor(7.0).sqrt()
+    quotient = (code / scale).detach()
+    assert torch.allclose(quotient, quotient.round(), atol=1e-4)
+    assert quotient.abs().max() <= 8.0
+    assert not torch.equal(code, mlp.up.u), "the forward read the fp32 shadow"
+    stayed = [
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, nn.Linear) and not isinstance(module, NativeInt4Linear)
+    ]
+    assert stayed == ["head"], "a dense projection other than the released head stayed fp32"
+
+
+def test_four_bit_weights_refuse_a_two_bit_factor_pair(tmp_path: Path) -> None:
+    """A four-bit body cannot be priced at two-bit factors: the pair reads four bits."""
+    path = write_config(
+        tmp_path,
+        weight_qat="int4_native",
+        ffn_tsct_rank=16,
+        model={"factor_bits": 2},
+    )
+    with pytest.raises(LoudError, match=r"factor_bits"):
+        load_config(path)
+
+
+def test_four_bit_weights_refuse_the_ternary_block_split(tmp_path: Path) -> None:
+    """`hi_precision_blocks` widens some blocks beside ternary ones; all-wide is a no-op."""
+    path = write_config(tmp_path, weight_qat="int4_native", model={"hi_precision_blocks": 1})
+    with pytest.raises(LoudError, match=r"hi_precision_blocks"):
+        load_config(path)
+
+
+def test_four_bit_weights_load_alone(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, weight_qat="int4_native"))
+    assert config.model.weight_qat == "int4_native"
+
+
+def test_four_bit_weights_arm_no_ternary_code_cache(tmp_path: Path) -> None:
+    """`code_cache` proves `quant.prepare`; a four-bit body registers no ternary slots."""
+    import torch
+
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.wiring import wire
+
+    config = load_config(write_config(tmp_path, weight_qat="int4_native"))
+    model = DormouseModel(config.model)
+    counters = wire(config, model, engine="AdamW8Bit", clip=None, device=torch.device("cpu"))
+    assert "int4_native" in counters.enabled
+    assert "code_cache" not in counters.enabled
+
+
+def test_ternary_weights_still_require_the_code_cache(tmp_path: Path) -> None:
+    """The ternary arm builds its codes once per step, so its counter stays armed."""
+    import torch
+
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.wiring import wire
+
+    config = load_config(write_config(tmp_path, weight_qat="ternary_native"))
+    model = DormouseModel(config.model)
+    counters = wire(config, model, engine="AdamW8Bit", clip=None, device=torch.device("cpu"))
+    assert "code_cache" in counters.enabled

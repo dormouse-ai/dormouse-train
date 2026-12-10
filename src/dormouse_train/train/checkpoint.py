@@ -162,8 +162,13 @@ def save(
     clip: dict[str, Any] | None = None,
     structure: dict[str, Any] | None = None,
     rng: dict[str, Any] | None = None,
+    copy_to: str | Path | None = None,
 ) -> Path:
-    """Write `ckpt.pt`, creating its directory; return the path written."""
+    """Write `ckpt.pt`, creating its directory; return the path written.
+
+    `copy_to` is written under the same directory lock, so a copy cannot hold another
+    save's weights: the copy is made from the checkpoint this call just published.
+    """
     target = Path(path)
     if step < 0:
         raise LoudError(f"step={step} is negative", "count completed optimizer steps")
@@ -200,9 +205,7 @@ def save(
     lock = os.open(target.parent, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        handle, name = tempfile.mkstemp(
-            dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
-        )
+        handle, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
         os.close(handle)
         temporary = Path(name)
         try:
@@ -212,80 +215,88 @@ def save(
             #: next boot has never heard of.
             with temporary.open("rb") as weights:
                 os.fsync(weights.fileno())
-            os.replace(temporary, target)
-            _fsync_directory(target.parent)
-            #: A health check must not load 900 MB of weights to learn the step, so the
-            #: step is stamped beside the checkpoint. Written and flushed after the
-            #: weights are in place, so a crash can leave a stamp newer than the weights
-            #: but never a renamed sum of two saves.
             stamp = target.parent / "ckpt.step"
-            stamp_tmp = target.parent / f".{stamp.name}.tmp"
-            with stamp_tmp.open("w", encoding="utf-8") as marker:
-                marker.write(str(step))
-                marker.flush()
-                os.fsync(marker.fileno())
-            os.replace(stamp_tmp, stamp)
-            _fsync_directory(target.parent)
+            #: The weights and the marker are two names; a failure after the weights are
+            #: published but before the marker is would leave step 10 beside step 3, a
+            #: pair `load` refuses and the run cannot resume from. Keep the previous
+            #: pair as hard links so a failed publish can put both back.
+            weights_backup = _backup(target)
+            stamp_backup = _backup(stamp)
+            try:
+                os.replace(temporary, target)
+                _fsync_directory(target.parent)
+                #: A health check must not load 900 MB of weights to learn the step, so
+                #: the step is stamped beside the checkpoint. Written and flushed after
+                #: the weights are in place, so a crash can leave a stamp newer than the
+                #: weights but never a renamed sum of two saves.
+                stamp_tmp = target.parent / f".{stamp.name}.tmp"
+                with stamp_tmp.open("w", encoding="utf-8") as marker:
+                    marker.write(str(step))
+                    marker.flush()
+                    os.fsync(marker.fileno())
+                os.replace(stamp_tmp, stamp)
+                _fsync_directory(target.parent)
+            except BaseException:
+                if weights_backup is not None:
+                    os.replace(weights_backup, target)
+                if stamp_backup is not None:
+                    os.replace(stamp_backup, stamp)
+                raise
+            finally:
+                for backup in (weights_backup, stamp_backup):
+                    if backup is not None:
+                        backup.unlink(missing_ok=True)
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise
+        if copy_to is not None:
+            #: Derived artifact: a failed copy does not roll back the checkpoint it copies.
+            copy_atomic(target, copy_to)
     finally:
         os.close(lock)
     return target
 
 
+def _backup(path: Path) -> Path | None:
+    """A hard link to `path` under a temporary name, or None when it does not exist."""
+    if not path.exists():
+        return None
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".bak")
+    os.close(handle)
+    backup = Path(name)
+    backup.unlink()
+    os.link(path, backup)
+    return backup
+
+
 def truncate_journal(path: str | Path, step: int) -> None:
-    """Start a new journal segment at `step` without rewriting the live file.
+    """Record a resume boundary in the journal without removing a single byte.
 
     A crash can journal step N after its checkpoint is written; resuming from the
     checkpoint then re-runs N and would append it a second time.
 
-    Rewriting the live file in place lost every record a concurrent writer appended
-    between the read and the `os.replace` (measured: 4000 written, 809 kept, 3191 lost).
-    Instead the live file is moved aside whole and a new file is created whose first
-    record names it. Nothing is rewritten, so nothing can be lost; the reader follows the
-    chain and drops the records at or after `step`, which is the only truncation meant.
+    The first version rewrote the live file in place and lost every record a concurrent
+    writer appended between the read and the `os.replace` (4000 written, 809 kept, 3191
+    lost). The second moved the file aside and created a new head afterwards; a kill in
+    that window left no `run.jsonl` at all and 140 orphaned bytes in the segment, so the
+    next resume started fresh. This version appends one `resume` record to the live file:
+    the journal never disappears, the append is one `write` under `O_APPEND`, and the
+    reader drops the records at or after `step` that precede the marker. Nothing is
+    rewritten and nothing is renamed, so no window can lose the chain.
     """
     target = Path(path)
     if not target.exists():
         return
     if not any(_at_or_after(record, step) for record in Journal.open(target).records):
         return
-    segments: list[str] = []
-    #: `os.replace` is atomic: any bytes a writer already appended stay in the renamed
-    #: file, and a writer that opened the path afterwards creates a fresh one, which is
-    #: moved aside in turn rather than replaced.
-    segment = _segment(target)
-    os.replace(target, segment)
-    segments.append(segment.name)
-    handle: int | None = None
-    for _ in range(4):
-        try:
-            handle = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-            break
-        except FileExistsError:
-            racer = _segment(target)
-            os.replace(target, racer)
-            segments.append(racer.name)
-    if handle is None:
-        raise LoudError(
-            f"another process keeps creating {target} while it is being resumed",
-            "stop the other writer: two processes appending one journal is the corruption",
-        )
-    marker = json.dumps({"kind": "resume", "from": segments, "step": step}, sort_keys=True)
+    marker = json.dumps({"kind": "resume", "step": step}, sort_keys=True) + "\n"
+    handle = os.open(target, os.O_WRONLY | os.O_APPEND)
     try:
-        os.write(handle, (marker + "\n").encode("utf-8"))
+        os.write(handle, marker.encode("utf-8"))
         os.fsync(handle)
     finally:
         os.close(handle)
     _fsync_directory(target.parent)
-
-
-def _segment(path: Path) -> Path:
-    """A fresh sibling name to move a journal file to."""
-    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".seg")
-    os.close(handle)
-    return Path(name)
 
 
 def _at_or_after(record: dict[str, Any], step: int) -> bool:
@@ -310,7 +321,12 @@ def _plain(value: Any) -> Any:
 
 
 def load(path: str | Path) -> Checkpoint:
-    """Read `ckpt.pt`, refusing a missing file or an unknown version."""
+    """Read `ckpt.pt`, refusing a missing file or an unknown version.
+
+    The directory flock is shared with `save`: reading the weights after a save has
+    published them but before it has published its `ckpt.step` would compare two
+    different saves and refuse a pair that is about to become consistent.
+    """
     source = Path(path)
     if not source.exists():
         raise LoudError(
@@ -322,6 +338,15 @@ def load(path: str | Path) -> Checkpoint:
             f"checkpoint {source} is empty (0 bytes)",
             "restore it from a copy; an empty file cannot be resumed",
         )
+    lock = os.open(source.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        return _read_checkpoint(source)
+    finally:
+        os.close(lock)
+
+
+def _read_checkpoint(source: Path) -> Checkpoint:
     #: `weights_only=True` refuses pickled classes, so a shared checkpoint cannot execute
     #: code on load; the payload holds only tensors and primitives. A version-1 file
     #: stores `Path` objects and fails here, which is reported as a migration, not as a

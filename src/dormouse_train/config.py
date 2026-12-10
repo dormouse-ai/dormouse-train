@@ -59,6 +59,10 @@ class ModelConfig:
     #: `none` is the dense fp32 arm; `ternary_native` reads `scale·{-1,0,+1}` from
     #: step 0, with the fp32 weights kept as the optimizer's shadow.
     weight_qat: str = "none"
+    #: Anneal the quantised body from four bits to ternary over the run:
+    #: `"4:0.8,3:0.9,2:1.0"` reads 4 bits to 80% of the budget, 3 bits to 90%, ternary
+    #: after. Empty is the fixed `weight_qat` width. Needs `weight_qat=ternary_native`.
+    weight_bits_schedule: str = ""
     #: Arithmetic for the ternary projections' forward GEMM: `off` is the dense bf16
     #: read, `nvfp4` is an opt-in throughput arm. Four-bit activations are a different
     #: function, not a rounding of the dense one: the quantiser's own error is 11.5% L2
@@ -430,6 +434,16 @@ class DataConfig:
     tokenizer: Path
     dtype: str = "uint16"
     kind: str = "pretrain"
+    #: The pretraining stream sampled into every SFT window. `None` trains SFT alone.
+    #: The base distribution is what the gate measures: a format pass that forgets it
+    #: is the failure this key exists to prevent.
+    replay: Path | None = None
+    #: Fraction of each batch drawn from `replay`; the mask marks those rows
+    #: unsupervised so replay tokens teach the language, not the assistant objective.
+    replay_fraction: float = 0.0
+    #: The pretraining held-out split. The gate scores this stream, not the SFT
+    #: held-out, because the question is whether the base language survived.
+    base_heldout: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -466,6 +480,12 @@ class TrainConfig:
     #: BPB, so a run that intends to add a format must name a narrower set.
     trainable: str = "all"
     optimizer: str = "adamw"
+    #: A separate rate for the token-table rows a grown vocabulary appended (ids at or
+    #: above 32,768), in absolute units; 0 keeps the whole table on `lr`. A zero row has
+    #: no gradient of its own, so at a continuation rate it would not move: 2607.15232
+    #: measures fresh rows peaking above the body, and the published post-tokenizer-change
+    #: runs (2608.03494, 2610.15373) use 1e-5 or more. Refused unless the table is grown.
+    row_lr: float = 0.0
     #: Storage of the master weights: `fp32` is the old 4-byte shadow, `bf16` halves the
     #: weight and gradient bill and needs stochastic rounding in the optimizer, because a
     #: 1e-5 update is below one bf16 ulp.
@@ -513,6 +533,11 @@ class TrainConfig:
     #: Fraction of the run before the average starts; early weights are not noise
     #: around the answer, they are the wrong answer.
     weight_average_start: float = 0.5
+    #: Steps between base-held-out gate measurements; `0` turns the gate off. The
+    #: gate is the only guard that sees forgetting before the run is over: it aborts
+    #: when the pretraining held-out loss rises past the baseline by more than 2%, more
+    #: than 1.5x in one measurement, or when the tied table's norm moves more than 1%.
+    gate_every: int = 0
 
 
 @dataclass(frozen=True)

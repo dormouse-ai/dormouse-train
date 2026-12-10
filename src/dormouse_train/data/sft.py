@@ -165,8 +165,38 @@ class SFTBin:
         if self._marker_starts.size == 0:
             raise ValueError(f"no {ASSISTANT} turn in {self._bin.path}")
         mask = assistant_mask(self._bin.tokens, assistant_ids=assistant_ids, end_ids=end_ids)
+        self._assert_terminators_supervised(mask, end_ids)
         check_sft_manifest(self._bin.path, tokens=len(self._bin), supervised=int(mask.sum()))
         self._tokenizer: Tokenizer | None = None
+
+    def _assert_terminators_supervised(
+        self, mask: np.ndarray, end_ids: Sequence[int]
+    ) -> None:
+        """Every supervised turn's stop token must itself be in the mask.
+
+        The span rule is only useful if the last token it names is the stop id: a mask
+        that ends one token early teaches the answer but never the end, which is the
+        measured failure (`teacher EOS reaches the student at ~1e-11`). Checking the
+        builder here, not only the loader, ties the mask to the id the corpus wrote.
+        """
+        if self._span_ends.size == 0:
+            return
+        terminators = (self._span_ends - 1).astype(np.int64)
+        stop = int(end_ids[-1])
+        tokens = np.asarray(self._bin.tokens[terminators])
+        wrong = tokens != stop
+        if wrong.any():
+            raise ValueError(
+                f"{int(wrong.sum())} assistant turns end on a token other than the stop "
+                f"id {stop}: the span rule and the stream disagree about the terminator"
+            )
+        unsupervised = ~mask[terminators].astype(bool)
+        if unsupervised.any():
+            raise ValueError(
+                f"{int(unsupervised.sum())} of {terminators.size} assistant turns have "
+                f"their stop id {stop} outside the supervised mask: the loss would never "
+                "teach the end marker"
+            )
 
     @classmethod
     def from_tokenizer(
