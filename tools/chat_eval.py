@@ -165,7 +165,9 @@ def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "any_repeat_rate": round(sum(row["repeated16"] for row in judged) / judged_n, 4),
         #: An empty set has no median. --post-tool 0 legitimately yields no after-tool rows
         #: and the summary must still be written; 0.0 says "no rows", it does not claim a length.
-        "median_tokens": round(statistics.median([row["tokens"] for row in rows]), 1) if rows else 0.0,
+        "median_tokens": (
+            round(statistics.median([row["tokens"] for row in rows]), 1) if rows else 0.0
+        ),
     }
 
 

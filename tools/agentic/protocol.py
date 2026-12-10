@@ -15,12 +15,19 @@ import re
 from collections.abc import Mapping, Sequence
 
 __all__ = [
+    "MISSING_EXIT",
     "SYSTEM",
     "TOOLS",
     "parse_tool_call",
     "render_messages",
+    "render_tool_result",
     "serialize_tool_call",
 ]
+
+#: A harness may record a tool result without an exit code. It still has to print an
+#: integer: `None` became the literal `null` in training, while evaluation can only ever
+#: emit an integer. -1 is outside every code the evaluation tools return (0, 1, 124).
+MISSING_EXIT = -1
 
 TOOLS = {
     "shell": {"command": "the shell command to run"},
@@ -74,14 +81,27 @@ def parse_tool_call(text: str) -> tuple[str, dict[str, object]] | None:
     return None
 
 
+def render_tool_result(exit_code: int, output: str) -> str:
+    """The one user turn a tool result becomes, shared by training, evaluation, serving."""
+    return f"Tool result (exit {exit_code}):\n{output}"
+
+
 def _tool_text(message: Mapping[str, object]) -> str:
-    """Flatten an OpenAI tool result into the user turn the model reads."""
+    """Flatten an OpenAI tool result into the user turn the model reads.
+
+    The exit code travels as an `exit_code` field when the client sends one; a client
+    that does not (OpenCode does not) renders the same `MISSING_EXIT` sentinel the SFT
+    builder writes, so the live prompt cannot drift from the corpus.
+    """
     content = message.get("content", "")
     if isinstance(content, list):
         content = "".join(
             str(part.get("text", "")) for part in content if isinstance(part, Mapping)
         )
-    return f"Tool result:\n{content}"
+    exit_code = message.get("exit_code")
+    if not isinstance(exit_code, int) or isinstance(exit_code, bool):
+        exit_code = MISSING_EXIT
+    return render_tool_result(exit_code, str(content))
 
 
 def render_messages(messages: Sequence[Mapping[str, object]]) -> list[dict[str, str]]:

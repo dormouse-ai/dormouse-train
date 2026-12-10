@@ -38,7 +38,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from protocol import SYSTEM, parse_tool_call, render_messages, serialize_tool_call  # noqa: E402
+from protocol import (  # noqa: E402
+    SYSTEM,
+    parse_tool_call,
+    render_messages,
+    render_tool_result,
+    serialize_tool_call,
+)
 from sandbox import Sandbox  # noqa: E402
 from sft import _encode as encode_chat  # noqa: E402
 
@@ -207,6 +213,11 @@ def _tool_text(
         return 124, f"Tool timed out after {TOOL_TIMEOUT}s"
     except (ValueError, OSError) as exc:
         return 1, f"{type(exc).__name__}: {exc}"
+
+
+def result_turn(exit_code: int, output: str) -> dict[str, str]:
+    """The user turn a tool result becomes; the same text the SFT corpus carries."""
+    return {"role": "user", "content": render_tool_result(exit_code, output)}
 
 
 def _workspace_fingerprint(workspace: Path) -> str:
@@ -392,7 +403,7 @@ def episode(
         code, output = _tool_text(name, arguments, workspace, sandbox)
         calls.append({"tool": name, "arguments": arguments, "exit": code, "output": output[:800]})
         messages.append({"role": "assistant", "content": lead + "\n" + block})
-        messages.append({"role": "user", "content": f"Tool result (exit {code}):\n{output}"})
+        messages.append(result_turn(code, output))
         fingerprint = _workspace_fingerprint(workspace)
         if fingerprint == last_fingerprint:
             unchanged += 1
