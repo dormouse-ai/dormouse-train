@@ -17,6 +17,7 @@ The fraction is of *total steps*, and `step` is 0-based:
 
 from __future__ import annotations
 
+import itertools
 import math
 
 __all__ = ["MIN_TERNARY_TAIL", "SCHEDULES", "bits_at", "lr_at", "parse_bits_schedule"]
@@ -66,8 +67,7 @@ def parse_bits_schedule(text: str) -> tuple[tuple[int, float], ...]:
             )
         if not 0.0 < fraction <= 1.0 or fraction != fraction:
             raise ValueError(
-                f"weight_bits_schedule fraction {fraction} is outside (0, 1]; "
-                f"got entry {entry!r}"
+                f"weight_bits_schedule fraction {fraction} is outside (0, 1]; got entry {entry!r}"
             )
         entries.append((bits, fraction))
     schedule = tuple(entries)
@@ -76,12 +76,12 @@ def parse_bits_schedule(text: str) -> tuple[tuple[int, float], ...]:
             f"weight_bits_schedule {text!r} has no width change; set weight_qat alone "
             "for a fixed width"
         )
-    for (wide, _), (narrow, _) in zip(schedule, schedule[1:], strict=False):
+    for (wide, _), (narrow, _) in itertools.pairwise(schedule):
         if narrow >= wide:
             raise ValueError(
                 f"weight_bits_schedule widths must fall: {wide} then {narrow} in {text!r}"
             )
-    for (_, before), (_, after) in zip(schedule, schedule[1:], strict=False):
+    for (_, before), (_, after) in itertools.pairwise(schedule):
         if after <= before:
             raise ValueError(
                 f"weight_bits_schedule fractions must rise: {before} then {after} in {text!r}"

@@ -142,7 +142,14 @@ def long_task(family: str, rng: random.Random, seed: int) -> Task:
             text = "".join(rng.choice(ALPHABET) for _ in range(64))
             if text == text[::-1]:
                 text = text[:-1] + ("a" if text[-1] != "a" else "b")
-        return Task("strings", "palindrome", seed, f"palindrome {text}", palindrome_trace(text), "palindrome:64")
+        return Task(
+            "strings",
+            "palindrome",
+            seed,
+            f"palindrome {text}",
+            palindrome_trace(text),
+            "palindrome:64",
+        )
     raise ValueError(family)
 
 
@@ -183,9 +190,9 @@ def heldout_docs(kind: str, size: int) -> list[tuple[str, str]]:
         elif kind == "sort18" and head[0] == "insertion-sort" and len(head) == 19:
             if len(tokenizer.encode(text).ids) <= 2000:
                 rows.append((prompt, target))
-        elif kind == "palindrome24" and head[0] == "palindrome" and len(head[1]) == 24:
-            rows.append((prompt, target))
-        elif kind == "brackets18" and head[0] == "balanced" and 16 <= len(head[1]) <= 18:
+        elif (kind == "palindrome24" and head[0] == "palindrome" and len(head[1]) == 24) or (
+            kind == "brackets18" and head[0] == "balanced" and 16 <= len(head[1]) <= 18
+        ):
             rows.append((prompt, target))
         if len(rows) >= size:
             break
@@ -279,7 +286,7 @@ def main() -> None:
         ("brackets18", 520),
         ("palindrome24", 620),
     ):
-        for index, (prompt, target) in enumerate(heldout_docs(kind, args.short_tasks)):
+        for prompt, target in heldout_docs(kind, args.short_tasks):
             plan.append((kind, "short", prompt, target, max_new))
 
     rows: list[dict[str, object]] = []

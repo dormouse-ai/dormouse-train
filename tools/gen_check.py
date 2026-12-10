@@ -22,10 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools" / "agentic"))
 
+from evaluate import AgentSession  # noqa: E402
+
 from dormouse_train.config_load import load_config  # noqa: E402
 from dormouse_train.data.sft import render_chat  # noqa: E402
 from dormouse_train.model.model import DormouseModel  # noqa: E402
-from evaluate import AgentSession  # noqa: E402
 
 PROMPTS = (
     ("greeting", "hello"),
@@ -61,9 +62,7 @@ def generate(
     seq_len: int,
     device: torch.device,
 ) -> dict[str, Any]:
-    prompt = render_chat(
-        ({"role": "user", "content": user}, {"role": "assistant", "content": ""})
-    )
+    prompt = render_chat(({"role": "user", "content": user}, {"role": "assistant", "content": ""}))
     window = tok.encode(prompt, add_special_tokens=False).ids[-seq_len:]
     session = AgentSession(model, max_seq=seq_len, batch=1)
     logits = session.prefill(torch.tensor([window], device=device))

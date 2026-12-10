@@ -139,13 +139,12 @@ def test_the_four_bit_segment_reports_its_counter() -> None:
     """
     config, _trainer, _model, _clip, _average = _built()
     multi = dataclasses.replace(
-        config, model=dataclasses.replace(
+        config,
+        model=dataclasses.replace(
             config.model, loop_passes=6, loop_form="residual", loop_loss_weight=0.0
-        )
+        ),
     )
-    built, _optimizer, _clip2, _average2, _engine = Trainer(
-        multi, steps=2, device="cpu"
-    ).build(2)
+    built, _optimizer, _clip2, _average2, _engine = Trainer(multi, steps=2, device="cpu").build(2)
     assert built._full_loop_requested() is True, (
         "the segment only exists when the loop has more than one pass"
     )

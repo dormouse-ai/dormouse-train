@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from tasks import BUGS  # noqa: E402
+from tasks import BUGS
 
 ROOT = Path(__file__).resolve().parents[2]
 TASKS = ROOT / "data-agentic" / "tasks" / "tasks.jsonl"

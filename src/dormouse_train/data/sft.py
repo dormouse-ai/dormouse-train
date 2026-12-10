@@ -169,9 +169,7 @@ class SFTBin:
         check_sft_manifest(self._bin.path, tokens=len(self._bin), supervised=int(mask.sum()))
         self._tokenizer: Tokenizer | None = None
 
-    def _assert_terminators_supervised(
-        self, mask: np.ndarray, end_ids: Sequence[int]
-    ) -> None:
+    def _assert_terminators_supervised(self, mask: np.ndarray, end_ids: Sequence[int]) -> None:
         """Every supervised turn's stop token must itself be in the mask.
 
         The span rule is only useful if the last token it names is the stop id: a mask
@@ -229,9 +227,9 @@ class SFTBin:
         for index in range(batches):
             _, targets, mask = self.eval_batch(index, batch, seq_len)
             chunks.append(targets[mask.bool()].numpy())
-        targets = np.concatenate(chunks)
-        total = sum(len(self._tokenizer.decode([int(token)]).encode()) for token in targets)
-        return total / max(1, targets.size)
+        tokens = np.concatenate(chunks)
+        total = sum(len(self._tokenizer.decode([int(token)]).encode()) for token in tokens)
+        return total / max(1, tokens.size)
 
     def __len__(self) -> int:
         """How many tokens the file holds."""

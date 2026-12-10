@@ -12,8 +12,8 @@ from dormouse_core.counters import Counters
 
 from dormouse_train.config import ModelConfig
 from dormouse_train.model.hybrid_ffn import HybridFFN, gate_stats
-from dormouse_train.model.moe import MoEFFN
 from dormouse_train.model.model import DormouseModel
+from dormouse_train.model.moe import MoEFFN
 
 
 def _config(**overrides: object) -> ModelConfig:

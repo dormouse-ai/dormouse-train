@@ -264,9 +264,7 @@ def build(
     train_tokens, supervised = write("train.bin", train_ids)
     hold_tokens, hold_supervised = write("heldout.bin", hold_ids) if hold_ids else (0, 0)
     token_sha = hashlib.sha256(tokenizer_path.read_bytes()).hexdigest()
-    teacher = (
-        "Bonsai 2.5 27B (local llama-server, 8092)" if label.startswith("bonsai") else label
-    )
+    teacher = "Bonsai 2.5 27B (local llama-server, 8092)" if label.startswith("bonsai") else label
     train_bpt = round(train_bytes / max(1, train_tokens), 6)
     meta = {
         "label": label,

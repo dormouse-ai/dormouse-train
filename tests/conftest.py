@@ -8,7 +8,6 @@ runs them.
 from __future__ import annotations
 
 import os
-
 from pathlib import Path
 
 import pytest
@@ -23,6 +22,7 @@ def corpus() -> Path:
     if not (CORPUS / "data-100m" / "train.bin.json").exists():
         pytest.skip(f"external mix corpus is not checked out at {CORPUS}")
     return CORPUS
+
 
 #: Tests build `Trainer` objects that would otherwise take the machine's GPU claim and
 #: then refuse the next one, or refuse outright because the pretrain holds it. Sharing is

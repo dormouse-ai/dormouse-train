@@ -74,9 +74,7 @@ def main() -> None:
     if args.weights == "average" and checkpoint.model_avg is not None:
         state = checkpoint.model_avg["model"]
     device = torch.device(
-        ("cuda" if torch.cuda.is_available() else "cpu")
-        if args.device == "auto"
-        else args.device
+        ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
     )
     model = DormouseModel(config.model).to(device)
     model.load_state_dict({name: value.to(device) for name, value in state.items()})
@@ -112,9 +110,7 @@ def main() -> None:
     moves: list[float | None] = [None]
     cosines: list[float | None] = [None]
     for before, after in itertools.pairwise(states):
-        moves.append(
-            round(float((after - before).norm() / (before.norm() + 1e-9)), 12)
-        )
+        moves.append(round(float((after - before).norm() / (before.norm() + 1e-9)), 12))
         cosines.append(
             round(
                 float(

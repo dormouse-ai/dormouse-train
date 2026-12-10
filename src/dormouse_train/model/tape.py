@@ -17,6 +17,7 @@ costs a matmul per step and a hard read costs a gather.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 import torch
 from torch import nn
@@ -91,14 +92,17 @@ class Tape(nn.Module):
             return read
         state = h.float()
         value = read.float()
-        state_norm = state.norm(dim=-1, keepdim=True).clamp_min(self.eps)
+        #: torch's shipped stubs leave `Tensor.norm` untyped; the casts restore the type.
+        state_norm = cast(torch.Tensor, state.norm(dim=-1, keepdim=True)).clamp_min(self.eps)
         if mode == "clip":
             state_rms = state.pow(2).mean().sqrt().clamp_min(self.eps)
             value_rms = value.pow(2).mean().sqrt().clamp_min(self.eps)
             scaled = value * (state_rms / value_rms)
-            cap = state_norm / scaled.norm(dim=-1, keepdim=True).clamp_min(self.eps)
+            cap = state_norm / cast(torch.Tensor, scaled.norm(dim=-1, keepdim=True)).clamp_min(
+                self.eps
+            )
             return (scaled * cap.clamp(max=1.0)).to(read.dtype)
-        value_norm = value.norm(dim=-1, keepdim=True).clamp_min(self.eps)
+        value_norm = cast(torch.Tensor, value.norm(dim=-1, keepdim=True)).clamp_min(self.eps)
         scale = state_norm / value_norm * alpha
         return (value * scale).to(read.dtype)
 

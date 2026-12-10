@@ -96,14 +96,13 @@ class LossMixin:
         else:
             pass_sink: Callable[[int, torch.Tensor, tuple[int, int] | None], None] | None = None
             if self.log_pass_loss:
+
                 def _record(
                     pass_index: int, hidden: torch.Tensor, span: tuple[int, int] | None
                 ) -> None:
                     with torch.no_grad():
                         flat = self.norm(hidden.detach()).reshape(-1, self.config.d_model)
-                        target, pass_weights = self._pass_targets(
-                            y, weights, span, flat.shape[0]
-                        )
+                        target, pass_weights = self._pass_targets(y, weights, span, flat.shape[0])
                         piece = chunked_loss(
                             self.head, flat, target, weights=pass_weights, chunk=chunk
                         )

@@ -100,9 +100,21 @@ def main() -> None:
         "documents_meta": list(meta.get("documents_meta") or []) + docs,
     }
     args.out.with_suffix(args.out.suffix + ".json").write_text(json.dumps(out_meta, indent=1))
-    print(json.dumps({key: out_meta[key] for key in ("tokens", "supervised_tokens",
-                                                     "supervised_fraction", "added_tokens",
-                                                     "added_documents")}, indent=1))
+    print(
+        json.dumps(
+            {
+                key: out_meta[key]
+                for key in (
+                    "tokens",
+                    "supervised_tokens",
+                    "supervised_fraction",
+                    "added_tokens",
+                    "added_documents",
+                )
+            },
+            indent=1,
+        )
+    )
 
 
 if __name__ == "__main__":

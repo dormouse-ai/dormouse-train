@@ -24,7 +24,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from serve_openai import Engine  # noqa: E402  (the path insert is the import)
+from serve_openai import Engine
 
 __all__ = ["measure"]
 
@@ -35,7 +35,10 @@ def _prompts(path: Path, count: int) -> list[dict[str, str]]:
     rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     step = max(1, len(rows) // count)
     chosen = rows[::step][:count]
-    return [{"id": str(row.get("id", index)), "text": str(row["prompt"])} for index, row in enumerate(chosen)]
+    return [
+        {"id": str(row.get("id", index)), "text": str(row["prompt"])}
+        for index, row in enumerate(chosen)
+    ]
 
 
 def measure(engine: Engine, prompts: list[dict[str, str]], limit: int) -> dict[str, object]:

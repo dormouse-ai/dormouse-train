@@ -82,7 +82,9 @@ def prove(base: dict, grown: dict, vocab: int) -> None:
     base_a, base_b = base["model"]["embed.a"], base["model"]["embed.b"]
     grown_a, grown_b = grown["model"]["embed.a"], grown["model"]["embed.b"]
     if tuple(grown_a.shape) != (vocab, base_a.shape[1]):
-        raise SystemExit(f"grown table is {tuple(grown_a.shape)}, expected ({vocab}, {base_a.shape[1]})")
+        raise SystemExit(
+            f"grown table is {tuple(grown_a.shape)}, expected ({vocab}, {base_a.shape[1]})"
+        )
     if not torch.equal(grown_a[:rows], base_a):
         raise SystemExit(f"rows 0-{rows - 1} were touched")
     if grown_a[rows:].count_nonzero():

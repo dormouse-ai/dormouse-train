@@ -23,11 +23,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools" / "agentic"))
 
+from evaluate import SYSTEM, AgentSession  # noqa: E402
+from protocol import serialize_tool_call  # noqa: E402
+
 from dormouse_train.config_load import load_config  # noqa: E402
 from dormouse_train.data.sft import render_chat  # noqa: E402
 from dormouse_train.model.model import DormouseModel  # noqa: E402
-from evaluate import AgentSession, SYSTEM  # noqa: E402
-from protocol import serialize_tool_call  # noqa: E402
 
 K = 16
 
@@ -49,7 +50,9 @@ def repetition(ids: list[int]) -> tuple[float, bool]:
     return duplicates / total, duplicates > 0
 
 
-def decode(session: AgentSession, logits: torch.Tensor, tok: Any, end_ids: list[int], budget: int) -> tuple[list[int], bool, bool]:
+def decode(
+    session: AgentSession, logits: torch.Tensor, tok: Any, end_ids: list[int], budget: int
+) -> tuple[list[int], bool, bool]:
     """Greedy decode; return (ids, saw_end, saw_user)."""
     produced: list[int] = []
     saw_end = False
@@ -71,7 +74,14 @@ def decode(session: AgentSession, logits: torch.Tensor, tok: Any, end_ids: list[
     return produced, saw_end, saw_user
 
 
-def reply(model: DormouseModel, config: Any, tok: Any, messages: list[dict[str, str]], end_ids: list[int], budget: int) -> dict[str, Any]:
+def reply(
+    model: DormouseModel,
+    config: Any,
+    tok: Any,
+    messages: list[dict[str, str]],
+    end_ids: list[int],
+    budget: int,
+) -> dict[str, Any]:
     prompt = render_chat(messages)
     ids = tok.encode(prompt, add_special_tokens=False).ids[-int(config.model.seq_len) :]
     session = AgentSession(model, max_seq=int(config.model.seq_len), batch=1)
@@ -107,7 +117,9 @@ def main() -> None:
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "sft_merged.toml")
     parser.add_argument("--checkpoint", type=Path, default=ROOT / "runs/sft_merged/ckpt.pt")
     parser.add_argument("--prompts", type=Path, default=ROOT / "data-merged" / "chat_heldout.jsonl")
-    parser.add_argument("--tasks", type=Path, default=ROOT / "data-agentic" / "tasks" / "tasks.jsonl")
+    parser.add_argument(
+        "--tasks", type=Path, default=ROOT / "data-agentic" / "tasks" / "tasks.jsonl"
+    )
     parser.add_argument("--n", type=int, default=30)
     parser.add_argument("--post-tool", type=int, default=10)
     parser.add_argument("--tokens", type=int, default=192)
@@ -148,12 +160,22 @@ def main() -> None:
         prompt_messages = ([{"role": "system", "content": system}] if system else []) + [
             {"role": "user", "content": user}
         ]
-        result = reply(model, config, tok, prompt_messages + [{"role": "assistant", "content": ""}], end_ids, args.tokens)
+        result = reply(
+            model,
+            config,
+            tok,
+            [*prompt_messages, {"role": "assistant", "content": ""}],
+            end_ids,
+            args.tokens,
+        )
         result["prompt"] = user
         chat_rows.append(result)
         with (out / "chat_eval.partial.jsonl").open("a") as handle:
             handle.write(json.dumps(result, ensure_ascii=False) + "\n")
-        print(f"[chat {len(chat_rows)}/{args.n}] stop={result['stopped']} rep={result['rep16']}", flush=True)
+        print(
+            f"[chat {len(chat_rows)}/{args.n}] stop={result['stopped']} rep={result['rep16']}",
+            flush=True,
+        )
 
     tasks = [json.loads(line) for line in args.tasks.read_text().splitlines() if line.strip()]
     task = next(item for item in tasks if item["split"] == "heldout")
@@ -168,7 +190,18 @@ def main() -> None:
     after = []
     for row in rows[args.n : args.n + args.post_tool]:
         user = row["messages"][0]["content"]
-        result = reply(model, config, tok, prefix + [{"role": "user", "content": user}, {"role": "assistant", "content": ""}], end_ids, args.tokens)
+        result = reply(
+            model,
+            config,
+            tok,
+            [
+                *prefix,
+                {"role": "user", "content": user},
+                {"role": "assistant", "content": ""},
+            ],
+            end_ids,
+            args.tokens,
+        )
         result["prompt"] = user
         after.append(result)
         print(f"[after-tool {len(after)}/{args.post_tool}] stop={result['stopped']}", flush=True)
@@ -198,7 +231,8 @@ def main() -> None:
         lines += [f"## {group} samples", ""]
         for index, item in enumerate(items):
             lines += [
-                f"### {index + 1}. stop={item['stopped']} rep16={item['rep16']} tokens={item['tokens']}",
+                f"### {index + 1}. stop={item['stopped']} rep16={item['rep16']} "
+                f"tokens={item['tokens']}",
                 "",
                 "**user**",
                 "",

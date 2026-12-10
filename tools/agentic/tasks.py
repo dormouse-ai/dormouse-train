@@ -27,7 +27,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import textwrap
 from pathlib import Path
 
 __all__ = ["build", "validate"]
@@ -156,11 +155,11 @@ def fix_tasks() -> list[dict]:
         chosen = []
         for x, y in pairs:
             try:
-                good = eval(correct, {"x": x, "y": y})  # noqa: S307 - fixed source above
+                good = eval(correct, {"x": x, "y": y})
             except Exception:
                 good = None
             try:
-                bad = eval(buggy, {"x": x, "y": y})  # noqa: S307 - fixed source above
+                bad = eval(buggy, {"x": x, "y": y})
             except Exception:
                 bad = "error"
             if good != bad:
@@ -267,19 +266,82 @@ PATTERNS = [
     r"\b[A-Fa-f0-9]{8}\b",
 ]
 
-WORDS = (
-    "alpha beta gamma delta epsilon zeta theta kappa lambda omicron sigma tau upsilon "
-    "hello world sample token parser server client model data value number string agent"
-).split()
+WORDS = [
+    "alpha",
+    "beta",
+    "gamma",
+    "delta",
+    "epsilon",
+    "zeta",
+    "theta",
+    "kappa",
+    "lambda",
+    "omicron",
+    "sigma",
+    "tau",
+    "upsilon",
+    "hello",
+    "world",
+    "sample",
+    "token",
+    "parser",
+    "server",
+    "client",
+    "model",
+    "data",
+    "value",
+    "number",
+    "string",
+    "agent",
+]
 
 # Extra symbols for the rename family only: appending to WORDS would change the sort
 # family's generated values, and existing task ids must keep their content.
-MORE_WORDS = (
-    "buffer channel column command config cursor dialog engine field filter folder "
-    "handle header index input kernel label layer matrix memory method module object "
-    "output packet pointer record request result row schema session socket source "
-    "stream symbol table target thread ticket vector window worker"
-).split()
+MORE_WORDS = [
+    "buffer",
+    "channel",
+    "column",
+    "command",
+    "config",
+    "cursor",
+    "dialog",
+    "engine",
+    "field",
+    "filter",
+    "folder",
+    "handle",
+    "header",
+    "index",
+    "input",
+    "kernel",
+    "label",
+    "layer",
+    "matrix",
+    "memory",
+    "method",
+    "module",
+    "object",
+    "output",
+    "packet",
+    "pointer",
+    "record",
+    "request",
+    "result",
+    "row",
+    "schema",
+    "session",
+    "socket",
+    "source",
+    "stream",
+    "symbol",
+    "table",
+    "target",
+    "thread",
+    "ticket",
+    "vector",
+    "window",
+    "worker",
+]
 RENAME_WORDS = WORDS + MORE_WORDS
 
 
@@ -327,7 +389,9 @@ def regex_tasks() -> list[dict]:
         24: ["0xDEADBEEF", "0x1a2b", "0xZZ", "DEADBEEF"],
         25: ["deadbeef", "DEADBEEF", "cafebabe", "xyz"],
     }
-    for i, (pattern, hits) in enumerate(zip(PATTERNS, [pool[k] for k in range(26)]), 1):
+    for i, (pattern, hits) in enumerate(
+        zip(PATTERNS, [pool[k] for k in range(26)], strict=True), 1
+    ):
         text = _hidden(rng, pattern, hits)
         expected_matches = re.findall(pattern, text)
         expected = "".join(match + "\n" for match in expected_matches)
@@ -342,7 +406,8 @@ def regex_tasks() -> list[dict]:
             "import base64, subprocess, sys\n"
             f"hidden = base64.b64decode({_b64(text.encode())!r})\n"
             f"want = base64.b64decode({_b64(expected.encode())!r})\n"
-            "r = subprocess.run([sys.executable, 'extract.py'], input=hidden, capture_output=True)\n"
+            "r = subprocess.run([sys.executable, 'extract.py'], input=hidden, "
+            "capture_output=True)\n"
             "sys.exit(0 if r.returncode == 0 and r.stdout == want else 1)\n"
             "PY"
         )
@@ -415,7 +480,7 @@ def rename_tasks() -> list[dict]:
     olds = [f"old_{w}" for w in RENAME_WORDS[:RENAME_COUNT]]
     news = [f"new_{w}" for w in RENAME_WORDS[:RENAME_COUNT]]
     tasks = []
-    for i, (old, new) in enumerate(zip(olds, news), start=1):
+    for i, (old, new) in enumerate(zip(olds, news, strict=True), start=1):
         core = f"def {old}(a, b):\n    return a * b + 1\n"
         util = (
             f"from .core import {old}\n\n\ndef run(a, b):\n    return {old}(a, b) + {old}(b, a)\n"
@@ -465,7 +530,6 @@ def rename_tasks() -> list[dict]:
 
 
 def json_tasks() -> list[dict]:
-    rng = random.Random(74)
     tasks = []
     for i in range(1, COUNT + 1):
         base = {
@@ -547,7 +611,7 @@ def shell_tasks() -> list[dict]:
         lines = []
         counts: dict[str, int] = {}
         errors = 0
-        for j in range(20 + i % 15):
+        for _ in range(20 + i % 15):
             ip = rng.choice(ips)
             method = rng.choice(methods)
             path = rng.choice(paths)
@@ -564,7 +628,7 @@ def shell_tasks() -> list[dict]:
             "The file access.log in the current directory has lines `IP METHOD PATH STATUS "
             "BYTES`. Create report.txt with exactly four lines: `requests: N` (number of log "
             "lines), `errors: N` (lines whose STATUS is 400 or greater), `unique: N` (number "
-            f"of distinct IPs), and `top: PATH` (the path with the most requests; break ties "
+            "of distinct IPs), and `top: PATH` (the path with the most requests; break ties "
             "by the lexicographically smallest path). Every line ends with a newline. Nothing "
             "else."
         )
@@ -950,7 +1014,8 @@ def _shell_extra_tasks() -> list[dict]:
         "`bytes: N` where N counts newline-separated lines, whitespace-separated words and "
         "raw bytes. Every line ends with a newline. Nothing else.",
         {"prose.txt": prose},
-        f"lines: {len(prose.splitlines())}\nwords: {len(prose.split())}\nbytes: {len(prose.encode())}\n",
+        f"lines: {len(prose.splitlines())}\nwords: {len(prose.split())}\n"
+        f"bytes: {len(prose.encode())}\n",
         path="stats.txt",
     )
     records = "alice:30:engineer\nbob:25:designer\ncarol:41:manager\n"
@@ -994,7 +1059,7 @@ def _shell_extra_tasks() -> list[dict]:
         "The files left.txt and right.txt have the same number of lines. Create joined.txt "
         "by joining corresponding lines with a single colon, one pair per line. Nothing else.",
         {"left.txt": "\n".join(left) + "\n", "right.txt": "\n".join(right) + "\n"},
-        "".join(f"{a}:{b}\n" for a, b in zip(left, right)),
+        "".join(f"{a}:{b}\n" for a, b in zip(left, right, strict=True)),
         path="joined.txt",
     )
     one = ["apple", "banana", "cherry", "date"]

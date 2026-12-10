@@ -277,9 +277,9 @@ class Trainer:
             #: The file anchor is known before the first step: the quantised artifact is a
             #: function of the built modules, not of the weights. The memory anchor needs
             #: one real step, so it is set below.
-            from ..model.bits import buckets_of, file_size_mb
+            from ..model.bits import buckets_of, file_size_mb, weight_bits_for
 
-            weight_bits = {"ternary_native": 2, "int4_native": 4}.get(config.model.weight_qat, 16)
+            weight_bits = weight_bits_for(config.model.weight_qat)
             model.selfcost.set_cost(
                 file_mb=file_size_mb(
                     buckets_of(model),
@@ -343,9 +343,9 @@ class Trainer:
                 target=config.model.loop_spectral,
             )
         if config.train.max_file_mb:
-            from ..model.bits import buckets_of, file_size_mb
+            from ..model.bits import buckets_of, file_size_mb, weight_bits_for
 
-            weight_bits = {"ternary_native": 2, "int4_native": 4}.get(config.model.weight_qat, 16)
+            weight_bits = weight_bits_for(config.model.weight_qat)
             size = file_size_mb(
                 buckets_of(model),
                 weight_bits=weight_bits,
@@ -739,7 +739,7 @@ class Trainer:
                     reset_alpha_clamped(model)
 
                 memory = None
-                gate = None
+                mlp_gate = None
                 if config.model.memory_ffn_rows:
                     #: Cumulative over the run: the collapse question is about what the
                     #: trained model has been selecting, not one eval batch.
@@ -761,7 +761,7 @@ class Trainer:
                     if gates:
                         hist = sum((gate.gate_hist for gate in gates[1:]), gates[0].gate_hist)
                         count = sum(gate.gate_count for gate in gates)
-                        gate = gate_stats(hist, count)
+                        mlp_gate = gate_stats(hist, count)
                 #: The projection share of the step. The numerator is the low-bit calls'
                 #: own forward FLOPs; a checkpointed segment runs its forward twice (the
                 #: replay is the second), so the raw count is halved before dividing by
@@ -783,11 +783,9 @@ class Trainer:
                 if model.selfcost is not None:
                     #: Re-read the measured anchors at the eval boundary. File cannot move
                     #: without a structural delete; memory is the run's peak so far.
-                    from ..model.bits import buckets_of, file_size_mb
+                    from ..model.bits import buckets_of, file_size_mb, weight_bits_for
 
-                    weight_bits = {"ternary_native": 2, "int4_native": 4}.get(
-                        config.model.weight_qat, 16
-                    )
+                    weight_bits = weight_bits_for(config.model.weight_qat)
                     model.selfcost.set_cost(
                         mem_mb=(
                             torch.cuda.max_memory_allocated(self.device) / 2**20
@@ -835,7 +833,7 @@ class Trainer:
                         else None
                     ),
                     memory=memory,
-                    gate=gate,
+                    gate=mlp_gate,
                     keystore=eval_store,
                 )
             if (

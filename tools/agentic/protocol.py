@@ -24,7 +24,11 @@ __all__ = [
 
 TOOLS = {
     "shell": {"command": "the shell command to run"},
-    "read": {"filePath": "path to read", "offset": "optional 1-based line", "limit": "optional lines"},
+    "read": {
+        "filePath": "path to read",
+        "offset": "optional 1-based line",
+        "limit": "optional lines",
+    },
     "write": {"filePath": "path to write", "content": "full file content"},
     "edit": {"filePath": "path", "oldString": "exact text", "newString": "replacement"},
     "glob": {"pattern": "glob pattern", "path": "optional directory"},

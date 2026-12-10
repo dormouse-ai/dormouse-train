@@ -26,30 +26,36 @@ def main() -> None:
     for task in TASKS:
         train_length = None
         lengths = set()
-        for (name, passes, tape), data in rows.items():
+        for (name, _passes, _tape), data in rows.items():
             if name == task:
                 lengths.update(int(k) for k in data["exact"])
                 if data.get("train_exact"):
                     train_length = int(next(iter(data["train_exact"])))
         if train_length is not None:
             cells = []
-            for name, passes, tape in ARMS:
+            for _name, passes, tape in ARMS:
                 data = rows.get((task, passes, tape))
                 value = None if data is None else data["train_exact"].get(str(train_length))
                 cells.append("" if value is None else f"{value['accuracy']:.1%}")
             lines.append(f"| {task} | {train_length} (train) | " + " | ".join(cells) + " |")
         for length in sorted(lengths):
             cells = []
-            for name, passes, tape in ARMS:
+            for _name, passes, tape in ARMS:
                 data = rows.get((task, passes, tape))
                 value = None if data is None else data["exact"].get(str(length))
                 cells.append("" if value is None else f"{value['accuracy']:.1%}")
             lines.append(f"| {task} | {length} | " + " | ".join(cells) + " |")
-    lines += ["", "## BPB on held-out text", "", "| task | kind | " + " | ".join(n for n, _, _ in ARMS) + " |", "|---|---|" + "---|" * len(ARMS)]
+    lines += [
+        "",
+        "## BPB on held-out text",
+        "",
+        "| task | kind | " + " | ".join(n for n, _, _ in ARMS) + " |",
+        "|---|---|" + "---|" * len(ARMS),
+    ]
     for task in TASKS:
         for key, label in (("task_bpb", "task-short"), ("natural_bpb", "natural")):
             cells = []
-            for name, passes, tape in ARMS:
+            for _name, passes, tape in ARMS:
                 data = rows.get((task, passes, tape))
                 cells.append("" if data is None else f"{data[key]:.3f}")
             lines.append(f"| {task} | {label} | " + " | ".join(cells) + " |")

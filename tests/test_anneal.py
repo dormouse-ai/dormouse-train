@@ -17,7 +17,6 @@ import numpy as np
 import pytest
 import torch
 from dormouse_core.errors import LoudError
-from torch import nn
 from torch.nn import functional as F
 
 from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
@@ -26,7 +25,6 @@ from dormouse_train.model import quant
 from dormouse_train.model.quant import (
     NativeTernaryLinear,
     take_ste_backward,
-    ternary_codes,
     width_quantized,
 )
 from dormouse_train.train.schedule import bits_at, parse_bits_schedule
@@ -94,13 +92,19 @@ def test_a_schedule_on_a_dense_model_is_refused(tmp_path: Path) -> None:
 def test_a_schedule_with_a_factor_pair_is_refused(tmp_path: Path) -> None:
     model = {"weight_bits_schedule": '"4:0.8,3:0.9,2:1.0"'}
     with pytest.raises(LoudError, match="factor pair"):
-        load_config(write_config(tmp_path, weight_qat="ternary_native", ffn_tsct_rank=16, model=model))
+        load_config(
+            write_config(tmp_path, weight_qat="ternary_native", ffn_tsct_rank=16, model=model)
+        )
 
 
 def test_a_schedule_with_cuda_graph_is_refused(tmp_path: Path) -> None:
     model = {"weight_bits_schedule": '"4:0.8,3:0.9,2:1.0"'}
     with pytest.raises(LoudError, match="cuda_graph"):
-        load_config(write_config(tmp_path, weight_qat="ternary_native", model=model, train={"cuda_graph": True}))
+        load_config(
+            write_config(
+                tmp_path, weight_qat="ternary_native", model=model, train={"cuda_graph": True}
+            )
+        )
 
 
 # ------------------------------------------------------------------- the width's read

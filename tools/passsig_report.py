@@ -29,9 +29,7 @@ def _speed(run: Path) -> float | None:
         return None
     rows = [json.loads(line) for line in run.open()]
     seconds = [
-        float(row["step_s"])
-        for row in rows
-        if row.get("kind") == "step" and row.get("step_s")
+        float(row["step_s"]) for row in rows if row.get("kind") == "step" and row.get("step_s")
     ]
     if not seconds:
         return None
@@ -69,9 +67,11 @@ def main() -> None:
             two_eight = (
                 "-" if not {"2", "8"} <= points.keys() else f"{points['2'] - points['8']:.4f}"
             )
+
             def cell(key: str, points: dict[str, float] = points) -> str:
                 """A curve point as four decimals, or an explicit gap."""
                 return "-" if key not in points else f"{points[key]:.4f}"
+
             print(
                 f"| {arm} | {step} | {cell('1')} | {cell('2')} | {cell('4')} | "
                 f"{cell('8')} | {cell('16')} | {two_eight} | "

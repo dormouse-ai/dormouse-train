@@ -103,9 +103,7 @@ def test_extend_repeats_the_last_trained_signal() -> None:
     ("mode", "parameter"),
     [("embed", "index"), ("film", "gamma"), ("adapter", "up")],
 )
-def test_the_signal_reaches_the_named_pass_and_no_earlier_one(
-    mode: str, parameter: str
-) -> None:
+def test_the_signal_reaches_the_named_pass_and_no_earlier_one(mode: str, parameter: str) -> None:
     """Pass 2 reads slot 2: if the index were off by one the wrong pass would move."""
     torch.manual_seed(5)
     model = DormouseModel(config(mode))

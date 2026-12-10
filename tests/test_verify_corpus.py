@@ -84,9 +84,7 @@ def run(path: Path, *extra: str) -> subprocess.CompletedProcess[str]:
 
 def documents(tokenizer: Tokenizer, rows: list[list[str]], eos: int) -> list[list[int]]:
     """Tokenize whole documents and terminate each with `eos`."""
-    return [
-        [*tokenizer.encode(" ".join(row), add_special_tokens=False).ids, eos] for row in rows
-    ]
+    return [[*tokenizer.encode(" ".join(row), add_special_tokens=False).ids, eos] for row in rows]
 
 
 def test_a_terminated_corpus_passes(tmp_path: Path) -> None:

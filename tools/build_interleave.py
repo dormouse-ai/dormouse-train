@@ -73,7 +73,7 @@ def main() -> None:
     mix_at = 0
     written = 0
     mix_tokens = 0
-    for start, end in zip(starts.tolist(), ends.tolist()):
+    for start, end in zip(starts.tolist(), ends.tolist(), strict=True):
         count = (end - start) * args.block
         if pick[start]:  # chat, in order, wrapping at the end of the corpus
             span = np.arange(mix_at, mix_at + count) % len(mix)

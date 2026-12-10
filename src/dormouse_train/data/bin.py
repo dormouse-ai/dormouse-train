@@ -6,10 +6,9 @@ run asks for the same step and gets the same tokens without a sidecar cursor.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import os
 import threading
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -41,7 +40,7 @@ class TokenBin:
         """How many tokens the file holds."""
         return int(self._buf.size)
 
-    def _starts(self, step: int, batch_size: int, seq_len: int, seed: int) -> "np.ndarray":
+    def _starts(self, step: int, batch_size: int, seq_len: int, seed: int) -> np.ndarray:
         """The start positions `batch` will read, so a prefetch can aim at them."""
         need = seq_len + 1
         rng = np.random.default_rng([seed, step])

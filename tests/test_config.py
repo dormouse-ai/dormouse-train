@@ -744,10 +744,10 @@ def test_four_bit_weights_refuse_the_ternary_forward_gemm(tmp_path: Path) -> Non
 def test_four_bit_weights_quantise_the_ffn_factor_pair(tmp_path: Path) -> None:
     """`ffn_tsct_rank` is not ternary-only: a four-bit body reads its factors at four bits.
 
-    `configs/train_fp4_rank256.toml` and `train_fp4_rank320.toml` are exactly this
-    combination. `FactorLinear` is not an `nn.Linear`, so a test that only looks at
-    `nn.Linear` never sees the pair; the factors would train on their fp32 shadows while
-    the file anchor charges them four bits. Only the released head stays fp32.
+    `configs/train_fp4_rank256.toml` is exactly this combination. `FactorLinear` is not
+    an `nn.Linear`, so a test that only looks at `nn.Linear` never sees the pair; the
+    factors would train on their fp32 shadows while the file anchor charges them four
+    bits. Only the released head stays fp32.
     """
     import torch
     from torch import nn

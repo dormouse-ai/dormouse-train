@@ -250,7 +250,7 @@ class DormouseModel(LossMixin, nn.Module):
         #: A cost-penalised loss needs its gates to exist before the first forward; the
         #: beta=-1 sentinel keeps the mechanism out of every older checkpoint.
         self.selfcost: SelfCost | None = (
-            SelfCost(config, kinds, self.blocks) if config.self_cost >= 0.0 else None
+            SelfCost(config, kinds, list(self.blocks)) if config.self_cost >= 0.0 else None
         )
         if config.hbit_bits:
             #: BitNet v2 applies the rotation and INT4 read only to the attention writer
@@ -287,7 +287,7 @@ class DormouseModel(LossMixin, nn.Module):
                 nn.Linear(config.d_model, config.vocab, bias=False) for _ in range(self.mtp_tokens)
             )
             for extra in self.mtp_heads:
-                nn.init.normal_(extra.weight, std=0.02)
+                nn.init.normal_(cast(nn.Linear, extra).weight, std=0.02)
         self.token_merge: TokenMerge | None = None
         if config.token_merge_ratio:
             self.token_merge = TokenMerge(config.token_merge_window, config.token_merge_ratio)
@@ -643,7 +643,7 @@ class DormouseModel(LossMixin, nn.Module):
             run = True
             gated = self.selfcost is not None and index > 0
             gate: torch.Tensor | float = 1.0
-            if gated:
+            if self.selfcost is not None and gated:
                 gate, run = self.selfcost.block_gate(index, h, counters)
             if run:
                 if self.grad_checkpoint and torch.is_grad_enabled():

@@ -11,7 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 __all__ = [
+    "ADDED_TOKENS",
     "ATTENTION_KINDS",
+    "CHAT_VOCAB",
     "DEFAULT_VOCAB",
     "FFN_ACTS",
     "AntiHallucConfig",
@@ -21,8 +23,6 @@ __all__ = [
     "TrainConfig",
     "expand_pattern",
     "switch_deepest",
-    "ADDED_TOKENS",
-    "CHAT_VOCAB",
 ]
 
 #: The only base vocabulary the BPE was trained to.

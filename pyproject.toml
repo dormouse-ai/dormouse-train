@@ -60,6 +60,9 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 [tool.ruff.lint.per-file-ignores]
 # Greek letters are the equation's notation, not prose typos.
 "src/dormouse_train/model/kda.py" = ["RUF002"]
+# The script inserts the sibling checkouts into sys.path before importing the package, so
+# its imports cannot sit at the top of the file.
+"tools/depth_reason.py" = ["E402"]
 
 [tool.mypy]
 python_version = "3.13"

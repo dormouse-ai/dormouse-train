@@ -200,9 +200,7 @@ def main() -> None:
     print("saved", out)
     if torch.cuda.is_available():
         print(
-            json.dumps(
-                {"peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
-            ),
+            json.dumps({"peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2)}),
             flush=True,
         )
 

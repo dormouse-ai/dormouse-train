@@ -35,10 +35,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1].parent / "app" / "src
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from tools.sft_encode import format_turn, sha_file
 from sft_encode import encode_chat as _encode
 
 from dormouse_train.data.sft import assistant_mask
+from tools.sft_encode import format_turn, sha_file
 
 ROOT = Path(__file__).resolve().parents[1]
 #: The base 32k vocabulary every checkpoint can index. The app copy adds ids above

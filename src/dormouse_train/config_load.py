@@ -378,9 +378,7 @@ def load_config(path: str | Path) -> Config:
                 _bool(model, "model", "loop_pass_film") if "loop_pass_film" in model else False
             ),
             loop_pass_signal=(
-                _str(model, "model", "loop_pass_signal")
-                if "loop_pass_signal" in model
-                else "off"
+                _str(model, "model", "loop_pass_signal") if "loop_pass_signal" in model else "off"
             ),
             pass_attention=(
                 _bool(model, "model", "pass_attention") if "pass_attention" in model else False

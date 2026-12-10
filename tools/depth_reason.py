@@ -195,7 +195,7 @@ def draw(task: str, length: int, rng: random.Random) -> tuple[str, str]:
 def doc_ids(prompt: str, target: str) -> list[int]:
     """BOS, prompt, newline, target, newline, EOS; every byte is one token."""
     text = f"{prompt}\n{target}\n"
-    return [EOS] + list(text.encode("utf-8")) + [EOS]
+    return [EOS, *text.encode("utf-8"), EOS]
 
 
 def train_batch(task: str, batch: int, rng: random.Random) -> tuple[torch.Tensor, ...]:

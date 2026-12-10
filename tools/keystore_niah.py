@@ -94,9 +94,9 @@ def local_key(e: torch.Tensor, window: int = 4) -> torch.Tensor:
 
 def build_model(length: int, device: torch.device) -> DormouseModel:
     config = load_config(CONFIG)
-    model = DormouseModel(
-        replace(config.model, loop_passes=length // 1024, seq_len=length)
-    ).to(device)
+    model = DormouseModel(replace(config.model, loop_passes=length // 1024, seq_len=length)).to(
+        device
+    )
     raw = torch.load(BASE, map_location="cpu", weights_only=True)
     ignored = ("loop_gates.", "pass_mix", "pass_scale", "pass_shift", "mor_router")
     missing, _ = model.load_state_dict(raw["model"], strict=False)
@@ -206,9 +206,7 @@ def train_store(bits: int, steps: int) -> None:
             lm, scores, _ = step(entry)
             loss = loss + lm + 0.5 * F.cross_entropy(scores, torch.tensor(entry[4] - 1))
         (loss / len(batch)).backward()
-        torch.nn.utils.clip_grad_norm_(
-            [store.out_proj.weight, *store.gate.parameters()], 1.0
-        )
+        torch.nn.utils.clip_grad_norm_([store.out_proj.weight, *store.gate.parameters()], 1.0)
         opt.step()
         if index % 100 == 99:
             with torch.no_grad():
@@ -224,8 +222,14 @@ def train_store(bits: int, steps: int) -> None:
 
 
 def prepare(
-    model: DormouseModel, tok: Tokenizer, buf: np.memmap, length: int, depth: float, s: int,
-    word: str, need_forward: bool = True,
+    model: DormouseModel,
+    tok: Tokenizer,
+    buf: np.memmap,
+    length: int,
+    depth: float,
+    s: int,
+    word: str,
+    need_forward: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int]:
     rng = np.random.default_rng([s, int(depth * 1000), length])
     x, needle, target = niah(tok, buf, rng, length + 1, depth, word)
@@ -339,9 +343,9 @@ def bpb() -> list[dict[str, object]]:
     for bits, store in stores.items():
         total = 0.0
         for w in range(windows):
-            x = torch.from_numpy(
-                np.asarray(buf[w * length : (w + 1) * length], dtype=np.int64)
-            )[None]
+            x = torch.from_numpy(np.asarray(buf[w * length : (w + 1) * length], dtype=np.int64))[
+                None
+            ]
             y = torch.from_numpy(
                 np.asarray(buf[w * length + 1 : (w + 1) * length + 1], dtype=np.int64)
             )[None]
@@ -357,11 +361,7 @@ def bpb() -> list[dict[str, object]]:
                 model._aux = []
                 logits = model.head(fin)
                 total += (
-                    float(
-                        F.cross_entropy(
-                            logits.reshape(-1, logits.shape[-1]), y.reshape(-1)
-                        )
-                    )
+                    float(F.cross_entropy(logits.reshape(-1, logits.shape[-1]), y.reshape(-1)))
                     * x.numel()
                 )
         loss = total / (windows * length)

@@ -12,14 +12,12 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import json
 from pathlib import Path
 
 import torch
 
 from dormouse_train.config_load import load_config
 from dormouse_train.data.sft import SFTBin
-from dormouse_train.data.tokenizer import Tokenizer
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.train.checkpoint import load
 
@@ -27,8 +25,15 @@ ROOT = Path(__file__).parent.parent
 END = "<|end|>"
 
 
-def ranks(model: DormouseModel, bin_: SFTBin, token: int, batches: int, batch: int,
-          seq: int, device: torch.device) -> tuple[float, int]:
+def ranks(
+    model: DormouseModel,
+    bin_: SFTBin,
+    token: int,
+    batches: int,
+    batch: int,
+    seq: int,
+    device: torch.device,
+) -> tuple[float, int]:
     """Mean rank of `token` where the mask says an assistant turn ends."""
     total, count = 0.0, 0
     with torch.no_grad():
@@ -44,7 +49,7 @@ def ranks(model: DormouseModel, bin_: SFTBin, token: int, batches: int, batch: i
             #: One boolean pick, then compare inside that block: indexing the logits with
             #: the row indices alone asks for (positions, seq, vocab) and a hundred and
             #: twenty eight gigabytes.
-            picked = logits[..., :stop + 1][where]
+            picked = logits[..., : stop + 1][where]
             target = picked[:, token]
             total += float((picked > target.unsqueeze(-1)).sum(-1).float().mean())
             count += 1
@@ -62,16 +67,15 @@ def main() -> None:
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
 
     config = load_config(ROOT / "configs/train138m.toml")
-    model_config = dataclasses.replace(
-        config.model, format_rank=args.rank, format_vocab=32773
-    )
+    model_config = dataclasses.replace(config.model, format_rank=args.rank, format_vocab=32773)
     model = DormouseModel(model_config, grad_checkpoint=False).to(device)
     state = load(ROOT / "runs/train138m/ckpt.pt").model
     missing, unexpected = model.load_state_dict(state, strict=False)
     print("frozen load: missing", len(missing), "unexpected", len(unexpected))
     for name, param in model.named_parameters():
-        param.requires_grad_(name.startswith("head.down") or name.startswith("head.up") or name == "head.gate")
-    head = [p for n, p in model.named_parameters() if n.startswith("head.") or n.startswith("format")]
+        param.requires_grad_(
+            name.startswith("head.down") or name.startswith("head.up") or name == "head.gate"
+        )
     trainable = [p for p in model.parameters() if p.requires_grad]
     print(f"trainable tensors {len(trainable)}, {sum(p.numel() for p in trainable) / 1e6:.2f}M")
 
@@ -108,7 +112,13 @@ def main() -> None:
     after, _ = ranks(model, held, stop, 8, 1, seq, device)
     print(f"after: stop rank mean {after:.1f}")
     torch.save(
-        {"format": {k: v for k, v in model.state_dict().items() if "down" in k or "up" in k or "gate" in k}},
+        {
+            "format": {
+                k: v
+                for k, v in model.state_dict().items()
+                if "down" in k or "up" in k or "gate" in k
+            }
+        },
         ROOT / "runs/format_probe.pt",
     )
 

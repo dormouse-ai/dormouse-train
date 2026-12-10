@@ -95,7 +95,8 @@ def _sample(label: str, kind: str) -> str:
 def _isolation() -> list[str]:
     """Capture the proof, not a claim: default service plus our own data directory."""
     commands = [
-        "ps -eo pid,args | grep '[o]pencode' | grep -v 'aft\\|cortexkit\\|magic-context\\|tools/agentic' | head -12",
+        "ps -eo pid,args | grep '[o]pencode' | "
+        "grep -v 'aft\\|cortexkit\\|magic-context\\|tools/agentic' | head -12",
         "opencode service status",
         "ls -la /tmp/opencode/lo-data/opencode/opencode.db",
         "ss -ltnp | grep -E ':(8124|8125|8126|8127)'",
@@ -131,6 +132,8 @@ def main() -> None:
     for task in tasks:
         families[task["family"]] = families.get(task["family"], 0) + 1
     heldout = sum(1 for task in tasks if task["split"] == "heldout")
+    train_bin = ROOT / "data-agentic" / "train.bin"
+    train_bin_size = train_bin.stat().st_size if train_bin.exists() else 0
     lines = [
         "# Agentic trajectories and SFT",
         "",
@@ -187,7 +190,7 @@ def main() -> None:
         f"- held-out tokens: {meta.get('heldout_tokens', 0)} from "
         f"{meta.get('heldout_documents', 0)} trajectories",
         f"- tokenizer sha256: {meta.get('tokenizer_sha', '')}",
-        f"- train.bin size: {(ROOT / 'data-agentic' / 'train.bin').stat().st_size if (ROOT / 'data-agentic' / 'train.bin').exists() else 0} bytes",
+        f"- train.bin size: {train_bin_size} bytes",
         f"- target gap: 200,000,000 planned tokens vs {meta.get('tokens', 0)} here; "
         f"this is a pilot corpus, not the stage-3 budget",
         "",
@@ -201,7 +204,19 @@ def main() -> None:
     ]
     lines.extend(_isolation())
     args.out.write_text("\n".join(lines) + "\n")
-    print(json.dumps({"base": base, "distill": distill, "sft": {k: meta.get(k) for k in ("tokens", "supervised_fraction", "documents", "heldout_tokens")}}, indent=1))
+    print(
+        json.dumps(
+            {
+                "base": base,
+                "distill": distill,
+                "sft": {
+                    k: meta.get(k)
+                    for k in ("tokens", "supervised_fraction", "documents", "heldout_tokens")
+                },
+            },
+            indent=1,
+        )
+    )
 
 
 if __name__ == "__main__":

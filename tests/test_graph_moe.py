@@ -18,7 +18,7 @@ from dormouse_train.model.model import DormouseModel
 
 pytestmark = [
     pytest.mark.gpu,
-    pytest.mark.skipif(    not torch.cuda.is_available(), reason="CUDA graph capture needs CUDA"),
+    pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph capture needs CUDA"),
 ]
 
 CONFIG = ModelConfig(

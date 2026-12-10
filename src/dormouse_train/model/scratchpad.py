@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 import torch
 
-__all__ = ["Scratchpad", "ScratchState"]
+__all__ = ["ScratchState", "Scratchpad"]
 
 
 @dataclass

@@ -19,6 +19,7 @@ import os
 import pickle
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -29,6 +30,9 @@ from dormouse_core.journal import Journal
 from torch import nn
 
 from ..config import Config
+
+#: torch's shipped stubs leave `cuda.is_initialized` untyped; the cast restores the signature.
+_CUDA_INITIALIZED: Callable[[], bool] = cast(Callable[[], bool], torch.cuda.is_initialized)
 
 __all__ = [
     "FILENAME",
@@ -138,7 +142,7 @@ def rng_state() -> dict[str, Any]:
     CPU run must not create a context on a shared GPU just to write a checkpoint.
     """
     state: dict[str, Any] = {"torch": torch.get_rng_state()}
-    if torch.cuda.is_initialized():
+    if _CUDA_INITIALIZED():
         state["cuda"] = torch.cuda.get_rng_state_all()
     return state
 
@@ -146,7 +150,7 @@ def rng_state() -> dict[str, Any]:
 def restore_rng(state: dict[str, Any]) -> None:
     """Put a saved `rng_state` back, so the next draw continues the interrupted stream."""
     torch.set_rng_state(state["torch"])
-    if "cuda" in state and torch.cuda.is_initialized():
+    if "cuda" in state and _CUDA_INITIALIZED():
         torch.cuda.set_rng_state_all(state["cuda"])
 
 

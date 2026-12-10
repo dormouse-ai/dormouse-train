@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import sys
 from pathlib import Path
 
 import torch
 
 sys.path.insert(0, "/home/sehaxe/dormouse2/train/tools")
-import depth_reason as d  # noqa: E402
+import depth_reason as d
 
 
 def main() -> None:

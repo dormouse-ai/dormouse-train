@@ -119,7 +119,9 @@ def test_a_model_smaller_than_its_tokenizer_is_refused(tmp_path) -> None:
 
     tokenizer = tmp_path / "special.json"
     tokenizer.write_text(
-        json.dumps({"model": {"vocab": {"a": 0}}, "added_tokens": [{"id": 40000, "content": "<x>"}]})
+        json.dumps(
+            {"model": {"vocab": {"a": 0}}, "added_tokens": [{"id": 40000, "content": "<x>"}]}
+        )
     )
     config = load_config("configs/sft_format.toml")
     config = dataclasses.replace(
