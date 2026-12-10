@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import torch
+from dormouse_core.errors import LoudError
 
 from dormouse_train.config import Config
 from dormouse_train.config_load import load_config
@@ -67,7 +68,7 @@ def _doctor(config: Config) -> int:
     """Print the data invariants for both streams; 1 when any of them is broken."""
     failures = 0
     for label, path in (("train", config.data.train), ("heldout", config.data.heldout)):
-        manifest = check_manifest(path)
+        manifest = check_manifest(path, tokenizer=config.data.tokenizer)
         verdict = "ok" if manifest.ok else "BAD"
         print(
             f"{label}: manifest {verdict} tokens={manifest.actual_tokens} "
@@ -92,7 +93,13 @@ def _doctor(config: Config) -> int:
 def _evaluate(config: Config, checkpoint: Path, device: torch.device) -> float:
     """Load one checkpoint, score the held-out stream, print and return BPB."""
     model = DormouseModel(config.model).to(device)
-    model.load_state_dict(load(checkpoint).model)
+    try:
+        model.load_state_dict(load(checkpoint).model)
+    except RuntimeError as exc:
+        raise LoudError(
+            f"checkpoint {checkpoint} does not fit this model: {exc}",
+            "the checkpoint was trained with a different model config",
+        ) from exc
     tokens = heldout_loader(config)
     loss = heldout_loss(
         model,
