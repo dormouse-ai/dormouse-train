@@ -53,14 +53,22 @@ def extract_code(text: str) -> str | None:
 
 
 def parses(code: str | None) -> bool:
-    """True when `code` is a non-empty string `ast.parse` accepts."""
+    """True when `code` is Python `ast.parse` accepts and is more than a bare word.
+
+    `ast.parse("н")` succeeds: a Cyrillic identifier is a valid expression, so a junk
+    single word would score as code. A module whose every top-level statement is a bare
+    name or constant is not a snippet; a call, assignment or definition is.
+    """
     if code is None or not code.strip():
         return False
     try:
-        ast.parse(code)
+        module = ast.parse(code)
     except (SyntaxError, ValueError):
         return False
-    return True
+    for node in module.body:
+        if not isinstance(node, ast.Expr) or not isinstance(node.value, (ast.Name, ast.Constant)):
+            return True
+    return False
 
 
 def sorts(code: str | None, timeout: float = 5.0) -> bool:
