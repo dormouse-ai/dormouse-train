@@ -60,3 +60,26 @@ def encode_chat(tokenizer: Any, text: str) -> list[int]:
             rest = tokenizer.encode(piece[1:], add_special_tokens=False).ids
             ids[position : position + 1] = greater + rest
     return ids
+
+
+def format_turn(role: str, text: str, think: str | None = None) -> str:
+    """Render one chat turn: `<|role|>[<|think|>…<|/think|>]text<|end|>`.
+
+    Copied from the archived engine so the training repository has no import of it. The
+    builders and the loader both call this one function, so neither can invent its own
+    spacing or forget the stop token.
+    """
+    if think is not None:
+        return f"<|{role}|><|think|>{think}<|/think|>{text}<|end|>"
+    return f"<|{role}|>{text}<|end|>"
+
+
+def sha_file(path: str | Path) -> str:
+    """Return the identity a manifest records: sha256 of the tokenizer file's bytes.
+
+    Sixteen hex characters, of the raw file; `tok.to_str()` can reformat across a load and
+    save round, and a digest of the string would move while the vocabulary did not.
+    """
+    import hashlib
+
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
