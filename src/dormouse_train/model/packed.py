@@ -203,11 +203,8 @@ def _int4_pack(shadow: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     rows = shadow.detach().reshape(-1, INT4_GROUP)
     scale = (rows.abs().amax(dim=1, keepdim=True) / 6.0).clamp_min(1e-8)
     levels = torch.tensor(E2M1_LEVELS, dtype=torch.float32, device=shadow.device)
-    index = (
-        (rows.abs().unsqueeze(-1) / scale.unsqueeze(-1) - levels.view(1, 1, -1))
-        .abs()
-        .argmin(-1)
-    )
+    normalised = rows.abs().unsqueeze(-1) / scale.unsqueeze(-1)
+    index = (normalised - levels.view(1, 1, -1)).abs().argmin(-1)
     nibble = index.to(torch.uint8) | ((rows < 0).to(torch.uint8) << 3)
     return pack_int4(nibble.reshape(shadow.shape)), scale.reshape(
         *shadow.shape[:-1], shadow.shape[-1] // INT4_GROUP

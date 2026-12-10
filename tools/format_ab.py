@@ -44,12 +44,13 @@ and our own 1,000-step noise floor is 0.085 BPB (`research/SELFCOST.md`). The ha
 prints the token count so the reading is never mistaken for the converged gap.
 
 THE FOUR-BIT CAVEAT. `int4_native` trains and evaluates through the dense
-`quantize_int4` read, but its packed single-token decode path is transposed:
-`NativeFactorLinear.forward` passes `u [in, rank]` to `packed.int4_matmul`, which
-contracts `x @ u.T`. It is unreachable in a training step (grad enabled) and in
-held-out scoring (m > 1), so the A/B measures the intended function; the shipped
-single-token path is not correct. `--prove-int4` prints the evidence on CPU. Do not
-ship int4 until that path is fixed.
+`quantize_int4` read, but its packed single-token decode packs each factor
+transposed and reads `x @ u` off the per-32 `E2M1` scale. The decode kernel is
+CUDA-only; `--prove-int4` proves the orientation on the CPU reference and nothing
+about the kernel. The decode is also a different quantiser from the eager read
+(per-32 `E2M1` against `quantize_int4`'s per-row absmean), so the two are the same
+function only up to that quantiser. Do not enable int4 in a config until both are
+measured on a card.
 """
 
 from __future__ import annotations
@@ -508,19 +509,26 @@ def _prove(base: Config) -> int:
         flush=True,
     )
 
-    #: The packed read is the weight laid out `[out, in]`; a factor `u` is `[in, rank]`.
-    #: `functional.linear` contracts the last axis, so `u` must be transposed first.
+    #: A non-square factor: `in != rank` makes the transposed read a shape error, and a
+    #: square factor is refused by `transposed_int4_codes` because its shapes cannot
+    #: tell the two orientations apart.
+    from dormouse_train.model import lowbit
     from dormouse_train.model.tsct import FactorLinear
 
     torch.manual_seed(3)
-    factor = FactorLinear(64, 128, 64, std=0.02)
+    factor = FactorLinear(576, 2304, 64, std=0.02)
     u = factor.u.detach()
-    code, scale = packed.int4_codes(factor, "u", u)
-    xx = torch.randn(4, 64)
+    xx = torch.randn(4, 576)
+    code, scale = packed.transposed_int4_codes(factor, "u", u)
     got = packed.int4_matmul(xx, code, scale)
-    want = xx @ u
+    #: The eager read of the same E2M1/32 quantiser, built by `lowbit` from `u.T`: an
+    #: independent fp32 read, so a pack that kept the stored orientation cannot match.
+    levels = torch.tensor(lowbit.E2M1_LEVELS)
+    eager = lowbit.int4_quantized(u.T.contiguous(), levels).T.contiguous()
+    want = xx @ eager
     diff = float((got - want).abs().max()) if got.shape == want.shape else float("nan")
-    packed_ok = diff < 1e-5
+    packed_ok = diff < 1e-5 and got.shape == want.shape
+    raw = float((got - xx @ u).abs().max())
     print(
         json.dumps(
             {
@@ -528,8 +536,9 @@ def _prove(base: Config) -> int:
                 "factor_u": list(u.shape),
                 "packed": list(code.shape),
                 "packed_shape": list(got.shape),
-                "dense_shape": list(want.shape),
-                "max_diff_vs_x_at_u": None if diff != diff else diff,
+                "eager_shape": list(want.shape),
+                "max_diff_vs_eager": None if diff != diff else diff,
+                "max_diff_vs_shadow": raw,
                 "train_path": "dense quantize_int4 read: correct",
                 "packed_decode": "correct" if packed_ok else "BROKEN: reads x @ u.T",
             }
@@ -537,8 +546,8 @@ def _prove(base: Config) -> int:
         flush=True,
     )
     print(
-        "prove: int4 trains and scores the intended function; its packed single-token "
-        "decode is transposed and must not ship before that path is fixed",
+        "prove: the packed int4 factor read computes x @ u on the CPU reference; the "
+        "kernel that runs it is CUDA-only and unverified here",
         flush=True,
     )
     return 0

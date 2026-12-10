@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import pytest
 import torch
+from dormouse_core.errors import LoudError
 from torch import nn
 
-from dormouse_core.errors import LoudError
 from dormouse_train.model import lowbit, packed, quant, tsct
 
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="packed read needs CUDA")
@@ -45,22 +45,22 @@ def test_int4_nibble_order() -> None:
     assert packed.unpack_int4(out, 4).tolist() == nibble.tolist()
 
 
-def test_int4_factor_read_is_x_at_u_not_u_at_x() -> None:
-    """A factor `[in, rank]` is packed transposed, so the packed read is `x @ u`.
+def test_int4_factor_read_is_x_at_u_not_u_at_x(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A factor `[in, rank]` is packed transposed, so the decode reads `x @ u`.
 
-    `int4_matmul` contracts `x @ code.T`. A factor that is packed as stored would be
-    read as `x @ u.T`; at `in != rank` that is a shape error, and the test pins the
-    full two-GEMM read against the same E2M1/32 quantiser built by `lowbit`.
+    `int4_matmul` contracts `x @ code.T`. A factor packed as stored would be read as
+    `x @ u.T`; at `in != rank` that is a shape error. The reference is the same
+    E2M1/32 quantiser applied to `u.T` by `lowbit`, an independent fp32 read.
     """
+    monkeypatch.setattr(packed, "enabled_for", lambda _x: True)
     torch.manual_seed(0)
-    factor = tsct.FactorLinear(576, 2304, 64, std=0.02)
+    module = tsct.NativeFactorLinear(576, 2304, 64, std=0.02, bits=4).eval()
     x = torch.randn(1, 576)
     levels = torch.tensor(lowbit.E2M1_LEVELS)
-    u = lowbit.int4_quantized(factor.u.detach().T.contiguous(), levels).T.contiguous()
-    v = lowbit.int4_quantized(factor.v.detach().T.contiguous(), levels).T.contiguous()
-    cu, su = packed.transposed_int4_codes(factor, "u", factor.u)
-    cv, sv = packed.transposed_int4_codes(factor, "v", factor.v)
-    got = packed.int4_matmul(packed.int4_matmul(x, cu, su), cv, sv)
+    u = lowbit.int4_quantized(module.u.detach().T.contiguous(), levels).T.contiguous()
+    v = lowbit.int4_quantized(module.v.detach().T.contiguous(), levels).T.contiguous()
+    with torch.no_grad():
+        got = module(x)
     want = (x @ u) @ v
     assert got.shape == (1, 2304)
     assert torch.allclose(got, want, atol=1e-4, rtol=1e-4)
