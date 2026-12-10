@@ -38,6 +38,10 @@ serve = _module("serve_openai_exit", ROOT / "tools" / "serve_openai.py")
 
 TASK = {"id": "t", "prompt": "list the files", "files": {}, "split": "train", "family": "list"}
 OUTPUT = "a.csv\nb.csv"
+#: The only tool-result shape the TUI sends (demo-tui/src/episode.ts:151):
+#: `content: \`exit ${result.exitCode}\n${result.output}\``. The exit is inside the content.
+TUI_OUTPUT = "a.csv\nb.csv\n"
+TUI_CONTENT = "exit 2\n" + TUI_OUTPUT
 
 
 def _messages(
@@ -78,10 +82,37 @@ def test_a_non_shell_result_recovers_the_evaluator_exit(tmp_path: Path) -> None:
     assert evaluate.result_turn(0, "Created file successfully: out.txt") in messages
 
 
-def test_a_live_tool_message_without_an_exit_code_is_refused() -> None:
-    """A missing field is named, never rendered as a sentinel the corpus never saw."""
-    with pytest.raises(LoudError, match="exit_code"):
+def test_the_exit_code_field_is_used_when_present() -> None:
+    live = serve.render_messages([{"role": "tool", "content": OUTPUT, "exit_code": 3}])
+    assert live == [{"role": "user", "content": "Tool result (exit 3):\n" + OUTPUT}]
+
+
+def test_the_tui_exit_prefix_is_parsed_and_stripped() -> None:
+    """The TUI writes `exit N\n<output>` as the content; the model must not see it twice."""
+    live = serve.render_messages(
+        [{"role": "tool", "tool_call_id": "c1", "content": TUI_CONTENT}]
+    )
+    assert live == [{"role": "user", "content": "Tool result (exit 2):\n" + TUI_OUTPUT}]
+
+
+def test_neither_an_exit_code_nor_a_prefix_is_refused() -> None:
+    """Naming both accepted forms is the whole refusal; no sentinel, no guess."""
+    with pytest.raises(LoudError) as caught:
         serve.render_messages([{"role": "tool", "content": OUTPUT}])
+    named = str(caught.value)
+    assert "exit_code" in named
+    assert "exit N" in named
+
+
+def test_the_tui_message_round_trips_to_the_sft_turn(tmp_path: Path) -> None:
+    """Build the message the TUI builds: the trained turn is byte-identical."""
+    rendered = serve.render_messages(
+        [{"role": "tool", "tool_call_id": "c1", "content": TUI_CONTENT}]
+    )[0]["content"]
+    messages = _messages(tmp_path, 2, output=TUI_OUTPUT)
+    assert messages is not None
+    assert messages[3] == {"role": "user", "content": rendered}
+    assert rendered in sft.render_chat(messages)
 
 
 def test_an_unrecoverable_exit_drops_the_document_not_none_or_null(tmp_path: Path) -> None:

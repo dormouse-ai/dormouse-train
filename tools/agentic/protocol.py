@@ -49,6 +49,8 @@ SYSTEM = (
 )
 
 _CALL = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+#: The TUI puts the exit inside the content (demo-tui/src/episode.ts:151): `exit 1\n<output>`.
+_EXIT_PREFIX = re.compile(r"^exit (-?\d+)\n")
 
 
 def serialize_tool_call(name: str, arguments: Mapping[str, object]) -> str:
@@ -78,29 +80,45 @@ def parse_tool_call(text: str) -> tuple[str, dict[str, object]] | None:
 
 
 def render_tool_result(exit_code: int, output: str) -> str:
-    """The one user turn a tool result becomes, shared by training, evaluation, serving."""
+    """The one user turn a tool result becomes, shared by training, evaluation, serving.
+
+    An exit that is not an integer has no header: render `None` and the corpus carries a
+    dialect the harness never sends.
+    """
+    if not isinstance(exit_code, int) or isinstance(exit_code, bool):
+        raise LoudError(
+            "a tool result has no integer exit_code, so its header cannot be rendered",
+            "pass the exit code as an integer; there is no header without it",
+        )
     return f"Tool result (exit {exit_code}):\n{output}"
 
 
 def _tool_text(message: Mapping[str, object]) -> str:
     """Flatten an OpenAI tool result into the user turn the model reads.
 
-    The exit code travels as an `exit_code` field when the client sends one. A client that
-    does not is missing a field the corpus always carries, so the turn is refused: a
-    sentinel would be a dialect the model never saw.
+    The exit code is accepted from either place the wire uses, in this order: an integer
+    `exit_code` field, or the `exit N\n` prefix the TUI actually writes into the content.
+    A parsed prefix is stripped so the model reads `Tool result (exit N):` and the output,
+    not the exit twice. A message with neither is refused: a sentinel would be a dialect
+    the model never saw.
     """
     content = message.get("content", "")
     if isinstance(content, list):
         content = "".join(
             str(part.get("text", "")) for part in content if isinstance(part, Mapping)
         )
+    text = "" if content is None else str(content)
     exit_code = message.get("exit_code")
-    if not isinstance(exit_code, int) or isinstance(exit_code, bool):
-        raise LoudError(
-            "a live tool result has no integer exit_code, so its header cannot be rendered",
-            "send exit_code as an integer, the field the corpus and the TUI both carry",
-        )
-    return render_tool_result(exit_code, str(content))
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+        return render_tool_result(exit_code, text)
+    match = _EXIT_PREFIX.match(text)
+    if match is not None:
+        return render_tool_result(int(match.group(1)), text[match.end() :])
+    raise LoudError(
+        "a live tool result carries neither an integer exit_code field nor an 'exit N\\n' "
+        "content prefix",
+        "send exit_code as an integer, or content 'exit 2\\n<output>' the way the TUI writes it",
+    )
 
 
 def render_messages(messages: Sequence[Mapping[str, object]]) -> list[dict[str, str]]:
