@@ -23,6 +23,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -33,17 +34,33 @@ from typing import Any
 __all__ = ["Job", "main", "run_one"]
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from sandbox import Sandbox  # noqa: E402
+
 TASKS = ROOT / "data-agentic" / "tasks" / "tasks.jsonl"
 RUNS = Path("/tmp/opencode/agentic")
 WORKSPACES = RUNS / "ws"
 DATA = RUNS / "oc-data"
 RECORDS = ROOT / "data-agentic" / "trajectories"
 CONFIG = Path("/tmp/opencode/lo-config/opencode.json")
+XDG_CONFIG = Path("/tmp/opencode/lo-xdg")
+XDG_CACHE = Path("/tmp/opencode/lo-cache")
+XDG_STATE = Path("/tmp/opencode/lo-state")
 
 
 def _write_files(root: Path, files: dict[str, str]) -> None:
+    """Write a task's fixture files under `root`, refusing anything that leaves it.
+
+    A task file is data, but a name like `../../../tmp/x` escaped the workspace and wrote
+    outside it; a task bundle is therefore a trust boundary, and the names are confined
+    the same way the tool paths are.
+    """
+    base = root.resolve()
     for name, text in files.items():
-        path = root / name
+        path = (base / name).resolve()
+        if path != base and base not in path.parents:
+            raise ValueError(f"task file {name!r} escapes the workspace")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
@@ -184,15 +201,20 @@ def _run_agent(
     agent: str | None = None,
     max_repeats: int = 3,
     no_progress_steps: int = 5,
+    sandbox: Sandbox | None = None,
 ) -> tuple[subprocess.CompletedProcess[str] | None, str | None, float]:
-    env = os.environ.copy()
-    env.update(
+    #: A model that can run `env` reads every secret in the parent's environment. The
+    #: child gets an allowlist rather than a copy, so a steered model finds nothing to
+    #: print; anything the run genuinely needs is named here. The same sandbox keeps it
+    #: out of the host filesystem; `sandboxed` is recorded so a fallback is visible.
+    sandbox = sandbox or Sandbox(workspace)
+    env = sandbox.env(
         {
             "OPENCODE_CONFIG": str(config),
             "XDG_DATA_HOME": str(data_home),
-            "XDG_CONFIG_HOME": "/tmp/opencode/lo-xdg",
-            "XDG_CACHE_HOME": "/tmp/opencode/lo-cache",
-            "XDG_STATE_HOME": "/tmp/opencode/lo-state",
+            "XDG_CONFIG_HOME": str(XDG_CONFIG),
+            "XDG_CACHE_HOME": str(XDG_CACHE),
+            "XDG_STATE_HOME": str(XDG_STATE),
             "OPENCODE_DISABLE_FREE_MODELS": "1",
             "DORMOUSE_KDA_FLA": "1",
             # subprocess' cwd does not rewrite PWD; OpenCode resolves the session
@@ -218,7 +240,7 @@ def _run_agent(
         command[5:5] = ["--agent", agent]
     started = time.time()
     process = subprocess.Popen(
-        command,
+        sandbox.wrap(command),
         cwd=workspace,
         env=env,
         stdout=subprocess.PIPE,
@@ -334,6 +356,14 @@ def run_one(
     data_home.mkdir(parents=True)
     _write_files(workspace, task["files"])
 
+    storage = (data_home, XDG_CONFIG, XDG_CACHE, XDG_STATE)
+    for path in storage:
+        path.mkdir(parents=True, exist_ok=True)
+    sandbox = Sandbox(
+        workspace,
+        writable=storage,
+        readable=(config.parent,),
+    )
     result, error, seconds = _run_agent(
         task["prompt"],
         workspace,
@@ -344,6 +374,7 @@ def run_one(
         agent,
         max_repeats,
         no_progress_steps,
+        sandbox,
     )
     events_text = result.stdout if result is not None else ""
     stderr_text = result.stderr if result is not None else ""
@@ -375,6 +406,7 @@ def run_one(
         "model": model,
         "rollout": rollout,
         "runs": runs,
+        "sandboxed": sandbox.sandboxed,
         "resolved": resolved,
         "checker_exit": checker.returncode,
         "agent_exit": None if result is None else result.returncode,

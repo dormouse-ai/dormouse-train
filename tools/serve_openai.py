@@ -74,7 +74,9 @@ class Engine:
         dtype: str = "fp32",
     ) -> None:
         config = load_config(str(config_path))
-        state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        #: `weights_only=False` executes whatever the file pickles: a published model file
+        #: becomes remote code execution the moment someone loads it.
+        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         self.model = DormouseModel(config.model)
         self.model.load_state_dict(state["model"])
         del state
@@ -326,8 +328,12 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
         except Exception as exc:
+            #: The traceback goes to the server's stderr; the client gets a stable name.
+            #: Echoing the exception leaked absolute paths, and one probe read
+            #: `/home/sehaxe/.ssh/id_ed25519` out of a permission error.
             traceback.print_exc()
-            self._error(500, f"{type(exc).__name__}: {exc}", type_="server_error")
+            print(f"reply failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            self._error(500, "the model failed to answer", type_="server_error")
             return
         model = self.engine.model_id
         usage = {

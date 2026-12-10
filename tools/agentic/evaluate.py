@@ -39,6 +39,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from protocol import SYSTEM, parse_tool_call, render_messages, serialize_tool_call  # noqa: E402
+from sandbox import Sandbox  # noqa: E402
 from sft import _encode as encode_chat  # noqa: E402
 
 from dormouse_train.config_load import load_config  # noqa: E402
@@ -107,16 +108,23 @@ def _inside(root: Path, name: str) -> Path:
     return path
 
 
-def _tool_text(name: str, arguments: dict[str, Any], workspace: Path) -> tuple[int, str]:
+def _tool_text(
+    name: str,
+    arguments: dict[str, Any],
+    workspace: Path,
+    sandbox: Sandbox | None = None,
+) -> tuple[int, str]:
     """Run one tool call in the workspace; return (exit, output)."""
     try:
         if name == "shell":
             command = arguments.get("command")
             if not isinstance(command, str) or not command.strip():
                 return 1, "shell needs a non-empty `command`"
+            sandbox = sandbox or Sandbox(workspace)
             done = subprocess.run(
-                ["bash", "-c", command],
+                sandbox.wrap(["bash", "-c", command]),
                 cwd=workspace,
+                env=sandbox.env(),
                 capture_output=True,
                 text=True,
                 timeout=TOOL_TIMEOUT,
@@ -161,9 +169,19 @@ def _tool_text(name: str, arguments: dict[str, Any], workspace: Path) -> tuple[i
             if not isinstance(pattern, str):
                 return 1, "glob needs `pattern`"
             base = _inside(workspace, str(arguments.get("path") or "."))
+            #: The pattern is a second path and was unchecked: `pattern="/home/.../.ssh/*"`
+            #: returned key file names from outside the workspace, because only the base
+            #: was confined. A pattern starting at the root is refused by name.
+            if os.path.isabs(pattern) or pattern.startswith(".."):
+                return 1, "glob pattern must be relative to the workspace"
             hits = sorted(globlib.glob(str(base / pattern), recursive=True))
-            rel = [os.path.relpath(hit, workspace) for hit in hits]
-            return 0, "\n".join(rel) if rel else "No files found"
+            kept = []
+            for hit in hits:
+                resolved = Path(hit).resolve()
+                if resolved != workspace and workspace not in resolved.parents:
+                    continue
+                kept.append(os.path.relpath(hit, workspace))
+            return 0, "\n".join(kept) if kept else "No files found"
         if name == "grep":
             pattern = arguments.get("pattern")
             if not isinstance(pattern, str):
@@ -275,6 +293,7 @@ def episode(
     cache_prefill: bool,
 ) -> dict[str, Any]:
     workspace = WORK / label / task["id"] / f"s{sample:03d}"
+    sandbox = Sandbox(workspace)
     if workspace.exists():
         shutil.rmtree(workspace)
     workspace.mkdir(parents=True)
@@ -355,7 +374,7 @@ def episode(
         if not lead or lead.startswith("<"):
             lead = "Running the command."
         block = serialize_tool_call(name, arguments)
-        code, output = _tool_text(name, arguments, workspace)
+        code, output = _tool_text(name, arguments, workspace, sandbox)
         calls.append({"tool": name, "arguments": arguments, "exit": code, "output": output[:800]})
         messages.append({"role": "assistant", "content": lead + "\n" + block})
         messages.append({"role": "user", "content": f"Tool result (exit {code}):\n{output}"})
@@ -391,6 +410,7 @@ def episode(
         "context_overflow": context_overflow,
         "repeated_calls": repeat_calls,
         "seconds": round(time.time() - started, 2),
+        "sandboxed": sandbox.sandboxed,
         "turns": raw_turns,
         "last_reply": raw_turns[-1] if raw_turns else "",
         "checker_output": checker_output[:1000],
@@ -444,7 +464,7 @@ def main() -> None:
         raise SystemExit("no tasks selected")
 
     config = load_config(str(args.config))
-    state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    state = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     model = DormouseModel(config.model).to("cuda")
     model.load_state_dict(state["model"])
     del state

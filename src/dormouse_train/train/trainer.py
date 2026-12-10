@@ -35,7 +35,7 @@ from ..model.block import Block
 from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
-from .checkpoint import FILENAME, corpus_stamp, load, save
+from .checkpoint import FILENAME, corpus_stamp, load, rng_state, save
 from .ema import WeightAverage
 from .gradclip import PerParamClip
 from .graph import GraphStep
@@ -407,6 +407,23 @@ class Trainer:
         lowbit_total: dict[str, int] = {}
         tokens_seen = 0
         for step in range(start, total):
+            #: Checked before the step's work, not at an eval boundary: a stop that waits
+            #: for an eval is a stop whose tool times out, and an operator who then kills
+            #: the process loses the run. `stop_at.py` waits fifteen minutes for it.
+            if self.stop.set:
+                saved = save(
+                    checkpoint_path,
+                    model=model,
+                    optimizer=optimizer,
+                    step=step,
+                    config=config,
+                    corpus=corpus,
+                    average=(average.state() if average is not None and average.updates else None),
+                    clip=(clip.state() if clip is not None else None),
+                    rng=rng_state(),
+                )
+                journal.write("stop", step=step, signal=self.stop.name(), saved=bool(saved))
+                return
             if config.model.loop_depth_sampling:
                 #: Every step sees a different budget, so no single pass count is special
                 #: and the model can be stopped early at inference.
@@ -748,21 +765,6 @@ class Trainer:
                     gate=gate,
                     keystore=eval_store,
                 )
-            if self.stop.set:
-                #: A signalled stop is a normal stop: save and leave, so the checkpoint,
-                #: the journal and the exit code agree about where the run ended.
-                saved = save(
-                    checkpoint_path,
-                    model=model,
-                    optimizer=optimizer,
-                    step=done,
-                    config=config,
-                    corpus=corpus,
-                    average=(average.state() if average is not None and average.updates else None),
-                    clip=(clip.state() if clip is not None else None),
-                )
-                journal.write("stop", step=done, signal=self.stop.name(), saved=bool(saved))
-                return
             if (
                 config.model.loop_lipschitz
                 and done % config.model.loop_lipschitz_every == 0
@@ -782,6 +784,7 @@ class Trainer:
                     corpus=corpus,
                     average=(average.state() if average is not None and average.updates else None),
                     clip=(clip.state() if clip is not None else None),
+                    rng=rng_state(),
                 )
                 if os.environ.get("DORMOUSE_CKPT_COPY", ""):
                     #: One file is all a resume needs; a pass curve at intermediate steps

@@ -53,3 +53,28 @@ def test_release_only_drops_our_own(claim_path: Path) -> None:
     claim_path.write_text(f"{os.getpid()} 0 runs/x\n")
     gpulock.release()
     assert not claim_path.exists()
+
+
+def test_the_claim_is_exclusive_and_names_the_owner(tmp_path) -> None:
+    """A post-condition, not a hope: the file must name this process after claiming.
+
+    Eight processes started together all read "absent" and all wrote, so six of eight
+    trained on one card. The exclusive create makes one the creator; the read-back makes
+    any later replacement visible instead of silent.
+    """
+    import os
+
+    from dormouse_train.train import gpulock
+
+    claim = tmp_path / "claim"
+    original = gpulock.CLAIM
+    gpulock.CLAIM = claim
+    try:
+        gpulock.claim(str(tmp_path))
+        assert claim.exists()
+        assert int(claim.read_text().split()[0]) == os.getpid()
+        claim.write_text("999999 0 elsewhere\n")
+        with pytest.raises(RuntimeError):
+            gpulock.claim(str(tmp_path))
+    finally:
+        gpulock.CLAIM = original
