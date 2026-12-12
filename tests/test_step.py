@@ -1,5 +1,12 @@
-def test_a_non_finite_loss_skips_the_update() -> None:
-    """One bad batch must not poison the moments; the guard zeroes and reports."""
+def test_a_non_finite_loss_is_scrubbed_on_device_without_poisoning() -> None:
+    """One bad batch must not poison the moments; the guard zeroes and reports.
+
+    Phase-1 semantics: the guard is the captured graph's arithmetic scrub,
+    so the step still runs on zeroed gradients (moments decay on zeros)
+    instead of the old host-branch skip that froze the update. What must
+    never happen is a non-finite value reaching a parameter or a moment.
+    With no param_clip the loss term alone fails the mask (F2).
+    """
     import torch
     from dormouse_core.counters import Counters
 
@@ -31,9 +38,20 @@ def test_a_non_finite_loss_skips_the_update() -> None:
     original = model.loss
     model.loss = lambda *a, **k: original(*a, **k) * float("nan")
     result = train_step(model, optimizer, x, y, clip=1.0, counters=counters)
-    assert result.loss != result.loss  # nan
-    assert all(torch.equal(p, q) for p, q in zip(model.parameters(), before, strict=True))
+    loss_value = float(result.loss)  # the test is the boundary reader
+    assert loss_value != loss_value  # nan
+    assert int(result.bad_steps) == 1  # the boundary-reported nan_guard delta
+    assert counters.snapshot().get("nan_check") == 1  # the check ran this step
+    assert "nan_guard" not in counters.snapshot()  # reported at the boundary, not here
+    #: No NaN reaches a parameter, and with zero grads and zero moments the
+    #: only move AdamW makes is its decoupled decay: p *= (1 - lr * 1e-2).
+    for parameter, prior in zip(model.parameters(), before, strict=True):
+        assert torch.isfinite(parameter).all()
+        torch.testing.assert_close(parameter, prior * (1.0 - 1e-2 * 1e-2), rtol=1e-5, atol=1e-8)
     counters.check()
+    model.loss = original
+    follow_up = train_step(model, optimizer, x, y, clip=1.0, counters=counters)
+    assert float(follow_up.loss) == float(follow_up.loss)  # finite again: no poison
 
 
 def test_accumulated_gradient_is_the_mean_over_every_supervised_token() -> None:
@@ -89,4 +107,4 @@ def test_accumulated_gradient_is_the_mean_over_every_supervised_token() -> None:
             atol=1e-6,
             msg=lambda m, n=name: f"gradient of {n}: {m}",
         )
-    assert math.isclose(result.loss, float(full.detach()), rel_tol=1e-5, abs_tol=1e-5)
+    assert math.isclose(float(result.loss), float(full.detach()), rel_tol=1e-5, abs_tol=1e-5)

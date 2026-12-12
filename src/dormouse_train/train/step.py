@@ -1,26 +1,40 @@
-"""One optimizer step in one place: zero, forward, backward, clip, step.
+"""The eager optimizer step: zero, forward, backward, scrub, cap, clip, step.
 
-The order is the contract:
+Order is the contract: zero, forward/backward, per-parameter cap, finite
+mask + scrub, global-norm clip, step. The cap runs BEFORE the mask is
+decided (F1 Option A, deliberate): a seeded cap maps an inf gradient to
+zero for that parameter only (`mul_(factor).nan_to_num_(0.0)`), so an
+inf-grad step with a seeded clip is rescued and steps, while a non-finite
+LOSS still fails the mask and zeroes the whole step. BF16 autocast is
+CUDA-only; CPU stays fp32.
 
-    zero_grad → forward + chunked CE → backward → per-parameter cap → global-norm clip → step
+RESULTS STAY ON DEVICE. `StepResult.loss`/`grad_norm` are 0-d tensors and
+`bad_steps` is a 0-d int64 tensor (1 when this step's loss or any gradient
+was non-finite). Nothing on this path reads a device value on the host:
+the caller sums `bad_steps` on device and performs ONE stacked device-to-host
+read at an eval boundary to learn loss, norm and the nan_guard delta.
+The two documented exceptions are not the production path: `sync_checks`
+(the bench arm, one host read per parameter by design) and the SFT-mask
+mass total read (only when a mask is passed; shares are device divisions).
 
-CLIP IS NOT OPTIONAL. `clip_grad_norm_` returns the norm it measured before scaling;
-that value is logged every step, so a spike is visible in `run.jsonl` and not only as a
-loss bump three steps later.
-
-THE PER-PARAMETER CAP IS OPTIONAL AND GOES FIRST. A global norm cannot separate one
-parameter's six-order spike from the other 101 parameters' gradients; `gradclip`
-scales each parameter against its own recent maximum, and the global norm still runs
-afterwards on what is left.
-
-BF16 AUTOCAST IS A CUDA PATH. Ampere and later run bf16 matmuls; CPU has no fast
-bf16 kernel here, so CPU runs fp32 unchanged. `enabled` carries the decision, the
-dtype is passed unconditionally so the two paths cannot drift in structure.
+NON-FINITE SEMANTICS (unified with the captured graph, F1/F2): after the
+cap, the finite mask is decided on device BEFORE any scrubbing: bad iff
+the loss is non-finite OR any (post-cap) gradient is non-finite -- one
+definition for both arms, carried by `StepResult.bad_steps`. Non-finite
+gradients are zeroed with `nan_to_num_`, then every gradient is scaled by
+the 1-or-0 mask. A bad step therefore still steps the optimizer on zero
+gradients: moments decay on zeros instead of freezing with the update
+skipped (the old host-branch behaviour), and the step's counters
+(optim/fwd/bwd/clip) still run. Finite steps are bitwise unchanged,
+because the scrub is the identity there. What must never happen is a
+non-finite value reaching a parameter or a moment. Note the graph arm's
+result tensors alias its static buffers (see graph.py); the eager tensors
+here are fresh.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 from dormouse_core.counters import Counters
@@ -34,32 +48,30 @@ from .gradclip import PerParamClip
 
 __all__ = ["StepResult", "train_step"]
 
-#: The finite check is per parameter, not per step: a sparse MoE changes the set of
-#: parameters that receive a gradient, so there is no fixed total to stack into.
 
+def _scrub(grads: list[torch.Tensor], mask: torch.Tensor) -> None:
+    """Zero non-finite gradients, then scale by the finite mask, in place.
 
-def _grads_finite(grads: list[torch.Tensor]) -> torch.Tensor:
-    """Return one bool scalar: every gradient element finite.
-
-    The check runs one parameter at a time and keeps only the 0-d reductions. A
-    full-size bool mask per parameter or one stacked buffer would cost a byte per
-    gradient element (1.7 GiB at this model), which is exactly the margin the
-    optimizer needs for its fp32 decode. The per-parameter mask is transient and the
-    largest one is a single expert matrix.
+    Scrub first: `0 * nan` is still nan, so the mask multiply alone would
+    let a NaN through. On a finite step both ops are identities.
     """
-    if not grads:
-        return torch.ones((), dtype=torch.bool, device="cpu")
-    flags = torch.stack([torch.isfinite(grad).all() for grad in grads])
-    return flags.all()
+    for grad in grads:
+        torch.nan_to_num_(grad, nan=0.0, posinf=0.0, neginf=0.0)
+        grad.mul_(mask.to(grad.dtype))
 
 
 @dataclass(frozen=True)
 class StepResult:
-    """What one step did: the loss it saw, the norm it clipped at, the tokens it read."""
+    """One step's outcome, still on device: loss, clipped norm, bad flag, tokens.
 
-    loss: float
-    grad_norm: float
+    `bad_steps` defaults to a zero device tensor so the three-field
+    construction used before this field existed keeps working.
+    """
+
+    loss: torch.Tensor
+    grad_norm: torch.Tensor
     tokens: int
+    bad_steps: torch.Tensor = field(default_factory=lambda: torch.zeros((), dtype=torch.int64))
 
 
 def train_step(
@@ -74,16 +86,13 @@ def train_step(
     sync_checks: bool = False,
     param_clip: PerParamClip | None = None,
 ) -> StepResult:
-    """One optimizer step on `x`/`y [batch, seq] or [accum, batch, seq].
+    """One optimizer step on `x`/`y`, shaped `[batch, seq]` or `[accum, batch, seq]`.
 
-    A 3-D input is gradient accumulation. With no mask every micro-batch contributes
-    `1/accum`, so the summed gradient is the mean over every token. With a mask each
-    micro-batch's loss is already a mean over its own supervised tokens, so it
-    contributes `mass / total_mass`: that is the gradient of one masked mean over all
-    of them, not the mean of the micro-batch means.
-
-    `sync_checks=True` is the pre-fix arm the graph bench compares against: one host
-    read per parameter before the clip. It is never the default and changes no result.
+    A 3-D input is gradient accumulation. Without a mask each micro-batch
+    contributes `1/accum`; with a mask each contributes its share of the
+    supervised mass, so the summed gradient is that of one masked mean over
+    the whole step. `sync_checks=True` is the bench arm the graph comparison
+    runs against: one host read per parameter, same loss, never the default.
     """
     if clip <= 0.0:
         raise LoudError(
@@ -102,15 +111,27 @@ def train_step(
         )
     accum = x.shape[0]
     device = x.device
+    # SFT-mask conditional only (see module docstring): ONE host mass read
+    # per step (the total, kept loud on an all-zero mask); per-micro shares
+    # are device divisions by that total, never per-micro host reads. The
+    # same read feeds the sft_tokens counter below (exact: token counts fit
+    # fp32 integers), replacing a second int(mask.sum()) read.
     masses = None if mask is None else mask.reshape(accum, -1).to(torch.float32).sum(dim=1)
-    total_mass = 0.0 if masses is None else float(masses.sum())
+    total_mass = 0.0
+    if masses is not None:
+        total_mass = float(masses.sum())
+        if total_mass == 0.0:
+            raise LoudError(
+                "train_step got an all-zero mask: no supervised tokens",
+                "pass a mask with at least one True, or mask=None",
+            )
+
     model.train()
     optimizer.zero_grad(set_to_none=True)
-    #: One repack of every low-bit weight per step, so a captured graph records the
-    #: packing kernels once instead of once per projection call.
     built = quant.prepare(model) + lowbit_mm.prepare(model)
     if counters is not None:
         counters.count("code_builds", built)
+
     loss_sum = torch.zeros((), device=device)
     with quant.deferred_scale():
         for micro in range(accum):
@@ -125,54 +146,54 @@ def train_step(
                     mask=None if mask is None else mask[micro],
                     counters=counters,
                 )
-            #: `share` is the micro-batch's fraction of the step's supervised tokens, so the
-            #: summed gradient is that of one masked mean over the whole step. No mask means
-            #: equal masses, and `1/accum` is the old behaviour unchanged.
-            share = 1.0 / accum if masses is None else float(masses[micro]) / total_mass
-            (loss * share).backward()  # type: ignore[no-untyped-call]
-            loss_sum += loss.detach() if masses is None else loss.detach() * share
-        #: One pass over the 42 ternarised weights, after every use has accumulated.
+            if masses is None:
+                share = 1.0 / accum
+                (loss * share).backward()  # type: ignore[no-untyped-call]
+                loss_sum += loss.detach()
+            else:
+                share_t = masses[micro] / total_mass
+                (loss * share_t).backward()  # type: ignore[no-untyped-call]
+                loss_sum += loss.detach() * share_t
         quant.scale_grads(model)
+
     if counters is not None:
-        #: The STE backward is the proof that the ternary forward was trained, not a
-        #: dense read under a ternary name. Read after backward, where it is produced.
         counters.count("ternary_ste_bwd", take_ste_backward())
-    #: A non-finite loss would poison every moment in one step; the eager path skips the
-    #: update and says so, instead of training on NaN until the next checkpoint.
-    if counters is not None:
         counters.count("hbit_act", hbit.take_rotations())
         counters.count("nan_check")
-    #: ONE HOST READ, NOT ONE PER PARAMETER. `if not torch.isfinite(g).all()` inside a loop
-    #: over the parameters is a device sync each: 102 of them on the 3x12 flagship, and a
-    #: step whose wall time never falls with the window. The per-parameter tests stack on
-    #: the device and the stack is read once: the same decision from the same values.
+
     grads = [p.grad for p in model.parameters() if p.grad is not None]
+    # F1 Option A: cap FIRST. A seeded cap zeroes an inf/NaN gradient for
+    # that parameter only, so the mask below sees the rescued step; an
+    # unseeded (first-step) cap only measures, so a first-step inf still
+    # fails the mask. The loss term in the mask still zeroes loss-bad steps.
     if param_clip is not None:
-        #: BEFORE THE GUARD, and before the global norm. A per-parameter cap is the only
-        #: thing in the step that can bound one parameter's overflow: it zeroes what it
-        #: cannot cap, so the guard below sees a usable step instead of skipping one.
         param_clip()
         if counters is not None:
             counters.count("param_clip")
     if sync_checks:
-        finite = bool(torch.isfinite(loss_sum))
-        if finite:
-            for parameter in model.parameters():
-                if parameter.grad is not None and not torch.isfinite(parameter.grad).all():
-                    finite = False
+        # Bench arm only: the host decision, fed into the same device mask
+        # the default path computes, so both arms record the same loss.
+        finite_host = bool(torch.isfinite(loss_sum))
+        if finite_host:
+            for grad in grads:
+                if not torch.isfinite(grad).all():
+                    finite_host = False
                     break
-    else:
-        grad_ok = (
-            _grads_finite(grads)
-            if grads
-            else torch.ones((), dtype=torch.bool, device=loss_sum.device)
+        finite_mask = torch.full(
+            (), 1.0 if finite_host else 0.0, dtype=loss_sum.dtype, device=device
         )
-        finite = bool(torch.isfinite(loss_sum) & grad_ok)
-    if not finite:
-        optimizer.zero_grad(set_to_none=False)
-        if counters is not None:
-            counters.count("nan_guard")
-        return StepResult(loss=float("nan"), grad_norm=float("nan"), tokens=int(x.numel()))
+    else:
+        # Stack only 0-d flags: a full bool mask per parameter would cost a
+        # byte per gradient element and eat the optimizer's fp32 margin.
+        grad_ok = (
+            torch.stack([torch.isfinite(grad).all() for grad in grads]).all()
+            if grads
+            else torch.ones((), dtype=torch.bool, device=device)
+        )
+        finite_mask = (torch.isfinite(loss_sum) & grad_ok).to(loss_sum.dtype)
+    bad_steps = (finite_mask == 0.0).to(torch.int64)
+
+    _scrub(grads, finite_mask)
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
     optimizer.step()
     tokens = int(x.numel())
@@ -183,6 +204,12 @@ def train_step(
         counters.count("bwd", tokens)
         counters.count("clip")
         if mask is not None:
-            counters.count("sft_tokens", int(mask.sum()))
-    recorded = float(loss_sum / accum) if masses is None else float(loss_sum)
-    return StepResult(loss=recorded, grad_norm=float(norm), tokens=tokens)
+            counters.count("sft_tokens", int(total_mass))
+
+    recorded = (loss_sum / accum).detach() if masses is None else loss_sum.detach()
+    return StepResult(
+        loss=recorded,
+        grad_norm=norm.detach(),
+        tokens=tokens,
+        bad_steps=bad_steps,
+    )
