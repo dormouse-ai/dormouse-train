@@ -1,9 +1,4 @@
-"""Held-out loss for SFT: the mean over assistant targets, not over prompts.
-
-The denominator is `mask.sum()` — the number of supervised tokens — because that is
-what the training loss divided by. Reporting the plain token mean would mix prompt
-tokens into the number and make an SFT curve incomparable with its own training loss.
-"""
+# SFT held-out loss: mean over assistant targets (`mask.sum()` denominator).
 
 from __future__ import annotations
 
@@ -26,11 +21,6 @@ def sft_heldout_loss(
     seed: int,
     device: torch.device | str = "cpu",
 ) -> float:
-    """Mean cross-entropy over the assistant targets of `batches` held-out windows.
-
-    The windows tile the stream without overlap and `seed` no longer selects them; it
-    stays in the signature because every caller already passes it.
-    """
     if batches < 1:
         raise LoudError(
             f"batches={batches} evaluates nothing",
