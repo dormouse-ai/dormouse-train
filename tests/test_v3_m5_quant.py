@@ -216,6 +216,32 @@ def test_factor_variance_identity_and_state_dicts() -> None:
     assert set(lowbit.NativeBinaryLinear(8, 4).state_dict()) == {"weight", "scale"}
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA parity only")
+def test_actstore_triton_store_matches_torch_path_exactly() -> None:
+    """Q2 parity: Triton store == torch store bitwise (packed bytes + scales)."""
+
+    def old_store(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        shape, width = x.shape, x.shape[-1]
+        rows = x.detach().reshape(-1, 32).float()
+        scale = (rows.abs().amax(dim=1, keepdim=True) / 6.0).clamp_min(1e-30)
+        scale = scale.to(torch.bfloat16).float()
+        normal = rows / scale
+        index = torch.bucketize(normal.abs(), actstore._bounds(x.device, torch.float32))
+        code = index.to(torch.uint8) | ((normal < 0).to(torch.uint8) << 3)
+        packed_t = code[:, 0::2] | (code[:, 1::2] << 4)
+        scales = scale.reshape(*shape[:-1], width // 32).to(torch.bfloat16)
+        return packed_t.reshape(*shape[:-1], width // 2).contiguous(), scales.contiguous()
+
+    torch.manual_seed(0)
+    for shape in [(2, 96), (1, 32), (512, 768)]:
+        x = torch.randn(shape, device="cuda", dtype=torch.bfloat16)
+        x.view(-1)[0] = 0.0
+        p1, s1 = old_store(x)
+        p2, s2 = actstore.store_fp4(x)
+        assert torch.equal(p1, p2), shape
+        assert torch.equal(s1, s2), shape
+
+
 def test_weight_codes_fp4_exact_and_api_surface() -> None:
     t = torch.tensor([[-1, 0, 1, 1], [0, -1, 0, 1]], dtype=torch.int8)
     nib = lowbit_mm.weight_codes(t, "fp4").view(torch.uint8)
