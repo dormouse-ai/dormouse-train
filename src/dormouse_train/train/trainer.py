@@ -703,12 +703,6 @@ class Trainer:
                         boundary_loss, boundary_norm, nan_delta = read_values()
                         if nan_delta:
                             counters.count("nan_guard", nan_delta)
-                    else:
-                        #: Graph arm without a boundary reader yet (M1-owned):
-                        #: the step returned host floats and counted its own
-                        #: nan_guard, so only the values are taken, here.
-                        boundary_loss = float(result.loss)
-                        boundary_norm = float(result.grad_norm)
             elif isinstance(result.loss, torch.Tensor):
                 bad_steps = getattr(result, "bad_steps", None)
                 if isinstance(bad_steps, torch.Tensor):
@@ -728,11 +722,6 @@ class Trainer:
                     if nan_delta:
                         counters.count("nan_guard", nan_delta)
                     pending_bad.clear()
-            elif is_boundary:
-                #: Eager arm returning host floats (pre-device StepResult):
-                #: the step already counted its own nan_guard.
-                boundary_loss = float(result.loss)
-                boundary_norm = float(result.grad_norm)
             if is_boundary:
                 counters.check()
             store_stats = model.keystore.gate_stats() if model.keystore is not None else None
