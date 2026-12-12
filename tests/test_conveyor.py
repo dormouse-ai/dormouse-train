@@ -292,3 +292,22 @@ def test_producer_required_fields_enforced(tmp_path: Path) -> None:
         assert any("git_head" in err for err in check(doc))
     finally:
         manifest_path.write_text(original)
+
+
+def test_atomic_write_fsync_failure_raises_and_preserves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Q6 policy: fsync failure raises OSError (never silent); a failed file
+    # fsync leaves the previous destination untouched (replace never runs).
+    from dormouse_train.conveyor.manifest import atomic_write
+
+    target = tmp_path / "marker.done"
+    target.write_text("orig\n", encoding="utf-8")
+
+    def boom(fd: int) -> None:
+        raise OSError("fsync boom")
+
+    monkeypatch.setattr(os, "fsync", boom)
+    with pytest.raises(OSError, match="fsync boom"):
+        atomic_write(target, "new\n")
+    assert target.read_text() == "orig\n"

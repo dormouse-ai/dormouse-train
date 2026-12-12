@@ -282,7 +282,6 @@ def run_conveyor(
     data_sha = mix_sha256(inputs)
     fail_set = frozenset(fail_stages)
     states: dict[str, str] = {}
-    walls: dict[str, float] = {}
     stopped = False
     any_failed = False
 
@@ -397,7 +396,6 @@ def run_conveyor(
                     counters = parsed["counters"]
                     break
         wall = clock() - t0
-        walls[spec.name] = wall
         kind = "done" if rc == 0 else "failed"
         any_failed = any_failed or kind == "failed"
         out_file = stage_dir / f"{spec.name}.out"

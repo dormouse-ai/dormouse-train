@@ -154,10 +154,30 @@ def producer_identity(config_sha: str) -> dict[str, Any]:
 
 
 def atomic_write(path: Path, text: str) -> None:
+    """Write tmp, fsync file, os.replace, fsync parent dir (Q6 durability).
+
+    Policy: fsync failure RAISES OSError, never silently swallowed. Callers
+    treat markers/manifests as authoritative truth (F2), so proceeding after
+    a failed fsync would record state that may not survive a crash. LoudError
+    is deliberately not used: this package is stdlib-only by design, and
+    OSError is the loud stdlib signal (the one derived-data caller,
+    merged.jsonl in core.run_conveyor, already suppresses OSError explicitly).
+    A failed file fsync leaves the previous destination untouched (replace
+    never runs); a failed dir fsync raises after the rename committed —
+    disk-derived state stays truth and resume remains safe.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / (path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, path)
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 def stage_state(run_dir: Path, stage: str) -> str:
