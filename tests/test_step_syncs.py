@@ -82,7 +82,7 @@ def _run(sync_checks: bool, layers: int) -> tuple[int, float]:
             clip=1.0,
             sync_checks=sync_checks,
         )
-    return probe.n, result.loss
+    return probe.n, float(result.loss)  # the harness is the boundary reader
 
 
 def test_the_host_reads_do_not_grow_with_the_parameter_count() -> None:

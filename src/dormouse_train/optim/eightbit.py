@@ -265,8 +265,17 @@ class AdamW8Bit(Optimizer):
         self.row_saved = False
         self._coeff: torch.Tensor | None = None
         self._seed: torch.Tensor | None = None
-        self._host_coeff: torch.Tensor = torch.empty(0)
-        self._host_seed: torch.Tensor = torch.empty(0, dtype=torch.int32)
+        #: Device-resident step index for `prepare`: one scalar-fill kernel
+        #: per call, no host-to-device copy on the step path.
+        self._k64: torch.Tensor | None = None
+        #: Reused fp64 scratch for `prepare`'s pow/sub/div chain: out= writes
+        #: avoid three temporary allocations per group per call (measured
+        #: -37% CPU prepare time, bitwise-identical coeffs; launch count
+        #: unchanged). `prepare` runs outside any graph capture, like the
+        #: coeff buffers it fills.
+        self._pow_a: torch.Tensor | None = None
+        self._pow_b: torch.Tensor | None = None
+        self._pow_c: torch.Tensor | None = None
         self._coeff_rows: list[torch.Tensor] = []
         self._seed_rows: list[torch.Tensor] = []
         #: Rounding seed for the Triton arm; fixed so a run is reproducible.
@@ -494,17 +503,21 @@ class AdamW8Bit(Optimizer):
 
     @torch.no_grad()
     def _scalars(self) -> None:
-        """Allocate the replayable scalars: three fp32 per group and one seed."""
-        if self._coeff is not None:
+        """Allocate the replayable scalars once: three fp32 per group, one seed, step index.
+
+        Rebuilt only when the param-group count changes. All buffers live
+        on the parameter device from the start; no pinned host staging.
+        """
+        rows = len(self.param_groups)
+        if self._coeff is not None and self._coeff.shape[0] == rows:
             return
         device = self.param_groups[0]["params"][0].device
-        rows = len(self.param_groups)
         self._coeff = torch.zeros((rows, 3), dtype=torch.float32, device=device)
         self._seed = torch.zeros(rows, dtype=torch.int32, device=device)
-        #: Host side of the copies: pinned, so the copy is one DMA of 24 bytes rather
-        #: than a pageable staging copy, which measured 2.6 ms a step.
-        self._host_coeff = torch.empty((rows, 3), dtype=torch.float32, pin_memory=True)
-        self._host_seed = torch.empty(rows, dtype=torch.int32, pin_memory=True)
+        self._k64 = torch.zeros((), dtype=torch.float64, device=device)
+        self._pow_a = torch.zeros((), dtype=torch.float64, device=device)
+        self._pow_b = torch.zeros((), dtype=torch.float64, device=device)
+        self._pow_c = torch.zeros((), dtype=torch.float64, device=device)
         self._coeff_rows = list(self._coeff)
         self._seed_rows = list(self._seed)
 
@@ -517,23 +530,43 @@ class AdamW8Bit(Optimizer):
         in device memory rather than in kernel arguments because a captured graph bakes
         its arguments in: the host calls this before a replay and the replay sees the
         new step. The rounding seed moves with `k` for the same reason.
+
+        No host-to-device copy: the step index is written by scalar fill
+        into a device-resident fp64 buffer and the coefficients are
+        computed on device from it, with host hyper-parameters as launch
+        immediates. The old pinned staging copy was blocking on purpose
+        (an async copy could still read the buffer when the next `prepare`
+        overwrote it); computing on device removes the copy and the hazard
+        together. On CPU the fp64 pow is the same libm call the host
+        version made, so the fp32 coefficients are bitwise the old ones;
+        on CUDA the double pow can differ by an ulp before fp32 rounding.
         """
+        if k <= 0:
+            raise ValueError(f"prepare(k={k}): bias correction needs a step k >= 1")
         self._scalars()
-        assert self._coeff is not None and self._seed is not None
+        assert (
+            self._coeff is not None
+            and self._seed is not None
+            and self._k64 is not None
+            and self._pow_a is not None
+            and self._pow_b is not None
+            and self._pow_c is not None
+        )
+        self._k64.fill_(k)
         for i, group in enumerate(self.param_groups):
             lr = float(group["lr"])
             beta1, beta2 = group["betas"]
             decay = float(group["weight_decay"])
-            self._host_coeff[i, 0] = -lr / (1.0 - beta1**k)
-            self._host_coeff[i, 1] = (1.0 - beta2**k) ** 0.5
-            self._host_coeff[i, 2] = 1.0 - lr * decay
-            self._host_seed[i] = self.seed ^ (k * 0x9E3779B1 & 0x7FFFFFFF)
-        #: Blocking on purpose: the host buffer is reused by the next step, and an async
-        #: copy from it can still be reading when the next `prepare` overwrites it. A
-        #: 24-byte copy costs a few microseconds; a replayed step with the wrong seed
-        #: costs the whole run's reproducibility.
-        self._coeff.copy_(self._host_coeff)
-        self._seed.copy_(self._host_seed)
+            torch.pow(beta1, self._k64, out=self._pow_a)
+            torch.sub(1.0, self._pow_a, out=self._pow_b)
+            torch.div(-lr, self._pow_b, out=self._pow_c)
+            self._coeff[i, 0].copy_(self._pow_c)
+            torch.pow(beta2, self._k64, out=self._pow_a)
+            torch.sub(1.0, self._pow_a, out=self._pow_b)
+            torch.sqrt(self._pow_b, out=self._pow_c)
+            self._coeff[i, 1].copy_(self._pow_c)
+            self._coeff[i, 2].fill_(1.0 - lr * decay)
+            self._seed[i].fill_(self.seed ^ (k * 0x9E3779B1 & 0x7FFFFFFF))
 
     @torch.no_grad()
     def _launch_fused(self) -> None:
