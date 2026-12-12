@@ -1,55 +1,20 @@
-"""Kimi Delta Attention: the delta rule with a per-channel diagonal decay.
+"""Kimi Delta Attention: delta rule with per-channel diagonal decay.
 
-THE MECHANISM, per head (Kimi Linear 2510.26692 eq. 1; Kimi K3 2607.24653 §3.1;
-the rule itself is Gated DeltaNet 2412.06464 §2, after DeltaNet 2102.11174):
+Per head (Kimi Linear eq. 1; Gated DeltaNet 2412.06464 after DeltaNet):
 
-    S_t = (I - β_t k_t k_tᵀ) Diag(alpha_t) S_{t-1} + β_t k_t v_tᵀ     S_t ∈ R^{d_kxd_v}
-    o_t = S_tᵀ q_t                                                    o_t ∈ R^{d_v}
-    alpha_t = exp(-softplus(W_alpha x_t + b_alpha)) ∈ (0, 1)^{d_k}    per-channel decay
-    β_t = sigmoid(W_β x_t) ∈ (0, 1)                                   write strength
-    q_t, k_t = L2Norm(Swish(ShortConv(W_q x_t)))                      eq. 1's stability fix
+    S_t = (I - beta_t k_t k_t^T) Diag(alpha_t) S_{t-1} + beta_t k_t v_t^T;  o_t = S_t^T q_t
+    alpha_t = exp(-softplus(W_alpha x_t + b_alpha)) in (0,1)^d_k  (per channel)
+    beta_t  = sigmoid(W_beta x_t) in (0,1);  q_t, k_t = L2Norm(Swish(ShortConv(W x_t)))
 
-Two things make this KDA and not linear attention, and both are load-bearing: the
-DELTA RULE (`I - β k kᵀ` is the gradient step of `½‖Sᵀk_t - v_t‖²`, so the state is
-corrected toward `k_t ↦ v_t` instead of merely accumulated) and the DECAY
-`Diag(alpha_t)` on the key channels (Kimi's refinement of GDN's scalar gate, and the
-reason this layer needs no RoPE). `delta=False` or `decay=False` is refused in
-`__init__` rather than silently training something else.
+Chunk form (`a_t = prod_{i<=t} alpha_i` in a chunk; A strictly lower, unit diag):
+    A[t,i] = beta_t <a_t . k_t, k_i / a_i>;  y = A^-1 Diag(beta)(v - (a.k) S_0)
+    o_t = (a_t.q_t) S_0 + sum_{i<=t} <a_t.q_t, k_i/a_i> y_i
+    S_C = Diag(a_C) S_0 + sum_i Diag(a_C/a_i) k_i y_i^T
 
-THE CHUNK FORM. Chunks of C tokens: every product inside a chunk is a matmul and only
-the state carry is sequential (Kimi eq. 2-9). With `a_t = ∏_{i≤t} alpha_i` the
-cumulative decay inside a chunk, the unrolled state is
-
-    S_t = Diag(a_t) S_0 + Σ_{i≤t} Diag(a_t / a_i) k_i y_iᵀ
-
-and substituting it into eq. 1 gives a lower-triangular system for the "pseudo" values
-`y` (Kimi eq. 4-7; their Γ^{i→r} ⊙ K is exactly (a_r / a_i) ⊙ k):
-
-    A[t,i] = β_t ⟨a_t ⊙ k_t, k_i / a_i⟩   for i < t, unit diagonal
-    y      = A⁻¹ · Diag(β) · (v - (a ⊙ k) S_0)
-    o_t    = (a_t ⊙ q_t) S_0 + Σ_{i≤t} ⟨a_t ⊙ q_t, k_i / a_i⟩ y_i
-    S_C    = Diag(a_C) S_0 + Σ_i Diag(a_C / a_i) k_i y_iᵀ
-
-The Γ division stays INSIDE one tile of at most `GAMMA_WINDOW` (32) decays
-(`0.982³² ≈ 0.56` at the init), so `1/a ≤ 1.8` in the trained regime and no exponent
-range is reached. The bounds that matter are the tile's cumulative decay: the forward
-needs `1/a_i` representable, and the backward needs its derivative `1/a_i²`
-representable, which is the stronger condition (`a_i > 1/√max_float ≈ 1.8e-19`).
-`alpha` is therefore clamped at the larger of the forward bound at the nominal chunk
-and the backward bound at the Γ window; a channel faster than that forgets within a
-token and cannot be represented by the chunk form at all. The clamp is counted, not
-hidden. The 32-token window is arithmetic, not architecture: the chunked recurrence
-is exact for any tile, so a `kda_chunk = 64` model runs the same function as two
-carries.
-
-`recurrent` is eq. 1 verbatim, one token at a time. It is the anchor the chunk path
-is tested against, and it is what a sampler runs.
-
-TWO BACKENDS. The eager chunk core runs on CPU and on any CUDA tensor with
-`DORMOUSE_KDA_FLA=0`. The fused adapter in `dormouse_kernels.engine.kda_fla` is
-the default on CUDA: the shipped-shape 200-step paired gate measured mean dBPB
--0.0005 at 23x the eager step rate, so the old b2 x s1024 refutation does not
-transfer. A missing dependency is a LoudError, never a silent fall back.
+Ratios are exps of log-decays in one tile of at most `GAMMA_WINDOW` (32), so `1/a` and `1/a^2` stay
+representable; `alpha` clamps at a floor keeping both (device buffers, read at boundaries).
+The window caps arithmetic, not the model (64 = two 32 carries, exact). Backends: eager + fused FLA.
+FLA KDA: log-decay `g`/channel, q scaled; Kimi alpha here. (Kimi-Linear/FLA, both MIT.)
 """
 
 from __future__ import annotations
@@ -67,60 +32,32 @@ from .projections import PROJ_STD, LatentProjections
 
 __all__ = ["KDA", "fla_requested"]
 
-#: Per-channel decay bias at init. `alpha = exp(-softplus(-4)) ≈ 0.982` per step, a
-#: half-life of ~38 tokens: long enough that a 64-token chunk carries information
-#: across itself, short enough that the state is a rolling memory and not a sum that
-#: grows with the window.
+#: Per-channel decay bias at init: alpha ~= 0.982/step, ~38-token half-life.
 A_BIAS_INIT = -4.0
-
-#: Lowest per-channel decay the model may use in an fp32 chunk. Kept as a name for
-#: callers that want the absolute floor; `representable_alpha_floor` raises it to the
-#: value the chunk product can actually hold.
+#: Absolute decay floor; `representable_alpha_floor` raises it per chunk.
 ALPHA_FLOOR = 1e-6
-
-#: Longest Γ window the eager backward can represent. The ratio spans this many decays,
-#: and both `1/a` and its gradient `1/a²` must fit in fp32; at the floor a 32-token
-#: product is `1.1e-19`, so `1/a = 9e18` and `1/a² = 8e37 < max`. The chunked recurrence
-#: is exact for any tile, so this caps the *arithmetic*, not the model: a 64-token
-#: `kda_chunk` still runs as two carries and gives the same function.
+#: Longest ratio window whose `1/a^2` gradient still fits fp32 at the floor.
 GAMMA_WINDOW = 32
 
 
 def representable_alpha_floor(chunk: int) -> float:
-    """Return the smallest per-token decay a `chunk`-long product can still hold.
-
-    The chunk form divides by the cumulative decay at every position. The forward
-    bound is `1/a > tiny`; the stronger one is the backward: autograd's reciprocal
-    derivative is `1/a²`, so a chunk product below `1/sqrt(max_float) ≈ 5.4e-20`
-    makes the gradient of a finite forward overflow. `KDA` takes the larger of this
-    forward bound at the nominal chunk and the backward bound at the Γ window. A
-    channel that decays faster than that forgets inside a token and cannot be
-    represented by the chunk form at all; the clamp is counted, not hidden.
-    """
+    """Smallest per-token decay whose `chunk`-long product stays representable."""
     if chunk < 1:
         raise ValueError(f"chunk must be >= 1, got {chunk}")
-    margin = 2.0
-    floor = (margin * float(torch.finfo(torch.float32).tiny)) ** (1.0 / chunk)
-    return float(max(ALPHA_FLOOR, floor))
+    return max(ALPHA_FLOOR, (2.0 * torch.finfo(torch.float32).tiny) ** (1.0 / chunk))
 
 
 def backward_alpha_floor(window: int) -> float:
-    """Smallest per-token decay whose `window`-long product keeps `1/a²` finite."""
+    """Smallest per-token decay whose `window`-long product keeps `1/a^2` finite."""
     if window < 1:
         raise ValueError(f"window must be >= 1, got {window}")
-    margin = 2.0
-    product_floor = margin / float(torch.finfo(torch.float32).max) ** 0.5
-    return float(max(ALPHA_FLOOR, product_floor ** (1.0 / window)))
+    return max(ALPHA_FLOOR, (2.0 / torch.finfo(torch.float32).max ** 0.5) ** (1.0 / window))
 
 
 class KDA(LatentProjections):
-    """Chunkwise KDA: `W_proj(gate · RMSNorm(chunk_delta_rule(q, k, v, alpha, β))))`."""
+    """Chunkwise KDA: `W_proj(gate . RMSNorm(chunk_delta_rule(q, k, v, alpha, beta)))`."""
 
-    #: Declared for the type checker: `register_buffer` returns nothing.
     _alpha_floor_hit: torch.Tensor
-    #: Sticky: set when the decay hits its floor and cleared only by whoever reports it. The
-    #: per-forward flag above is read and cleared inside an eager forward, so a probe that runs
-    #: after an eval forward sees zero: the clamp that happened during the training step is gone.
     _alpha_floor_seen: torch.Tensor
 
     def __init__(
@@ -139,24 +76,14 @@ class KDA(LatentProjections):
         write_std: float = PROJ_STD,
         device: torch.device | str | None = None,
     ) -> None:
-        """Build the projections, the short conv and the two gates.
-
-        `delta` and `decay` exist only so that the degeneracy is refusable: both
-        `False` values raise here, because neither is a configuration of KDA.
-        """
+        """Projections, short conv, gates. `delta=False`/`decay=False` are refused."""
         super().__init__(
-            d_model,
-            n_heads,
-            head_dim,
-            n_kv_heads=n_kv_heads,
-            c_lat=c_lat,
-            device=device,
+            d_model, n_heads, head_dim, n_kv_heads=n_kv_heads, c_lat=c_lat, device=device
         )
         if not delta:
             raise LoudError(
                 "KDA(delta=False): the delta rule is not a switch, it is the mechanism",
-                "keep delta=True; a state written as `S ← S + β k vᵀ` is plain linear "
-                "attention, which belongs to another arm",
+                "keep delta=True; a plain accumulation is linear attention, another arm",
             )
         if not decay:
             raise LoudError(
@@ -175,9 +102,6 @@ class KDA(LatentProjections):
             )
         self.chunk = chunk
         self._masks: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor]] = {}
-        #: The eager Γ window: `0` keeps the legacy cap at `GAMMA_WINDOW`, whatever the
-        #: kernel tiling says. A caller may raise it up to `chunk`, which halves the
-        #: carry loop per doubling and leaves the recurrence exact.
         if gamma < 0 or gamma > chunk:
             raise LoudError(
                 f"kda_gamma={gamma} is outside 0..chunk={chunk}",
@@ -186,18 +110,13 @@ class KDA(LatentProjections):
         if gamma and chunk % gamma:
             raise LoudError(
                 f"kda_gamma={gamma} does not tile kda_chunk={chunk}",
-                "the Γ window must divide the nominal chunk",
+                "the ratio window must divide the nominal chunk",
             )
         self.gamma = gamma if gamma else min(chunk, GAMMA_WINDOW)
-        #: The nominal chunk sets the trained clamp (unchanged for `kda_chunk=64`); the
-        #: Γ window then raises it only if a short chunk's product would break `1/a²`.
         self.alpha_floor = max(representable_alpha_floor(chunk), backward_alpha_floor(self.gamma))
         self.scale = head_dim**-0.5
-        #: Swish, as a module so that the call is typed rather than `Any`.
         self.activation = nn.SiLU()
-        #: Depthwise, left-padded: tap t reads t-3..t, never t+1 (causal by shape).
-        #: It runs on the PACKED `q|k|v` width, i.e. before the heads are split.
-        self.conv = nn.Conv1d(
+        self.conv = nn.Conv1d(  # depthwise, left-padded, on packed q|k|v width
             self.packed,
             self.packed,
             conv_width,
@@ -205,28 +124,20 @@ class KDA(LatentProjections):
             padding=conv_width - 1,
             device=device,
         )
-        #: Kimi's decay is a low-rank projection of rank = head_dim, then f(·).
         self.a_down = nn.Linear(d_model, head_dim, bias=False, device=device)
         self.a_up = nn.Linear(head_dim, self.d_kv, bias=False, device=device)
         self.a_bias = nn.Parameter(torch.full((n_heads, head_dim), A_BIAS_INIT, device=device))
-        #: Sticky device-side record of a collapsed decay, set without a host read so a
-        #: captured step stays capturable. The eager half reads it and refuses.
         self.register_buffer(
             "_alpha_floor_hit", torch.zeros((), dtype=torch.bool, device=device), persistent=False
         )
-        #: Sticky: the per-forward flag above is cleared inside an eager forward, so a probe that
-        #: runs after an eval forward would see zero even if the training step clamped.
         self.register_buffer(
             "_alpha_floor_seen",
             torch.zeros((), dtype=torch.bool, device=device),
             persistent=False,
         )
         self.beta = nn.Linear(d_model, n_heads, bias=True, device=device)
-        #: Kimi's output gate: `sigmoid(W_g x)` before the write projection.
         self.gate = nn.Linear(d_model, self.d_kv, bias=False, device=device)
         self.head_norm = nn.Parameter(torch.ones(head_dim, device=device))
-        #: `d_kv x d_model`: the attention width is n_heads·head_dim, which is not
-        #: d_model (at d=640 with 10 heads of 64 it is 640; at d=832 with 8 it is 512).
         self.proj = nn.Linear(self.d_kv, d_model, bias=False, device=device)
         for linear in (self.a_down, self.a_up, self.gate, self.beta):
             nn.init.normal_(linear.weight, std=PROJ_STD)
@@ -235,17 +146,15 @@ class KDA(LatentProjections):
         nn.init.normal_(self.proj.weight, std=write_std)
 
     def extra_repr(self) -> str:
-        """Print the kernel and the compression (the base class prints the widths)."""
         return f"chunk={self.chunk}, " + super().extra_repr()
 
-    # ------------------------------------------------------------------ forward
     def forward(
         self,
         x: torch.Tensor,
         counters: Counters | None = None,
         state0: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """`x [batch, seq, d_model]` → the attention write, same shape."""
+        """`x [batch, seq, d_model]` -> attention write, same shape."""
         return self.run(x, counters, state0)[0]
 
     def run(
@@ -254,13 +163,7 @@ class KDA(LatentProjections):
         counters: Counters | None = None,
         state0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the write and the final recurrent state `S_T` of every head.
-
-        The state is returned, not hidden, because "the state does not grow with the
-        window" is a property of this tensor and nothing else. `state0` is the
-        carried `S` of the previous chunk (offline recurrence); `None` is the
-        literal zero state of a fresh window.
-        """
+        """Write plus final state `S_T` per head (`state0=None` is the zero state)."""
         batch, seq, _ = x.shape
         if seq % self.chunk:
             raise LoudError(
@@ -270,18 +173,15 @@ class KDA(LatentProjections):
                 "chunk that divides it",
             )
         q, k, v, alpha, beta = self._project(x)
-        #: The clamp already happened inside `_project`; the flag is read only where
-        #: no device sync can sit inside a capture.
+        # Per-forward clamp report. The flag is device-side; this host read is
+        # skipped while a CUDA graph captures, and the sticky copy is what
+        # eval-boundary reporting reads, so no step depends on this sync.
         capturing = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
-        #: Read and clear: the flag describes THIS forward, so a run that clamped once
-        #: does not keep reporting a clamp on every later step.
         if not capturing and bool(self._alpha_floor_hit):
             if counters is not None:
                 counters.count("alpha_clamped")
             self._alpha_floor_hit.zero_()
-        #: GQA: the kernel keeps one state per QUERY head, so a shared key/value head
-        #: is broadcast to the heads that read it. `n_kv_heads == n_heads` skips this
-        #: entirely, which is what makes the uncompressed layer bit-identical.
+        # One state per query head: shared kv heads broadcast to their readers.
         groups = self.n_heads // self.n_kv_heads
         if groups > 1:
             k = k.repeat_interleave(groups, dim=2)
@@ -300,9 +200,7 @@ class KDA(LatentProjections):
             counters.count("kda_fwd", batch * seq)
             counters.count("kda_chunks", batch * (seq // self.chunk))
             if y.requires_grad:
-                y.register_hook(  # type: ignore[no-untyped-call]
-                    lambda _: counters.count("kda_bwd", batch * seq)
-                )
+                y.register_hook(lambda _: counters.count("kda_bwd", batch * seq))
         return y, state
 
     def recurrent(
@@ -314,11 +212,7 @@ class KDA(LatentProjections):
         beta: torch.Tensor,
         state0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Eq. 1 verbatim: the O(T) reference the chunk path is checked against.
-
-        Shapes are the kernel's: `q, k, v, alpha [batch, heads, seq, head_dim]`
-        and `beta [batch, heads, seq]`.
-        """
+        """Eq. 1 verbatim. Kernels shapes: `q,k,v,alpha [b,h,s,d]`, `beta [b,h,s]`."""
         batch, heads, seq, width = q.shape
         state = q.new_zeros(batch, heads, width, width) if state0 is None else state0
         out = []
@@ -331,26 +225,19 @@ class KDA(LatentProjections):
             out.append(torch.einsum("bhdv,bhd->bhv", state, q[:, :, t]))
         return torch.stack(out, dim=2), state
 
-    # -------------------------------------------------------------- internals
     def _project(
         self, x: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """`x` → `q, k, v [b, s, h, d]`, `alpha [b, s, h, d]`, `beta [b, s, h]`.
-
-        `q` is at `n_heads` and `k`/`v` at `n_kv_heads`; the decay and the write
-        strength are per query head, as they were before the compression existed.
-        """
+        """`x` -> q,k,v [b,s,h,d], alpha [b,s,h,d], beta [b,s,h] (kv at n_kv)."""
         batch, seq, _ = x.shape
         packed = self.project(x).transpose(1, 2)
         packed = self.activation(self.conv(packed)[..., :seq]).transpose(1, 2)
         q, k, v = self.split(packed)
         q = nn.functional.normalize(q, dim=-1, eps=1e-6)
         k = nn.functional.normalize(k, dim=-1, eps=1e-6)
-        #: The log-decay is exponentiated by the recurrence, so it must be fp32
-        #: BEFORE anything rounds it. Run the projection itself with autocast off and
-        #: promote a low-precision INPUT, so a fp64 anchor stays fp64 end to end.
+        # Decay in fp32 before anything rounds it; a fp64 anchor stays fp64.
         with torch.autocast("cuda", enabled=False), torch.autocast("cpu", enabled=False):
-            work_x = x.float() if x.dtype in (torch.bfloat16, torch.float16) else x
+            work_x = x.to(torch.float32) if x.dtype in (torch.bfloat16, torch.float16) else x
             work = (
                 self.a_up(self.activation(self.a_down(work_x))).view(
                     batch, seq, self.n_heads, self.head_dim
@@ -358,18 +245,14 @@ class KDA(LatentProjections):
                 + self.a_bias
             )
             alpha = torch.exp(-nn.functional.softplus(work))
-        #: A decay this fast forgets inside three tokens and underflows the chunk
-        #: product; clamping it keeps the chunk form equal to the recurrence.
-        #: Out of place: the in-place form blocks functorch transforms, and the Jacobian
-        #: measurement needs jvp through this projection.
-        hit = (alpha < scalars.scalar(self.alpha_floor, alpha)).any()
+        floor = scalars.scalar(self.alpha_floor, alpha)
+        hit = (alpha < floor).any()
         self._alpha_floor_hit = self._alpha_floor_hit | hit
         self._alpha_floor_seen = self._alpha_floor_seen | hit
-        alpha = alpha.clamp_min(scalars.scalar(self.alpha_floor, alpha))
+        alpha = alpha.clamp_min(floor)
         return q, k, v, alpha, torch.sigmoid(self.beta(x))
 
     def _write(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
-        """Head-wise RMSNorm, the output gate, then the residual-writing projection."""
         batch, seq, _ = x.shape
         normed = nn.functional.rms_norm(out, (self.head_dim,), self.head_norm, 1e-6)
         gated = normed * torch.sigmoid(self.gate(x)).view_as(normed)
@@ -386,16 +269,7 @@ class KDA(LatentProjections):
         counters: Counters | None = None,
         state0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Eq. 2-9 with the chunk axis batched: the matmuls once, the carry per chunk.
-
-        The only sequential part of the chunk form is the state carry; every other
-        term is a function of one chunk alone. Written per chunk, the Γ ratio
-        `a_t/a_i` would materialise as a `[batch, heads, chunk, chunk, head_dim]`
-        tensor; batched, the same term is `(a ⊙ k) @ (k / a)ᵀ`, one matmul per chunk.
-        """
-        #: The Triton backend keeps the state and the log-decay in fp32. CPU (the fp64
-        #: anchor) and fp64 stay on the eager path; on CUDA a missing FLA is a
-        #: LoudError, never a silent timing of the eager path.
+        """Batched chunk form; only the state carry is sequential."""
         if (
             state0 is None
             and fla_requested()
@@ -406,25 +280,24 @@ class KDA(LatentProjections):
             if counters is not None:
                 counters.count("kda_fla", q.shape[0] * q.shape[2])
             return _chunk_kda_fla(q, k, v, alpha, beta, chunk=self.chunk)
-        #: A carried state has no fused kernel: FLA cannot bootstrap from `S_0`.
-        #: The eager core is the only correct path there, so sleep silently costs the
-        #: fused speed instead of refusing a feature the config already accepted.
         if state0 is not None and fla_requested() and q.is_cuda and counters is not None:
             counters.count("kda_eager_for_state", q.shape[0] * q.shape[2])
         batch, heads, _, _ = q.shape
-        chunk = self.gamma
-        count = q.shape[2] // chunk
+        tile = self.gamma
+        if q.shape[2] % tile:
+            raise LoudError(
+                f"a {q.shape[2]}-token forward does not tile chunk={tile}: "
+                f"{q.shape[2] % tile} tokens are left over",
+                f"pad the window to a multiple of {tile}, or build KDA with a "
+                "chunk that divides it",
+            )
+        count = q.shape[2] // tile
 
-        def split(tile: torch.Tensor) -> torch.Tensor:
-            """`[b, h, seq, ·]` → `[b, h, chunks, chunk, ·]`, a view."""
-            return tile.reshape(*tile.shape[:2], count, chunk, tile.shape[-1])
+        def split(t: torch.Tensor) -> torch.Tensor:
+            return t.reshape(*t.shape[:2], count, tile, t.shape[-1])
 
-        gates = beta.reshape(batch, heads, count, chunk)
-        core = (split(q), split(k), split(v), split(alpha), gates)
-        #: FLA's WY solve runs in fp32. Under autocast the eager matmuls would
-        #: silently drop to bf16, so their gradients diverge and an A/B would be a
-        #: dtype comparison, not a kernel comparison. Keep the eager core in the same
-        #: arithmetic as the Triton one.
+        core = (split(q), split(k), split(v), split(alpha), beta.reshape(batch, heads, count, tile))
+        # Eager core in the same fp32 arithmetic as the fused solve.
         with torch.autocast("cuda", enabled=False), torch.autocast("cpu", enabled=False):
             written, state = self._chunks(*core, state0=state0)
         return written.reshape(batch, heads, -1, written.shape[-1]), state
@@ -439,73 +312,42 @@ class KDA(LatentProjections):
         *,
         state0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Eq. 2-9 over every chunk at once, with the carry as the one loop.
-
-        `q, k, v, alpha` are `[batch, heads, chunks, chunk, head_dim]`, `beta` is
-        `[batch, heads, chunks, chunk]`. With `a_t = ∏_{i≤t} α_i`:
-
-            A[t, i] = β_t ⟨a_t ⊙ k_t, k_i / a_i⟩          strictly lower, unit diagonal
-            pseudo  = A⁻¹ · β(v - (a ⊙ k) S_0)             eq. 7, linear in S_0
-            o_t     = (a_t ⊙ q_t) S_0 + A_qt · pseudo      eq. 9
-            S_C     = Diag(a_C) S_0 + Σ_i Diag(a_C/a_i) k_i y_iᵀ   eq. 8
-
-        The paper's Γ appears here as `1/a_i`, bounded inside ONE chunk. The clamp is
-        the arithmetic's normal minimum, not a policy: `run` refuses a chunk whose
-        product reaches it, so in a valid forward the clamp never fires and the ratio
-        is exact. A clamped ratio would be wrong, not merely imprecise.
-        """
-        #: ONE dtype for every operand. Under bf16 autocast `q, k, v` arrive bf16
-        #: while the decay projection (run with autocast off) is fp32; the state was
-        #: built from `q`, so `q @ state` raised "expected Float but found
-        #: BFloat16". fp32 is the arithmetic Kimi §3.2 asks of the solve and it is
-        #: lossless for bf16/fp16 inputs; fp64 stays fp64.
+        """Eq. 2-9 over all chunks; decay is exp of summed logs, never a reciprocal."""
         work = torch.promote_types(q.dtype, torch.float32)
         out_dtype = q.dtype
         if q.dtype != work:
-            q, k, v, alpha, beta = (tensor.to(work) for tensor in (q, k, v, alpha, beta))
-        chunk = q.shape[-2]
-        masks = self._masks.get((chunk, str(q.device)))
+            q, k, v, alpha, beta = (t.to(work) for t in (q, k, v, alpha, beta))
+        tile = q.shape[-2]
+        masks = self._masks.get((tile, str(q.device)))
         if masks is None:
-            incl = torch.tril(torch.ones(chunk, chunk, dtype=torch.bool, device=q.device))
+            incl = torch.tril(torch.ones(tile, tile, dtype=torch.bool, device=q.device))
             masks = (incl, torch.tril(incl, -1))
-            self._masks[(chunk, str(q.device))] = masks
+            self._masks[(tile, str(q.device))] = masks
         incl, strict = masks
-        #: `cumprod`'s ATen backward calls `.item()` to test for zeros, which a CUDA
-        #: graph refuses; `exp(cumsum(log))` is the same product and captures.
         cs = torch.cumsum(alpha.log(), dim=-2)
         a = torch.exp(cs)
-        #: The Γ ratio spans a whole tile. `1/a` is `exp(-cs)`, not `a.reciprocal()`:
-        #: the reciprocal's ATen backward materialises `-1/a²` and overflows fp32 for
-        #: every `a` below `1/sqrt(max_float)`, whereas `exp(-cs)` has a backward of
-        #: `-exp(-cs)` (one power). The Γ window's floor keeps the tile product above
-        #: `2/sqrt(max_float)`, so the ratio and its gradient both fit.
         divided = k * torch.exp(-cs)
-        keyed = a * k  # `a_t ⊙ k_t`, the left operand of the Γ gram
+        keyed = a * k
         as_query = a * q
-        divided_t = divided.transpose(-1, -2)
-        gram = (keyed @ divided_t).masked_fill(~strict, 0.0)
-        qk = (as_query @ divided_t).masked_fill(~incl, 0.0)
-        #: `(a_C / a_i) ⊙ k_i`: the carry's operand, per chunk, `[b, h, chunks, chunk, d]`.
-        #: `exp(cs_C - cs_i)` is non-positive by construction, so it cannot overflow and
-        #: its backward is itself; forming it as `a_C · (1/a_i)` would reintroduce the
-        #: `1/a` factor and its overflow.
+        dt = divided.transpose(-1, -2)
+        gram = (keyed @ dt).masked_fill(~strict, 0.0)
+        qk = (as_query @ dt).masked_fill(~incl, 0.0)
         carried = k * torch.exp(cs[..., -1:, :] - cs)
         last = a[..., -1, :]
         width = q.shape[-1]
         state = q.new_zeros(*q.shape[:2], width, width) if state0 is None else state0.to(work)
         out: list[torch.Tensor] = []
-        for index in range(q.shape[-3]):
-            step = beta[..., index, :, None]
-            qi, vi, ki = as_query[..., index, :, :], v[..., index, :, :], keyed[..., index, :, :]
+        for i in range(q.shape[-3]):
+            step = beta[..., i, :, None]
             pseudo = torch.linalg.solve_triangular(
-                step * gram[..., index, :, :],
-                step * (vi - ki @ state),
+                step * gram[..., i, :, :],
+                step * (v[..., i, :, :] - keyed[..., i, :, :] @ state),
                 upper=False,
                 unitriangular=True,
             )
-            out.append(qi @ state + qk[..., index, :, :] @ pseudo)
-            state = last[..., index, :].unsqueeze(-1) * state + torch.einsum(
-                "bhtd,bhtv->bhdv", carried[..., index, :, :], pseudo
+            out.append(as_query[..., i, :, :] @ state + qk[..., i, :, :] @ pseudo)
+            state = last[..., i, :].unsqueeze(-1) * state + torch.einsum(
+                "bhtd,bhtv->bhdv", carried[..., i, :, :], pseudo
             )
         written = torch.stack(out, dim=-3)
         return (
