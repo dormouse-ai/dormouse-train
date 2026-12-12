@@ -214,6 +214,10 @@ class DormouseModel(LossMixin, nn.Module):
             else Block(wide if index < config.hi_precision_blocks else config, kind)
             for index, kind in enumerate(kinds)
         )
+        #: Per-block kinds, resolved once for the hot loop. The loop-end
+        #: sentinel is a property: `loop_passes` mutates after build.
+        self._is_mod_block = [isinstance(b, MoDBlock) for b in self.blocks]
+        self._is_plain_block = [isinstance(b, Block) for b in self.blocks]
         #: A cost-penalised loss needs its gates before the first forward; the
         #: beta=-1 sentinel keeps the mechanism out of every older checkpoint.
         self.selfcost: SelfCost | None = (
@@ -300,6 +304,11 @@ class DormouseModel(LossMixin, nn.Module):
                     "packing of the stream, no mechanism that rewrites the token order",
                 )
             self.keystore = KeyStore(config.d_model, bits=config.keystore_bits)
+
+    @property
+    def _loop_end_at(self) -> int:
+        """Last loop-window index while passes>1, else -1 (dynamic: passes mutate)."""
+        return self.loop_end - 1 if self.loop_passes > 1 else -1
 
     def prepare_keystore(self, batch: int, tokens: int) -> None:
         """Preallocate the store's cells for one window (trainer / GraphStep)."""
@@ -593,7 +602,7 @@ class DormouseModel(LossMixin, nn.Module):
             if self.mor and self.loop_start <= index < self.loop_end:
                 self._mor_inputs.append(h)
             if state is not None or state_out is not None:
-                if isinstance(block, MoDBlock):
+                if self._is_mod_block[index]:
                     raise LoudError(
                         "sleep chunks and mod routing do not combine",
                         "a routed block skips tokens, so the carried state would miss "
@@ -616,11 +625,10 @@ class DormouseModel(LossMixin, nn.Module):
             if in_window and self.loop_streams > 1:
                 #: Both streams are batched into one call per pass by the dual loop;
                 #: the outer traversal must not run a discarded first pass.
-                if index + 1 == self.loop_end and self.loop_passes > 1:
+                if index == self._loop_end_at:
                     h = loops.run_dual(self, h, counters, on_pass)
                 continue
-            pure_block = isinstance(block, Block)
-            skip_free = self.config.loop_no_skip and in_window and pure_block
+            skip_free = self.config.loop_no_skip and in_window and self._is_plain_block[index]
             #: A cost gate below one half skips the call: the GEMMs are not run, so
             #: the saving is wall-clock, not a zero multiplier. Block 0 has no gate.
             before = h
@@ -632,7 +640,7 @@ class DormouseModel(LossMixin, nn.Module):
             if run:
                 stream_h = self._call_block(block, h, counters, merge_positions, skip_free)
                 h = stream_h if not gated else stream_h + (gate - 1.0) * (stream_h - before)
-            if index + 1 == self.loop_end and self.loop_passes > 1:
+            if index == self._loop_end_at:
                 if self.pass_signals is not None:
                     #: The scale/shift sits on the pass output (`film` is specified
                     #: as `h = (1+gamma) * B(h) + beta`); zero at step 0: identity.
