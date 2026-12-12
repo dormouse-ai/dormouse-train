@@ -6,25 +6,58 @@ import argparse
 import dataclasses
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import torch
+if TYPE_CHECKING:
+    import torch
+
+    from dormouse_train.data.bin import TokenBin
+    from dormouse_train.data.sft import SFTBin
+
 from dormouse_core.errors import LoudError
 
 from dormouse_train.config import Config
 from dormouse_train.config_load import load_config
-from dormouse_train.data.bin import TokenBin
-from dormouse_train.data.eos import check_eos
-from dormouse_train.data.manifest import check_manifest
-from dormouse_train.data.sft import SFTBin
-from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
-from dormouse_train.model.model import DormouseModel
-from dormouse_train.preflight import preflight
-from dormouse_train.train.checkpoint import FILENAME, load
-from dormouse_train.train.trainer import Trainer
 
 __all__ = ["main"]
 
-DEFAULT_DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+#: Heavy imports stay inside the handlers that need them: importing this
+#: module (every command, `--help` included) must not pull torch. Only
+#: `train`/`eval`/`smoke`/`preflight` pay for it, when they run. The names
+#: below stay reachable as module attributes (PEP 562), so existing
+#: `cli.SFTBin`-style access keeps working without the import-time cost.
+_LAZY: dict[str, str] = {
+    "torch": "torch",
+    "TokenBin": "dormouse_train.data.bin",
+    "SFTBin": "dormouse_train.data.sft",
+    "check_eos": "dormouse_train.data.eos",
+    "check_manifest": "dormouse_train.data.manifest",
+    "bpb": "dormouse_train.eval.bpb",
+    "heldout_bytes_per_token": "dormouse_train.eval.bpb",
+    "heldout_loss": "dormouse_train.eval.bpb",
+    "DormouseModel": "dormouse_train.model.model",
+    "preflight": "dormouse_train.preflight",
+    "FILENAME": "dormouse_train.train.checkpoint",
+    "load": "dormouse_train.train.checkpoint",
+    "Trainer": "dormouse_train.train.trainer",
+}
+
+
+def __getattr__(name: str) -> object:
+    import importlib
+
+    module_name = _LAZY.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def _default_device() -> str:
+    import torch
+
+    return "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -52,7 +85,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="resume the weights but start AdamW moments fresh; costs about 1000 steps",
     )
-    train.add_argument("--device", default=DEFAULT_DEVICE)
+    train.add_argument("--device", default=None)
     train.add_argument("--init-from", type=Path, default=None, help="warm start from ckpt.pt")
     train.add_argument(
         "--allow-code-drift",
@@ -65,7 +98,7 @@ def _parser() -> argparse.ArgumentParser:
     evaluate = commands.add_parser("eval")
     evaluate.add_argument("--config", type=Path, required=True)
     evaluate.add_argument("--checkpoint", type=Path, default=None)
-    evaluate.add_argument("--device", default=DEFAULT_DEVICE)
+    evaluate.add_argument("--device", default=None)
     evaluate.add_argument(
         "--allow-code-drift",
         action="store_true",
@@ -80,6 +113,9 @@ def heldout_loader(config: Config) -> TokenBin | SFTBin:
     The trainer scores an SFT run by its assistant-only loss (`model.loss(..., mask=)`),
     so eval must read the same loader or its BPB is not the number `run.jsonl` holds.
     """
+    from dormouse_train.data.bin import TokenBin
+    from dormouse_train.data.sft import SFTBin
+
     if config.data.kind == "sft":
         return SFTBin.from_tokenizer(config.data.heldout, config.data.tokenizer, config.data.dtype)
     return TokenBin(config.data.heldout, config.data.dtype)
@@ -87,6 +123,9 @@ def heldout_loader(config: Config) -> TokenBin | SFTBin:
 
 def _doctor(config: Config) -> int:
     """Print the data invariants for both streams; 1 when any of them is broken."""
+    from dormouse_train.data.eos import check_eos
+    from dormouse_train.data.manifest import check_manifest
+
     failures = 0
     for label, path in (("train", config.data.train), ("heldout", config.data.heldout)):
         manifest = check_manifest(path, tokenizer=config.data.tokenizer)
@@ -115,6 +154,11 @@ def _evaluate(
     config: Config, checkpoint: Path, device: torch.device, *, allow_code_drift: bool = False
 ) -> float:
     """Load one checkpoint, score the held-out stream, print and return BPB."""
+    from dormouse_train.data.sft import SFTBin
+    from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.checkpoint import load
+
     model = DormouseModel(config.model).to(device)
     try:
         model.load_state_dict(load(checkpoint, allow_code_drift=allow_code_drift).model)
@@ -164,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     if args.command == "preflight":
+        from dormouse_train.preflight import preflight
+
         return preflight(args.config, yes=args.yes, allow_dirty=args.allow_dirty)
     config = load_config(args.config)
     if args.command == "plan":
@@ -172,12 +218,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         return _doctor(config)
     if args.command == "smoke":
+        from dormouse_train.data.bin import TokenBin
+
         tokens = TokenBin(config.data.train, config.data.dtype)
         x, y = tokens.batch(0, config.train.batch, config.model.seq_len, config.train.seed)
         print(f"x: shape={tuple(x.shape)} dtype={x.dtype}")
         print(f"y: shape={tuple(y.shape)} dtype={y.dtype}")
         return 0
     if args.command == "train":
+        from dormouse_train.train.trainer import Trainer
+
         Trainer(
             config,
             device=args.device,
@@ -188,8 +238,17 @@ def main(argv: list[str] | None = None) -> int:
             allow_code_drift=args.allow_code_drift,
         ).run()
         return 0
+    import torch
+
+    from dormouse_train.train.checkpoint import FILENAME
+
     checkpoint = args.checkpoint or config.train.out / FILENAME
-    _evaluate(config, checkpoint, torch.device(args.device), allow_code_drift=args.allow_code_drift)
+    _evaluate(
+        config,
+        checkpoint,
+        torch.device(args.device or _default_device()),
+        allow_code_drift=args.allow_code_drift,
+    )
     return 0
 
 
