@@ -17,11 +17,6 @@ from .config import (
 )
 from .train.schedule import parse_bits_schedule
 
-#: Mechanisms that read a pass as a repeat over the same tokens. A scan pass is a
-#: different slice of the document, so these read the wrong rows or no rows at all. The
-#: table *is* the refusal, per mechanism: only the enabled names are refused, so the scan
-#: runs with everything else. `loop_scan_incompatible` may narrow it by name once a
-#: mechanism is moved onto the shared path.
 SCAN_INCOMPATIBLE: dict[str, Callable[[Any, Any], bool]] = {
     "loop_self_distill": lambda m, t: m.loop_self_distill > 0.0,
     "loop_halt_head": lambda m, t: bool(m.loop_halt_head),
@@ -40,13 +35,7 @@ SCAN_INCOMPATIBLE: dict[str, Callable[[Any, Any], bool]] = {
 
 
 def _tokenizer_size(path: Path) -> int:
-    """Read a tokenizer's vocabulary size from its JSON, or 0 when it is not a file.
-
-    The size comes from the file rather than from a constant so the check follows the
-    tokenizer that will actually load, including one with added special ids. A byte level
-    model stores its vocabulary as a token table and its special ids as a separate list;
-    either can be the widest.
-    """
+    """Read a tokenizer's vocabulary size from its JSON, or 0 when it is not a file."""
     try:
         payload = json.loads(Path(path).read_text())
     except (OSError, ValueError):
@@ -66,6 +55,10 @@ def _tokenizer_size(path: Path) -> int:
     return size
 
 
+def _refused(pairs: list[tuple[str, bool]]) -> list[str]:
+    return [name for name, on in pairs if on]
+
+
 def validate(config: Config) -> None:
     """Refuse values that were wrong before the first step ran."""
     model = config.model
@@ -75,10 +68,7 @@ def validate(config: Config) -> None:
         raise ValueError(f"model.seq_len must be > 0, got {model.seq_len}")
     conflict = model.mtp_conflict()
     if conflict is not None:
-        raise LoudError(
-            conflict,
-            "set mtp_tokens = 0, or drop the mechanism the message names",
-        )
+        raise LoudError(conflict, "set mtp_tokens = 0, or drop the mechanism the message names")
     if train.batch <= 0:
         raise ValueError(f"train.batch must be > 0, got {train.batch}")
     if train.accum <= 0:
@@ -88,8 +78,6 @@ def validate(config: Config) -> None:
             f"model.lowbit_mode={model.lowbit_mode!r} is not off/nvfp4/int8/fp8: a mode "
             "with no kernel would run the dense read under a low-bit name"
         )
-    #: Derived from the freeze module, not copied: a list duplicated here drifts the
-    #: moment a pattern is added, and the failure is a valid slice being rejected.
     from .train.freeze import PATTERNS as _FREEZE_PATTERNS
 
     if train.trainable not in _FREEZE_PATTERNS:
@@ -101,6 +89,16 @@ def validate(config: Config) -> None:
         raise ValueError(
             f"model.lowbit_backward={model.lowbit_backward!r} is not off/dx/dw/both: a "
             "backward with no kernel would run the dense product under a four-bit name"
+        )
+    if train.cuda_graph and model.lowbit_backward in ("dx", "both"):
+        raise LoudError(
+            f"cuda_graph cannot capture lowbit_backward={model.lowbit_backward!r}: the fp4 "
+            "dx backward segfaults cuGraphLaunch on replay at production shapes (12 layers, "
+            ">=3584 tokens/step, grad checkpointing on); dw-only and dense backward capture "
+            "clean. The crash moves with pool layout changes and no kernel fault reproduces "
+            "under compute-sanitizer, so it is refused rather than captured",
+            "set lowbit_backward='dw' or 'off' with cuda_graph, or run dx/both eager "
+            "(cuda_graph=false)",
         )
     if model.activation_store not in ("bf16", "fp8", "fp4"):
         raise ValueError(f"model.activation_store={model.activation_store!r} is not bf16/fp8/fp4")
@@ -131,9 +129,6 @@ def validate(config: Config) -> None:
             "train.grad_checkpoint=true: there is no checkpointed segment to store"
         )
     if model.activation_store == "fp4" and train.param_clip == 0.0:
-        #: Measured: the four-bit store puts a 1.36e33 gradient on `beta.scale`, and the
-        #: global norm cannot separate it from the other parameters. The cap is what makes
-        #: the store finite; without it the run is a silent countdown to a NaN.
         raise ValueError(
             "model.activation_store='fp4' needs train.param_clip > 0: without the "
             "per-parameter cap the KDA beta scale spikes six orders above every other "
@@ -142,18 +137,13 @@ def validate(config: Config) -> None:
     if train.pack_docs < 1:
         raise ValueError(f"train.pack_docs must be >= 1, got {train.pack_docs}")
     if train.pack_docs > 1:
-        #: Packing maps each document onto the batch axis inside `_hidden`, so every
-        #: mechanism that keeps its own per-window bookkeeping has to see the flat window
-        #: instead. Those are refused rather than silently reinterpreted.
-        refused = [
-            name
-            for name, on in (
+        refused = _refused(
+            [
                 ("sleep_chunks", model.sleep_chunks > 0),
                 ("patch_size > 1", model.patch_size > 1),
                 ("vision", model.vision),
-            )
-            if on
-        ]
+            ]
+        )
         if refused:
             raise ValueError(
                 f"train.pack_docs={train.pack_docs} does not run {', '.join(refused)}: "
@@ -174,6 +164,23 @@ def validate(config: Config) -> None:
         raise ValueError(
             f"model.tape_read_mode={model.tape_read_mode!r} is not one of add, unit, learned, clip"
         )
+    if model.tape_address_mode not in ("shift", "content"):
+        raise ValueError(
+            f"model.tape_address_mode={model.tape_address_mode!r} is not one of "
+            "shift, content: a typo here would silently train the stock per-position tape"
+        )
+    if model.tape_address_mode == "content" and not model.tape_cells:
+        raise ValueError(
+            "model.tape_address_mode='content' needs model.tape_cells > 0: with no "
+            "tape there is no shared bank to address, so the flag would be inert"
+        )
+    if model.tape_address_mode == "content" and model.tape_cells < model.seq_len:
+        raise ValueError(
+            f"model.tape_cells={model.tape_cells} < model.seq_len={model.seq_len} with "
+            "tape_address_mode='content': positions past the last cell would clamp "
+            "into it and be readable by earlier queries, so the content read would "
+            "see the future; set tape_cells >= seq_len"
+        )
     if model.scratch_cells:
         if model.scratch_cells < 2:
             raise ValueError(
@@ -185,17 +192,15 @@ def validate(config: Config) -> None:
                 f"model.scratch_cells={model.scratch_cells} needs loop_passes >= 2: there is "
                 "no previous pass to read with one pass"
             )
-        refused = [
-            name
-            for name, active in (
+        refused = _refused(
+            [
                 ("loop_scan", model.loop_scan),
                 ("loop_streams > 1", model.loop_streams > 1),
                 ("mor", model.mor),
                 ("loop_depth_cascade", model.loop_depth_cascade > 0),
                 ("tape_cells", model.tape_cells > 0),
-            )
-            if active
-        ]
+            ]
+        )
         if refused:
             raise ValueError(
                 f"model.scratch_cells does not run {', '.join(refused)}: the scratchpad "
@@ -203,10 +208,6 @@ def validate(config: Config) -> None:
                 "schedule passes differently; run one of them"
             )
     if model.loop_scan:
-        #: The scan's per-pass objective now scores each pass on its own slice, and the
-        #: block traversal, the tail and the counters are the loop's own code. What is
-        #: left is the set of mechanisms whose definition is "the same tokens again";
-        #: they are refused by name and only when enabled, so scan runs with the rest.
         declared = model.loop_scan_incompatible or tuple(SCAN_INCOMPATIBLE)
         unknown = [name for name in declared if name not in SCAN_INCOMPATIBLE]
         if unknown:
@@ -223,9 +224,6 @@ def validate(config: Config) -> None:
                 "loop_scan = false."
             )
         if model.seq_len % model.loop_passes:
-            #: `scan` keeps `width * passes` tokens and appends the remainder to the
-            #: merged stream without running a block on it. That is a silent hole in the
-            #: window, so the config must tile exactly.
             raise ValueError(
                 f"loop_scan needs seq_len to tile loop_passes exactly: {model.seq_len} % "
                 f"{model.loop_passes} = {model.seq_len % model.loop_passes} trailing tokens "
@@ -252,10 +250,43 @@ def validate(config: Config) -> None:
             f"model.keystore_bits={model.keystore_bits} is not 0, 2, 4 or 8: the store "
             "is measured at those widths, not at a width no experiment reads"
         )
+    if model.keystore_search not in ("exact", "ivf"):
+        raise ValueError(
+            f"model.keystore_search={model.keystore_search!r} is not 'exact' or 'ivf': "
+            "the store reads by full scan or by k-means IVF, nothing else is wired"
+        )
+    if model.keystore_search == "ivf":
+        if not model.keystore_bits:
+            raise ValueError(
+                "model.keystore_search='ivf' needs model.keystore_bits > 0: there is "
+                "no store to search, so the flag would silently train the exact scan"
+            )
+        if model.keystore_ivf_clusters < 1:
+            raise ValueError(
+                f"model.keystore_ivf_clusters={model.keystore_ivf_clusters} builds no "
+                "centroid to probe; ivf needs at least one cluster"
+            )
+        if model.keystore_ivf_probes < 1:
+            raise ValueError(
+                f"model.keystore_ivf_probes={model.keystore_ivf_probes} probes no "
+                "centroid; ivf needs at least one probe"
+            )
+        if model.keystore_ivf_probes > model.keystore_ivf_clusters:
+            raise ValueError(
+                f"model.keystore_ivf_probes={model.keystore_ivf_probes} exceeds "
+                f"model.keystore_ivf_clusters={model.keystore_ivf_clusters}: a probe "
+                "budget larger than the centroid count probes every cell, which is "
+                "the exact scan at IVF cost; lower the probes or raise the clusters"
+            )
+        if train.cuda_graph:
+            raise ValueError(
+                "model.keystore_search='ivf' does not run train.cuda_graph: the index "
+                "is built lazily from the written keys inside the read, and a captured "
+                "replay cannot build it; use the exact search or eager steps"
+            )
     if model.keystore_bits:
-        refused = [
-            name
-            for name, on in (
+        refused = _refused(
+            [
                 ("loop_passes > 1", model.loop_passes > 1),
                 ("loop_scan", model.loop_scan),
                 ("vision", model.vision),
@@ -264,9 +295,8 @@ def validate(config: Config) -> None:
                 ("sleep_chunks > 1", model.sleep_chunks > 1),
                 ("mod", model.mod),
                 ("mor", model.mor),
-            )
-            if on
-        ]
+            ]
+        )
         if refused:
             raise ValueError(
                 f"model.keystore_bits does not run {', '.join(refused)}: the store is "
@@ -288,9 +318,6 @@ def validate(config: Config) -> None:
             "a negative weight would reward permanent parameters or passes"
         )
     if model.self_cost >= 0.0:
-        #: The gated path is the plain loop: one window, one stream, no per-pass state.
-        #: Every other router or per-pass bookkeeper would either double-count the depth
-        #: or read a pass index that a skipped pass no longer matches.
         if model.loop_passes < 2:
             raise ValueError("model.self_cost needs loop_passes >= 2: there is no pass to skip")
         if train.accum != 1:
@@ -303,9 +330,8 @@ def validate(config: Config) -> None:
                 "model.self_cost needs model.activation_store = 'bf16': the fp4/fp8 "
                 "store replays the loop as one checkpointed segment and never sees the gates"
             )
-        refused = [
-            name
-            for name, on in (
+        refused = _refused(
+            [
                 ("mod", model.mod),
                 ("mor", model.mor),
                 ("loop_streams > 1", model.loop_streams > 1),
@@ -322,9 +348,8 @@ def validate(config: Config) -> None:
                 ("loop_stagger", model.loop_stagger),
                 ("pass_attention", model.pass_attention),
                 ("loop_pass_mix", model.loop_pass_mix),
-            )
-            if on
-        ]
+            ]
+        )
         if refused:
             raise ValueError(
                 f"model.self_cost does not run {', '.join(refused)}: the execution gate "
@@ -346,12 +371,6 @@ def validate(config: Config) -> None:
                 "patch_size > 1 with loop_loss_weight, loop_self_distill or loop_halt_head "
                 "would discard that loss: patch mode supervises the decoder only"
             )
-    #: A byte model runs on 256 values plus an end marker; a token model on the shared
-    #: vocabulary. Anything else means two vocabularies compete for the same answer.
-    #: The corpus and the model must share one index space. A corpus encoded with the
-    #: special ids and a model built on the base table dies on the first embedding lookup,
-    #: and a mask built from the wrong tokenizer finds no turns at all and reports a clean
-    #: zero rather than an error.
     _vocabularies = {DEFAULT_VOCAB, CHAT_VOCAB, 257}
     if config.data.tokenizer.name == "tokenizer32k_special.json":
         _vocabularies.add(CHAT_VOCAB)
@@ -359,8 +378,6 @@ def validate(config: Config) -> None:
         raise ValueError(
             f"model.vocab must be {DEFAULT_VOCAB}, {CHAT_VOCAB} or 257, got {model.vocab}"
         )
-    #: A byte model keeps a tokenizer path for the chat format but encodes its corpus as
-    #: raw bytes plus an end marker, so the comparison does not apply to it.
     _tokenizer_vocab = 0 if model.vocab == 257 else _tokenizer_size(config.data.tokenizer)
     if _tokenizer_vocab and model.vocab < _tokenizer_vocab:
         raise ValueError(
@@ -393,8 +410,6 @@ def validate(config: Config) -> None:
         )
     if data.kind not in ("pretrain", "sft"):
         raise ValueError(f"data.kind must be pretrain or sft, got {data.kind!r}")
-    #: Replay is a fraction of every SFT window; a path with no fraction (or a fraction
-    #: with no path) would look configured and replay nothing.
     if not 0.0 <= data.replay_fraction < 1.0:
         raise ValueError(
             f"data.replay_fraction={data.replay_fraction} is not in [0, 1): a negative "
@@ -474,16 +489,13 @@ def validate(config: Config) -> None:
         raise ValueError(f"train.lr_adamw must be > 0, got {train.lr_adamw}")
     if train.omega < 0:
         raise ValueError(f"train.omega must be >= 0, got {train.omega}")
-    if not (0.0 <= model.loop_self_distill <= 1.0):
+    if not 0.0 <= model.loop_self_distill <= 1.0:
         raise ValueError(
             f"model.loop_self_distill must be in [0, 1], got {model.loop_self_distill}"
         )
-    if not (0.0 <= model.loop_loss_weight <= 1.0):
+    if not 0.0 <= model.loop_loss_weight <= 1.0:
         raise ValueError(f"model.loop_loss_weight must be in [0, 1], got {model.loop_loss_weight}")
     if model.loop_passes > 1 and model.loop_loss_weight == 0.0:
-        #: The loop unrolls every pass, but only the last state reaches the loss. Earlier
-        #: passes then get gradient only through the state they hand on, which is free to
-        #: compress it; a depth arm trained this way measures the drift, not the depth.
         warnings.warn(
             f"model.loop_passes={model.loop_passes} with loop_loss_weight=0.0: only the "
             "final pass is supervised, earlier passes are unsupervised. Set "
@@ -495,7 +507,7 @@ def validate(config: Config) -> None:
             f"model.loop_lipschitz_every must be >= 1, got {model.loop_lipschitz_every}: it is a "
             "modulus divisor and zero would crash the first calibration"
         )
-    if not (0.0 < model.loop_agree_stop <= 1.0):
+    if not 0.0 < model.loop_agree_stop <= 1.0:
         raise ValueError(
             f"model.loop_agree_stop must be in (0, 1], got {model.loop_agree_stop}: a smaller "
             "value exits on the first pass and a larger one disables the rule silently"
@@ -526,25 +538,23 @@ def validate(config: Config) -> None:
                 "store replays the loop as one segment and the first pass never reads the "
                 "signal"
             )
-        refused = [
-            name
-            for name, on in (
+        refused = _refused(
+            [
                 ("loop_streams > 1", model.loop_streams > 1),
                 ("mor", model.mor),
                 ("loop_scan", model.loop_scan),
                 ("loop_depth_cascade", model.loop_depth_cascade > 0),
                 ("cascade_entropy_threshold", model.cascade_entropy_threshold > 0),
-            )
-            if on
-        ]
+            ]
+        )
         if refused:
             raise ValueError(
                 "model.loop_pass_signal is wired on the plain run_loop path; turn off "
                 f"{', '.join(refused)} so every pass reads the same signal"
             )
-    if not (0.0 <= model.loop_spectral <= 1.0):
+    if not 0.0 <= model.loop_spectral <= 1.0:
         raise ValueError(f"model.loop_spectral must be in [0, 1], got {model.loop_spectral}")
-    if not (0.0 <= model.loop_anchor <= 1.0):
+    if not 0.0 <= model.loop_anchor <= 1.0:
         raise ValueError(f"model.loop_anchor must be in [0, 1], got {model.loop_anchor}")
     if model.loop_omega < 0.0:
         raise ValueError(f"model.loop_omega must be >= 0, got {model.loop_omega}")
@@ -595,7 +605,7 @@ def validate(config: Config) -> None:
             "model.loop_anchor is implemented on the plain run_loop path; "
             "turn off loop_streams, mor, loop_scan and the cascade"
         )
-    if not (0.0 < model.loop_contract <= 1.0):
+    if not 0.0 < model.loop_contract <= 1.0:
         raise ValueError(f"model.loop_contract must be in (0, 1], got {model.loop_contract}")
     if model.hbit_bits not in (0, 4):
         raise ValueError(f"model.hbit_bits must be 0 or 4, got {model.hbit_bits}")
@@ -609,9 +619,6 @@ def validate(config: Config) -> None:
             "the run journal records, and never report its numbers as a product result",
         )
     if model.weight_qat == "int4_native":
-        #: The four-bit body swaps to `lowbit.NativeInt4Linear`; the ternary knobs wire a
-        #: path it never calls, so one is a silent no-op and the other arms a counter with
-        #: no build. Refuse the combination instead of training a config that lies.
         if model.lowbit_mode != "off":
             raise LoudError(
                 f"model.lowbit_mode={model.lowbit_mode!r} drives the ternary codes' GEMM, "
@@ -625,9 +632,6 @@ def validate(config: Config) -> None:
                 "set hi_precision_blocks=0",
             )
         if model.ffn_tsct_rank and model.factor_bits != 4:
-            #: The factor pair is a `FactorLinear`, which `native_int4ize` does not reach;
-            #: it reads at `factor_bits`. A two-bit pair would train a width the four-bit
-            #: file anchor never charges, so the two keys have to agree.
             raise LoudError(
                 f"model.factor_bits={model.factor_bits} with weight_qat=int4_native and "
                 f"ffn_tsct_rank={model.ffn_tsct_rank}",
@@ -635,8 +639,6 @@ def validate(config: Config) -> None:
                 "factor_bits=4, or train the pair with weight_qat=ternary_native",
             )
     if model.weight_bits_schedule:
-        #: Parse first: every grammar refusal (a width that rises, a tail under 5%, a last
-        #: width above ternary) is the schedule's own, and its message names the entry.
         parse_bits_schedule(model.weight_bits_schedule)
         if model.weight_qat != "ternary_native":
             raise ValueError(
@@ -667,21 +669,15 @@ def validate(config: Config) -> None:
     if model.format_rank < 0:
         raise ValueError(f"model.format_rank must be >= 0, got {model.format_rank}")
     if model.format_rank:
-        #: Only the paths that call `model.head` can carry the residual. Patch mode
-        #: scores the local decoder's own logits through an identity head, and a
-        #: separate MTP arm builds untied per-horizon heads, so either would build the
-        #: correction and never apply it (or apply it to one horizon only).
-        refused = [
-            name
-            for name, on in (
+        refused = _refused(
+            [
                 ("patch_size > 1", model.patch_size > 1),
                 (
                     "mtp_mode = 'separate' with mtp_tokens > 0",
                     model.mtp_tokens > 0 and model.mtp_mode == "separate",
                 ),
-            )
-            if on
-        ]
+            ]
+        )
         if refused:
             raise LoudError(
                 f"model.format_rank={model.format_rank} does not run {', '.join(refused)}: "
@@ -726,8 +722,6 @@ def validate(config: Config) -> None:
             f"model.ffn_tsct_rank={model.ffn_tsct_rank} exceeds min(d_model, d_ffn)={short}"
         )
     if not 1 <= model.loop_passes <= 1024:
-        #: 1024 is 1M tokens at the 1,024-token slice the scan uses; the cap is a
-        #: guard against a typo, not a property of the recurrence.
         raise ValueError(f"model.loop_passes must be in [1, 1024], got {model.loop_passes}")
     if model.loop_streams not in (1, 2):
         raise ValueError(
@@ -735,9 +729,6 @@ def validate(config: Config) -> None:
             "the dual-stream loop; more would only lengthen the combine and the exchange"
         )
     if model.loop_streams > 1:
-        #: Each stream gets `loop_passes // loop_streams` passes, and the exchange sits at
-        #: the half of that run, so a stream needs at least two passes for the exchange to
-        #: have a before and an after.
         if model.loop_passes % model.loop_streams or model.loop_passes < 4:
             raise ValueError(
                 f"model.loop_streams={model.loop_streams} needs an even loop_passes >= 4, "
@@ -748,9 +739,8 @@ def validate(config: Config) -> None:
                 f"model.loop_streams={model.loop_streams} is wired for loop_form residual "
                 f"or pure, got {model.loop_form!r}"
             )
-        refused = [
-            name
-            for name, on in (
+        refused = _refused(
+            [
                 ("loop_scan", model.loop_scan),
                 ("mor", model.mor),
                 ("mod", model.mod),
@@ -764,9 +754,8 @@ def validate(config: Config) -> None:
                 ("adaptive_loop", model.adaptive_loop),
                 ("loop_depth_sampling", model.loop_depth_sampling),
                 ("sleep_chunks", model.sleep_chunks > 0),
-            )
-            if on
-        ]
+            ]
+        )
         if refused:
             raise ValueError(
                 f"model.loop_streams={model.loop_streams} is not composed with "
@@ -861,9 +850,8 @@ def validate(config: Config) -> None:
                 "model.loop_depth_cascade is wired into the residual loop only: the "
                 "gathered subset has no meaning for the pure or Krylov map"
             )
-        refused = [
-            name
-            for name, on in (
+        refused = _refused(
+            [
                 ("loop_scan", model.loop_scan),
                 ("mor", model.mor),
                 ("mod", model.mod),
@@ -872,9 +860,8 @@ def validate(config: Config) -> None:
                 ("loop_pass_film", model.loop_pass_film),
                 ("tape_cells", model.tape_cells > 0),
                 ("loop_depth_sampling", model.loop_depth_sampling),
-            )
-            if on
-        ]
+            ]
+        )
         if refused:
             raise ValueError(
                 f"model.loop_depth_cascade is not composed with {', '.join(refused)}: the "
@@ -899,14 +886,12 @@ def validate(config: Config) -> None:
                 "model.loop_depth_cascade and model.cascade_entropy_threshold are two "
                 "different cascades; run one arm at a time"
             )
-        refused = [
-            name
-            for name, on in (
+        refused = _refused(
+            [
                 ("loop_scan", model.loop_scan),
                 ("mor", model.mor),
-            )
-            if on
-        ]
+            ]
+        )
         if refused:
             raise ValueError(
                 f"model.cascade_entropy_threshold is not composed with {', '.join(refused)}: "
@@ -947,8 +932,6 @@ def validate(config: Config) -> None:
         raise ValueError("antihalluc.eval is true but antihalluc.eval_set is missing")
     if anti.eval_set is not None and not anti.eval_set.exists():
         raise ValueError(f"antihalluc.eval_set does not exist: {anti.eval_set}")
-    # Parsed-but-unused switches are worse than absent ones: the run's report would
-    # claim the pipeline ran. Refuse at load instead of pretending to wire them later.
     for name, enabled in (
         ("eval", anti.eval),
         ("sft_grounding", anti.sft_grounding),
@@ -981,6 +964,27 @@ def validate(config: Config) -> None:
         raise ValueError(
             f"model.vision_tokens={model.vision_tokens} with vision=false; set vision=true or 0"
         )
+    if model.vision_encoder:
+        if model.vision or model.vision_tokens:
+            raise ValueError(
+                "model.vision_encoder cannot run with the placeholder projector; "
+                "run one vision interface"
+            )
+        if not 0 <= model.vision_marker < model.vocab:
+            raise ValueError(
+                f"model.vision_marker must be in [0, vocab), got {model.vision_marker}; "
+                "the production 64k plan reserves 65526"
+            )
+        if model.vision_patch <= 0 or model.vision_image_size % model.vision_patch:
+            raise ValueError(
+                f"model.vision_patch {model.vision_patch} does not tile "
+                f"model.vision_image_size {model.vision_image_size}"
+            )
+    elif model.vision_marker != -1:
+        raise ValueError(
+            f"model.vision_marker={model.vision_marker} with vision_encoder=false; "
+            "set vision_encoder=true or vision_marker=-1"
+        )
     if model.slot_bits:
         if model.slot_bits < 2 or model.slot_bits % 2:
             raise ValueError(
@@ -1011,6 +1015,46 @@ def validate(config: Config) -> None:
         raise ValueError(f"model.c_lat must be in [0, d_model], got {model.c_lat}")
     if model.kda_chunk < 1:
         raise ValueError(f"model.kda_chunk must be > 0, got {model.kda_chunk}")
+    if model.step_jepa_weight < 0.0:
+        raise ValueError(
+            f"model.step_jepa_weight={model.step_jepa_weight} would reward a bad "
+            "next-segment prediction; use 0.0 to turn the objective off"
+        )
+    if (
+        model.step_jepa_var_weight < 0.0
+        or model.step_jepa_cov_weight < 0.0
+        or model.step_jepa_contrast_weight < 0.0
+    ):
+        raise ValueError(
+            "model.step_jepa_var_weight/step_jepa_cov_weight/step_jepa_contrast_weight "
+            "must be >= 0: a negative anti-collapse/contrastive weight rewards "
+            "collapsing latents or repelling the true next segment"
+        )
+    if model.step_jepa_weight > 0.0 and model.patch_size > 1:
+        raise ValueError(
+            "model.step_jepa_weight > 0 with patch_size > 1: the patcher hands "
+            "vectors, not token rows, so there are no turn segments to encode"
+        )
+    if model.step_jepa_weight > 0.0:
+        refused = _refused(
+            [
+                ("data.kind != 'sft' (no SFT mask)", data.kind != "sft"),
+                ("train.cuda_graph", train.cuda_graph),
+                ("model.loop_scan", model.loop_scan),
+            ]
+        )
+        if refused:
+            raise ValueError(
+                f"model.step_jepa_weight={model.step_jepa_weight} > 0 does not run "
+                f"with {', '.join(refused)}: the JEPA loss needs an SFT mask, no "
+                "cuda_graph capture and no scan pass slices, so it could never "
+                "fire; set step_jepa_weight = 0 or drop the named setting"
+            )
+    if model.step_jepa_weight > 0.0 and model.sleep_chunks > 1:
+        raise ValueError(
+            "model.step_jepa_weight > 0 with sleep_chunks > 1: the sleep path "
+            "scores chunk by chunk and never holds the whole turn hidden stream"
+        )
     if "kda" in kinds and model.seq_len % model.kda_chunk:
         raise ValueError(
             f"model.seq_len={model.seq_len} does not tile model.kda_chunk="
