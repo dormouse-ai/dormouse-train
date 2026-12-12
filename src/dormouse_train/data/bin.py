@@ -1,7 +1,8 @@
-"""Reading a token stream: memmap, arithmetic position, deterministic windows.
+"""Flat token streams: memmap in, deterministic `(seed, step)` windows out.
 
-The file is never read whole. A batch is a function of `(seed, step)`, so a resumed
-run asks for the same step and gets the same tokens without a sidecar cursor.
+Layout: headerless native-order `uint16` ids, one file per split (nanoGPT
+`train.bin` pattern). A batch is a pure function of `(seed, step)`; the pinned
+pipeline lands later behind `prefetch`/`window_starts`, identity unchanged.
 """
 
 from __future__ import annotations
@@ -12,24 +13,44 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from dormouse_core.errors import LoudError
 
 __all__ = ["TokenBin"]
 
 
+class _Refusal(LoudError, ValueError):
+    """A data refusal: a `LoudError` that pre-v3 callers still catch as `ValueError`."""
+
+
+def _span(batch_size: int, seq_len: int) -> int:
+    """Validate batch/sequence sizes; return tokens per window (`seq_len + 1`)."""
+    if batch_size <= 0:
+        raise _Refusal(f"batch_size must be > 0, got {batch_size}", "pass a positive batch_size")
+    if seq_len <= 0:
+        raise _Refusal(f"seq_len must be > 0, got {seq_len}", "pass a positive seq_len")
+    return seq_len + 1
+
+
+def _shifted(buf: np.ndarray, starts: np.ndarray, need: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Copy windows at `starts` (contiguous slices); return int64 `(x, y)`, `y` shifted one left."""
+    out = np.empty((starts.size, need), dtype=np.int64)
+    for row, start in enumerate(starts.tolist()):
+        out[row] = buf[start : start + need]
+    window = torch.from_numpy(out)
+    return window[:, :-1], window[:, 1:]
+
+
 class TokenBin:
-    """A read-only `uint16` token file sampled into shifted windows."""
+    """A read-only token file sampled into shifted windows."""
 
     def __init__(self, path: str | Path, dtype: str = "uint16") -> None:
         self.path = Path(path)
         if not self.path.exists():
-            raise ValueError(f"no token file at {self.path}")
+            raise _Refusal(f"no token file at {self.path}", "fix the data path")
         self.dtype = np.dtype(dtype)
         self._buf = np.memmap(self.path, dtype=self.dtype, mode="r")
-        #: One background thread asks the kernel to read the next step's windows while the
-        #: current step runs on the card. The measured cost of a cold read on this box is
-        #: 47 ms per step against 0.2 ms warm, which is 6.5% of the step and pure stall:
-        #: `posix_fadvise` changes nothing the trainer sees, only when the page arrives.
         self._prefetch_pool: list[threading.Thread] = []
+        self._memo: tuple[tuple[int, int, int, int], np.ndarray] | None = None
 
     @property
     def tokens(self) -> np.ndarray:
@@ -41,38 +62,52 @@ class TokenBin:
         return int(self._buf.size)
 
     def _starts(self, step: int, batch_size: int, seq_len: int, seed: int) -> np.ndarray:
-        """The start positions `batch` will read, so a prefetch can aim at them."""
-        need = seq_len + 1
+        """Raw `default_rng([seed, step])` starts; callers validate bounds first."""
         rng = np.random.default_rng([seed, step])
-        return rng.integers(0, len(self) - need + 1, size=batch_size)
+        return rng.integers(0, len(self) - seq_len, size=batch_size)
+
+    def window_starts(self, step: int, batch_size: int, seq_len: int, seed: int) -> np.ndarray:
+        """Validated starts for `(seed, step)` — the prebuilt-index hook (R4 DESIGN).
+
+        A future epoch prebuild caches these on GPU; today drawn per call here.
+        """
+        if step < 0:
+            raise _Refusal(f"step must be >= 0, got {step}", "pass a non-negative step")
+        need = _span(batch_size, seq_len)
+        if len(self) < need:
+            raise _Refusal(
+                f"file holds {len(self)} tokens, a window needs {need}", "shorten seq_len"
+            )
+        key = (seed, step, batch_size, seq_len)  # file/len fixed per instance
+        if self._memo is not None and self._memo[0] == key:
+            return self._memo[1].copy()  # prefetch(k+1) then batch(k+1): skip the second RNG draw
+        starts = self._starts(step, batch_size, seq_len, seed)
+        self._memo = (key, starts)
+        return starts.copy()
 
     def prefetch(self, step: int, batch_size: int, seq_len: int, seed: int) -> None:
-        """Ask the kernel to start reading step's windows, without blocking.
+        """Advise the kernel to read step's windows now (daemon thread, non-blocking).
 
-        A no-op where `posix_fadvise` is missing, so the loader stays portable and a
-        platform without it simply keeps the synchronous cost.
+        DESIGN hook for the pinned double buffer; no-op without `posix_fadvise`.
         """
         advise = getattr(os, "posix_fadvise", None)
         if advise is None:
             return
+        starts = self.window_starts(step, batch_size, seq_len, seed)  # validated: _Refusal if short
         try:
             fd = os.open(self.path, os.O_RDONLY)
         except OSError:
             return
-        starts = self._starts(step, batch_size, seq_len, seed)
-        itemsize = self.dtype.itemsize
+        itemsize = int(self.dtype.itemsize)
         span = (seq_len + 1) * itemsize
-        #: `length` is rounded to a page and clamped to the file, so a window that ends
-        #: on a boundary does not ask the kernel for bytes past the mapping.
         size = self.path.stat().st_size
 
         def run() -> None:
             try:
                 for start in starts.tolist():
                     offset = int(start) * itemsize
-                    if offset >= size:
-                        continue
-                    advise(fd, offset, min(span, size - offset), os.POSIX_FADV_WILLNEED)
+                    if offset < size:
+                        advise(fd, offset, min(span, size - offset), os.POSIX_FADV_WILLNEED)
             finally:
                 os.close(fd)
 
@@ -84,56 +119,23 @@ class TokenBin:
     def batch(
         self, step: int, batch_size: int, seq_len: int, seed: int
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return `(x, y)` of shape `[batch_size, seq_len]`, `int64`, shifted by one.
-
-        Start positions come from `numpy.random.default_rng([seed, step])`, so the
-        same pair always yields the same windows and different steps yield different
-        ones. The target of a window is its input shifted one token left.
-        """
-        if step < 0:
-            raise ValueError(f"step must be >= 0, got {step}")
-        if batch_size <= 0:
-            raise ValueError(f"batch_size must be > 0, got {batch_size}")
-        if seq_len <= 0:
-            raise ValueError(f"seq_len must be > 0, got {seq_len}")
-        need = seq_len + 1
-        tokens = len(self)
-        if tokens < need:
-            raise ValueError(f"file holds {tokens} tokens, a window needs {need}")
-        rng = np.random.default_rng([seed, step])
-        starts = rng.integers(0, tokens - need + 1, size=batch_size)
-        windows = np.stack([np.asarray(self._buf[start : start + need]) for start in starts])
-        window = torch.from_numpy(windows.astype(np.int64))
-        return window[:, :-1], window[:, 1:]
+        """Return `(x, y)` `[batch_size, seq_len]` int64; `y` is `x` shifted one left."""
+        starts = self.window_starts(step, batch_size, seq_len, seed)
+        return _shifted(self._buf, starts, seq_len + 1)
 
     def eval_batch(
         self, index: int, batch_size: int, seq_len: int
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return batch `index` of the non-overlapping held-out pass.
-
-        Window `j` starts at `j * (seq_len + 1)`, so every position is scored at most
-        once and the first `batches * batch` windows tile the stream from its start.
-        """
-        need = self._window_need(batch_size, seq_len, index)
-        first = index * batch_size
-        starts = np.arange(first, first + batch_size) * need
-        windows = np.stack([np.asarray(self._buf[start : start + need]) for start in starts])
-        window = torch.from_numpy(windows.astype(np.int64))
-        return window[:, :-1], window[:, 1:]
-
-    def _window_need(self, batch_size: int, seq_len: int, index: int) -> int:
-        """Validate a held-out batch and return the tokens one window spans."""
+        """Batch `index` of the non-overlapping held-out tiling from token 0."""
         if index < 0:
-            raise ValueError(f"index must be >= 0, got {index}")
-        if batch_size <= 0:
-            raise ValueError(f"batch_size must be > 0, got {batch_size}")
-        if seq_len <= 0:
-            raise ValueError(f"seq_len must be > 0, got {seq_len}")
-        need = seq_len + 1
+            raise _Refusal(f"index must be >= 0, got {index}", "pass a non-negative batch index")
+        need = _span(batch_size, seq_len)
         end = (index + 1) * batch_size * need
         if end > len(self):
-            raise ValueError(
+            raise _Refusal(
                 f"batch {index} needs {end} tokens, the file holds {len(self)}; "
-                "the held-out pass cannot run past the stream"
+                "the held-out pass cannot run past the stream",
+                "shorten seq_len",
             )
-        return need
+        starts = np.arange(index * batch_size, (index + 1) * batch_size) * need
+        return _shifted(self._buf, starts, need)

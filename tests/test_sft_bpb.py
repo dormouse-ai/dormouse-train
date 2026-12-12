@@ -10,7 +10,7 @@ import pytest
 import torch
 from tokenizers import Tokenizer
 
-from dormouse_train.data.sft import SFTBin, render_chat
+from dormouse_train.data.sft import SFTBin, render_chat, token_bytes
 from tools.sft_encode import encode_chat
 
 TOKENIZER = Path(__file__).resolve().parents[1] / "tokenizer32k.json"
@@ -32,9 +32,7 @@ def test_sft_bytes_per_token_comes_from_the_supervised_mask(tmp_path: Path) -> N
     seq_len = len(ids) - 1
     _, targets, mask = stream.eval_batch(0, 1, seq_len)
     supervised = targets[mask.bool()].numpy()
-    manual = sum(len(tokenizer.decode([int(token)]).encode()) for token in supervised) / int(
-        mask.sum()
-    )
+    manual = token_bytes(tokenizer, supervised.tolist()) / int(mask.sum())
     assert stream.eval_bytes_per_token(batches=1, batch=1, seq_len=seq_len) == pytest.approx(manual)
     stream_bpt = len(text.encode()) / len(ids)
     assert stream.eval_bytes_per_token(batches=1, batch=1, seq_len=seq_len) != pytest.approx(

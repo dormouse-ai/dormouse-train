@@ -42,3 +42,7 @@ class Tokenizer:
         if value is None:
             raise ValueError(f"tokenizer has no {token!r}")
         return value
+
+    def id_to_token(self, index: int) -> str | None:
+        """Stored characters for `index`; they carry exact bytes (see `token_bytes`)."""
+        return self._inner.id_to_token(index)
