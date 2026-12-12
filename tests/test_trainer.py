@@ -459,3 +459,29 @@ def test_a_resume_refuses_a_rebuilt_corpus(tmp_path: Path) -> None:
     assert config.data.train.stat().st_size == before + 2
     with pytest.raises(LoudError, match="resume would read a different token stream"):
         Trainer(config, steps=3, device="cpu", resume=True).run()
+
+
+def test_step_loss_is_null_off_the_eval_boundary(tmp_path: Path) -> None:
+    """Loss/norm reach the journal only at a boundary; the final step is one."""
+    config = tiny_config(tmp_path, steps=3)
+    config = dataclasses.replace(config, train=dataclasses.replace(config.train, eval_every=10))
+    Trainer(config, steps=3, device="cpu").run()
+
+    steps = [r for r in records(config) if r["kind"] == "step"]
+    assert [r["loss"] for r in steps[:2]] == [None, None]
+    assert [r["grad_norm"] for r in steps[:2]] == [None, None]
+    assert float(steps[-1]["loss"]) > 0.0  # type: ignore[arg-type]
+    assert float(steps[-1]["grad_norm"]) > 0.0  # type: ignore[arg-type]
+
+
+def test_one_step_checkpoint_loads_strict_and_resumes_one_step(tmp_path: Path) -> None:
+    config = tiny_config(tmp_path, steps=1)
+    Trainer(config, steps=1, device="cpu").run()
+
+    checkpoint = load(config.train.out / "ckpt.pt", allow_code_drift=False)
+    assert checkpoint.step == 1
+    assert checkpoint.code is not None and len(checkpoint.code["tree_sha256"]) == 64
+
+    Trainer(config, steps=2, device="cpu", resume=True).run()
+    assert load(config.train.out / "ckpt.pt", allow_code_drift=False).step == 2
+    assert [r["step"] for r in records(config) if r["kind"] == "step"] == [0, 1]
