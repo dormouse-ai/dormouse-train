@@ -414,8 +414,7 @@ class DecodeSession:
             if isinstance(st, _KDAState):
                 st.S.copy_(pair[0])
                 st.conv.copy_(pair[1])
-            else:
-                st.k.zero_(), st.v.zero_()
+            else:  # tail beyond `length` keeps stale finite KV; `_gqa_step` masks keys > pos
                 st.k[:, :, :length].copy_(pair[0]), st.v[:, :, :length].copy_(pair[1])
         self.pos.fill_(length)
         self.token.copy_(snap.token)
