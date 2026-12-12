@@ -118,6 +118,7 @@ def _evaluate(
     model = DormouseModel(config.model).to(device)
     try:
         model.load_state_dict(load(checkpoint, allow_code_drift=allow_code_drift).model)
+        model.checkpoint_id = str(checkpoint)  # type: ignore[assignment]
     except RuntimeError as exc:
         raise LoudError(
             f"checkpoint {checkpoint} does not fit this model: {exc}",

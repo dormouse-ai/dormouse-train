@@ -282,6 +282,7 @@ class Engine:
         #: Strict: a key the payload has and the config does not build is a shape the
         #: server would otherwise serve with the wrong weights quietly.
         self.model.load_state_dict(state["model"])
+        self.model.checkpoint_id = str(checkpoint)
         #: The trainer records the step in the checkpoint; old files only have a sidecar.
         step = state.get("step")
         del state
@@ -376,7 +377,12 @@ class Engine:
             return "", "length", 0, "budget"
         session: AgentSession | None = None
         if hasattr(self.model, "config"):
-            session = AgentSession(self.model, max_seq=self.seq_len, batch=1)
+            session = AgentSession(
+                self.model,
+                max_seq=self.seq_len,
+                batch=1,
+                checkpoint_id=str(getattr(self, "checkpoint_path", "")),
+            )
             self.session = session
         logits = None
         if session is not None:

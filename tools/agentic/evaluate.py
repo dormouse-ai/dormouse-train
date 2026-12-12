@@ -470,6 +470,7 @@ def load_model(
     #: The base checkpoint has no `head.*`; the format head keeps its zero `up`, and any
     #: other missing or unexpected key is still refused.
     warm_start(model, state["model"])
+    model.checkpoint_id = str(checkpoint)
     del state
     if device.startswith("cuda"):
         torch.cuda.empty_cache()

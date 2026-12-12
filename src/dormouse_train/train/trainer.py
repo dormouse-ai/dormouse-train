@@ -204,6 +204,7 @@ class Trainer:
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
             warm_start(model, load(initial, allow_code_drift=self.allow_code_drift).model)
+            model.checkpoint_id = str(initial)  # type: ignore[assignment]
         if config.train.grad_checkpoint:
             #: A checkpointed block rebuilds its forward graph in the backward. A cached
             #: ternary code is a tensor the first forward built and the recompute would
