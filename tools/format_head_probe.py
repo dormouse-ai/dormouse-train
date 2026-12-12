@@ -66,7 +66,8 @@ def main() -> None:
         config.model, format_rank=args.rank, format_vocab=32773
     )
     model = DormouseModel(model_config, grad_checkpoint=False).to(device)
-    state = load(ROOT / "runs/train138m/ckpt.pt").model
+    #: Warn-only by design: drift from a stamped checkpoint prints and is accepted.
+    state = load(ROOT / "runs/train138m/ckpt.pt", allow_code_drift=True).model
     missing, unexpected = model.load_state_dict(state, strict=False)
     print("frozen load: missing", len(missing), "unexpected", len(unexpected))
     for name, param in model.named_parameters():

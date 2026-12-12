@@ -32,7 +32,9 @@ def sweep(
     config = load_config(config_path)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = DormouseModel(config.model).to(device)
-    model.load_state_dict(load(ckpt_path).model)
+    #: Warn-only by design: a sweep reads stamped checkpoints from other trees and
+    #: accepts the drift (printed), never refuses it. Explicit allow (MEDIUM-3).
+    model.load_state_dict(load(ckpt_path, allow_code_drift=True).model)
     model.eval()
     path = Path(config.data.heldout)
     if not path.exists():

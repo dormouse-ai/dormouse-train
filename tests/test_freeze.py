@@ -73,6 +73,34 @@ def test_the_format_slice_trains_the_tied_head_and_the_final_norm() -> None:
     )
 
 
+def test_the_format_frozen_slice_trains_the_keystore() -> None:
+    """The base holds no store tensors, so freezing them leaves the store untrained."""
+    config = _small("format_frozen")
+    config = dataclasses.replace(config, model=dataclasses.replace(config.model, keystore_bits=4))
+    model, *_ = Trainer(config, steps=1, device="cpu").build(1)
+    params = dict(model.named_parameters())
+    assert params["keystore.key_proj.weight"].requires_grad, "the store starts random"
+    assert params["keystore.temperature"].requires_grad
+    assert params["keystore.out_proj.weight"].requires_grad
+
+
+def test_the_format_frozen_slice_trains_the_loop_gates() -> None:
+    """A one-pass base builds no gates, so freezing them leaves the loop untrained."""
+    config = _small("format_frozen")
+    config = dataclasses.replace(
+        config,
+        model=dataclasses.replace(
+            config.model, loop_passes=2, loop_bias_start=2.2, loop_bias_end=2.2
+        ),
+    )
+    model, *_ = Trainer(config, steps=1, device="cpu").build(1)
+    params = dict(model.named_parameters())
+    assert params["loop_gates.gates.0.weight"].requires_grad, "the gate starts zeroed"
+    assert params["loop_gates.gates.0.bias"].requires_grad
+    assert model.loop_gates is not None
+    assert float(model.loop_gates.exposure) == pytest.approx(2.2)
+
+
 def test_a_pattern_that_matches_nothing_refuses() -> None:
     model = torch.nn.Linear(2, 2)
     with pytest.raises(ValueError, match="not one of"):

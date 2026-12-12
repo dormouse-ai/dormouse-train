@@ -203,9 +203,10 @@ def restore(
     journal: Journal,
     device: torch.device,
     reset_optimizer: bool,
+    allow_code_drift: bool = False,
 ) -> tuple[int, Journal]:
     """Load the checkpoint into `model` and `optimizer`; return the next step and journal."""
-    checkpoint = load(checkpoint_path)
+    checkpoint = load(checkpoint_path, allow_code_drift=allow_code_drift)
     #: The path is not an identity: a rebuild in place changes every window that
     #: `default_rng([seed, step])` picks, with no other signal. Compare the stream.
     stamp = corpus_stamp(config.data.train)

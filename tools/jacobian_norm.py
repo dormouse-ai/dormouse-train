@@ -156,7 +156,8 @@ def main() -> None:
     args = parser.parse_args()
 
     config = load_config(args.config)
-    checkpoint = load(args.ckpt)
+    #: Warn-only by design: drift from a stamped checkpoint prints and is accepted.
+    checkpoint = load(args.ckpt, allow_code_drift=True)
     model = DormouseModel(config.model)
     model.load_state_dict(checkpoint.model)
     model.eval().to(args.device)
