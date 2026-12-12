@@ -1,23 +1,8 @@
-"""One decoder layer: RMSNorm → GQA, then RMSNorm → SwiGLU, both pre-norm.
+"""One decoder layer: `x + attn(norm1(x))`, then `x + ffn(norm2(x))` (pre-norm).
 
-    x = x + attn(norm1(x))
-    x = x + ffn(norm2(x))
-
-PRE-NORM. Each sublayer reads a normalised copy and writes its raw output into the
-stream, so the residual path from the token table to the head is untouched. The
-gradient of an 18-layer stack therefore has no norm chain to shrink through.
-
-RMSNorm (Zhang & Sennrich 2019 eq. 4): `y = x · rsqrt(mean(x²) + ε) · g`. One ε for
-every norm in the stack, 1e-6: small enough that a collapsed stream still reads as
-collapsed, large enough that `rsqrt` never divides by zero.
-
-SwiGLU (Shazeer 2020): `down(silu(gate(x)) · up(x))`; three bias-free projections.
-`ffn_act="situ"` swaps the gate for `x·tanh(sigmoid(x))` at the same parameters.
-NoPE (`rope=False`) is the same block with GQA's q/k rotation skipped.
-
-INITIALISATION. Projections draw `N(0, 0.02²)`; the two projections that write the
-residual (`attn.o_proj`, `mlp.down`) draw `N(0, (0.02/√(2L))²)` so 18 additions of
-unit-RMS deltas land near 1.5x var(x₀) instead of growing with depth.
+RMSNorm (Zhang & Sennrich 2019, arXiv:1910.07467): `x*rsqrt(mean(x^2)+eps)*g`.
+SwiGLU (Shazeer 2020, arXiv:2002.05202): `down(silu(gate)*up)`; `"situ"` swaps
+the gate at the same parameters. Residual writes draw N(0, (0.02/sqrt(2L))^2).
 """
 
 from __future__ import annotations
@@ -42,7 +27,7 @@ __all__ = ["Block", "RMSNorm", "SwiGLU"]
 #: Three classes, declared because a block is defined by its two halves.
 __concepts__ = ("RMSNorm", "SwiGLU", "Block")
 
-#: One ε for every norm in the stack.
+#: One eps for every norm in the stack.
 EPS = 1e-6
 
 #: Std of the atom projections.
@@ -50,7 +35,7 @@ INIT_STD = 0.02
 
 
 class RMSNorm(nn.Module):
-    """`x · rsqrt(mean(x²) + ε) · g`, with a learnable gain initialised to 1."""
+    """`x * rsqrt(mean(x^2) + eps) * g`, with a learnable gain initialised to 1."""
 
     def __init__(self, d_model: int, eps: float = EPS) -> None:
         """Build the gain."""
@@ -60,19 +45,15 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(d_model))
 
     def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
-        """Normalise the last axis in fp32, returning the input's dtype.
-
-        One launch on CUDA: the reduction and the scale over the same loaded row. The
-        eager chain this replaced was eight ops per call, and a block calls it twice.
-        """
+        """Normalise the last axis in fp32, returning the input's dtype (one fused call)."""
         return fused.norm(x, self.weight, self.eps, counters)
 
 
 class SwiGLU(nn.Module):
-    """`down(silu(gate(x)) · up(x))`: the parameter-neutral dense FFN.
+    """`down(silu(gate(x)) * up(x))`: the parameter-neutral dense FFN.
 
-    `rank > 0` stores each of the three matrices as the factor pair `u·v`; `rank=0`
-    is the dense `nn.Linear` arm, at the same draw and the same output variance.
+    `rank > 0` stores each matrix as the factor pair `u*v`; `rank=0` is the dense
+    `nn.Linear` arm, at the same draw and the same output variance.
     """
 
     def __init__(
@@ -100,7 +81,7 @@ class SwiGLU(nn.Module):
         self.down = tsct.project(d_ffn, d_model, rank, std=write_std)
 
     def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
-        """`x [batch, seq, d_model]` → the FFN write, same shape."""
+        """`x [batch, seq, d_model]` -> the FFN write, same shape."""
         gate = self.gate(x)
         return cast(
             torch.Tensor,
@@ -112,8 +93,8 @@ class Block(nn.Module):
     """`x + attn(norm1(x))`, then `x + ffn(norm2(x))`.
 
     `kind` selects the attention slot: `gqa` is the dense baseline, `kda` is the
-    diagonal-decay delta rule. The rest of the layer is identical, which is what
-    makes a pattern an A/B over one mechanism instead of two architectures.
+    diagonal-decay delta rule. The rest of the layer is identical, so a pattern
+    is an A/B over one mechanism instead of two architectures.
     """
 
     def __init__(self, config: ModelConfig, kind: str = "gqa") -> None:
@@ -126,13 +107,13 @@ class Block(nn.Module):
             )
         write_std = INIT_STD / (2.0 * config.layers) ** 0.5
         #: Output gain of the pure form; the trainer lowers it until the pass map's
-        #: measured Lipschitz constant is below the target. A plain float, not a buffer,
-        #: so the state dict and every older checkpoint stay exactly as they were.
+        #: measured Lipschitz constant is below the target. A plain float, not a
+        #: buffer, so the state dict and every older checkpoint stay exactly as-is.
         self.pure_scale = 1.0
         self.norm1 = RMSNorm(config.d_model)
         self.attn: GQA | KDA
-        #: Recorded so a loop pass can run the full-attention layers less often than the
-        #: linear ones: their KV is what costs memory and time on every pass.
+        #: Recorded so a loop pass can run the full-attention layers less often
+        #: than the linear ones: their KV is what costs memory and time per pass.
         self.is_gqa = kind != "kda"
         if kind == "kda":
             self.attn = KDA(
@@ -196,8 +177,8 @@ class Block(nn.Module):
                 config.d_model,
             )
         elif config.memory_ffn_rows:
-            #: The addressed read replaces gate and up; `down` stays, and the query is
-            #: the only learned map into the address space.
+            #: The addressed read replaces gate and up; `down` stays, and the query
+            #: is the only learned map into the address space.
             self.mlp = MemoryFFN(
                 config.d_model,
                 config.d_ffn,
@@ -213,12 +194,22 @@ class Block(nn.Module):
             tsct.native_ternarize(self, bits=config.factor_bits)
         elif config.weight_qat == "int4_native":
             #: `native_int4ize` swaps only `nn.Linear`; the FFN factor pair is a
-            #: `FactorLinear`, so the four-bit body needs its own arm or the factors
-            #: would train on their fp32 shadows while the file anchor charges them.
-            #: `factor_bits` is the width validation pins to 4 for this arm, so the
-            #: build and the file accounting read one value.
+            #: `FactorLinear`, so the four-bit body needs its own arm. `factor_bits`
+            #: is the width validation pins to 4 here, so build and accounting agree.
             lowbit.native_int4ize(self)
             tsct.native_ternarize(self, bits=config.factor_bits)
+
+    def _branch(
+        self,
+        normed: torch.Tensor,
+        counters: Counters | None,
+        state0: torch.Tensor | None,
+        positions: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """The attention write and, for a KDA slot, the new recurrent state."""
+        if isinstance(self.attn, KDA):
+            return self.attn.run(normed, counters, state0=state0)
+        return self.attn(normed, counters, positions=positions), None
 
     def forward(
         self,
@@ -236,17 +227,8 @@ class Block(nn.Module):
         state0: torch.Tensor | None = None,
         positions: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """The residual stream and, for a KDA slot, the new recurrent state.
-
-        `state0` bootstraps the KDA carry; a GQA slot has no state and returns
-        `None`, so the caller can thread one list over a mixed stack.  `positions`
-        carries the original index of a compacted sequence into GQA's RoPE.
-        """
-        normed = self.norm1(x, counters)
-        if isinstance(self.attn, KDA):
-            attn_out, state = self.attn.run(normed, counters, state0=state0)
-        else:
-            attn_out, state = self.attn(normed, counters, positions=positions), None
+        """Residual stream and, for KDA, the new state (`state0` carries it in)."""
+        attn_out, state = self._branch(self.norm1(x, counters), counters, state0, positions)
         x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)
         return cast(torch.Tensor, x + self.mlp(normed, counters)), state
 
@@ -256,29 +238,22 @@ class Block(nn.Module):
         counters: Counters | None = None,
         state0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """The block as a map, not a residual write: `mlp(norm2(attn(norm1(x))))`.
-
-        A residual block has Jacobian `I + J_branch`, which cannot fall below one while the
-        branch has a positive gain; three attempts to bound it on our checkpoints all left
-        the pass map at 1.10. This form drops the identity term, so the Jacobian is the
-        branch's own and can be kept below one by construction.
-        """
-        normed = self.norm1(x, counters)
-        if isinstance(self.attn, KDA):
-            attn_out, state = self.attn.run(normed, counters, state0=state0)
-        else:
-            attn_out, state = self.attn(normed, counters), None
+        """The block as a map: `mlp(norm2(attn(norm1(x))))` (Jacobian has no `I` term)."""
+        attn_out, state = self._branch(self.norm1(x, counters), counters, state0, None)
         out = self.mlp(self.norm2(attn_out), counters)
         return cast(torch.Tensor, out * self.pure_scale), state
 
+    def _require_gqa(self, escape: str) -> GQA:
+        """The plain-GQA slot recursive KV sharing needs, or a named refusal."""
+        if not isinstance(self.attn, GQA) or self.attn.parallax:
+            raise LoudError("recursive KV sharing needs plain GQA", escape)
+        return self.attn
+
     def project_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """First-pass keys and values for recursive KV sharing (GQA only)."""
-        if not isinstance(self.attn, GQA) or self.attn.parallax:
-            raise LoudError(
-                "recursive KV sharing needs plain GQA",
-                "a KDA block keeps a recurrent state and Parallax adds a probe; run MoR on GQA",
-            )
-        return self.attn.project_kv(self.norm1(x))
+        return self._require_gqa(
+            "a KDA block keeps a recurrent state and Parallax adds a probe; run MoR on GQA"
+        ).project_kv(self.norm1(x))
 
     def forward_with_kv(
         self,
@@ -288,12 +263,10 @@ class Block(nn.Module):
         counters: Counters | None = None,
     ) -> torch.Tensor:
         """Run the block with queries `x` attending to first-pass `kv`."""
-        if not isinstance(self.attn, GQA) or self.attn.parallax:
-            raise LoudError(
-                "recursive KV sharing needs plain GQA",
-                "a KDA block cannot attend to a cached K/V pair and Parallax adds a "
-                "probe; run MoR on GQA",
-            )
-        attn_out = self.attn.attend_from(self.norm1(x, counters), kv, positions, counters)
+        attn = self._require_gqa(
+            "a KDA block cannot attend to a cached K/V pair and Parallax adds a "
+            "probe; run MoR on GQA"
+        )
+        attn_out = attn.attend_from(self.norm1(x, counters), kv, positions, counters)
         x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)
         return cast(torch.Tensor, x + self.mlp(normed, counters))
