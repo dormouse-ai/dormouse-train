@@ -430,6 +430,16 @@ class DataConfig:
     tokenizer: Path
     dtype: str = "uint16"
     kind: str = "pretrain"
+    #: The pretraining stream sampled into every SFT window. `None` trains SFT alone.
+    #: The base distribution is what the gate measures: a format pass that forgets it
+    #: is the failure this key exists to prevent.
+    replay: Path | None = None
+    #: Fraction of each batch drawn from `replay`; those rows are supervised as plain
+    #: base text so they reach the loss exactly as pretraining did.
+    replay_fraction: float = 0.0
+    #: The pretraining held-out split. The gate scores this stream, not the SFT
+    #: held-out, because the question is whether the base language survived.
+    base_heldout: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -513,6 +523,11 @@ class TrainConfig:
     #: Fraction of the run before the average starts; early weights are not noise
     #: around the answer, they are the wrong answer.
     weight_average_start: float = 0.5
+    #: Steps between base-held-out gate measurements; `0` turns the gate off. The
+    #: gate is the only guard that sees forgetting before the run is over: it aborts
+    #: when the pretraining held-out loss rises past the baseline by more than 2%, more
+    #: than 1.5x in one measurement, or when the tied table's norm moves more than 1%.
+    gate_every: int = 0
 
 
 @dataclass(frozen=True)

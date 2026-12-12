@@ -406,6 +406,11 @@ def load_config(path: str | Path) -> Config:
             tokenizer=_path(data, "data", "tokenizer"),
             dtype=_str(data, "data", "dtype"),
             kind=_str(data, "data", "kind") if "kind" in data else "pretrain",
+            replay=_optional_path(data, "data", "replay"),
+            replay_fraction=(
+                _float(data, "data", "replay_fraction") if "replay_fraction" in data else 0.0
+            ),
+            base_heldout=_optional_path(data, "data", "base_heldout"),
         ),
         train=TrainConfig(
             tokens=_int(train, "train", "tokens"),
@@ -468,6 +473,7 @@ def load_config(path: str | Path) -> Config:
                 else 0.5
             ),
             gate_lr=(_float(train, "train", "gate_lr") if "gate_lr" in train else 1.0e-2),
+            gate_every=(_int(train, "train", "gate_every") if "gate_every" in train else 0),
         ),
         antihalluc=AntiHallucConfig(
             eval=_flag(anti, "eval", False),

@@ -393,6 +393,37 @@ def validate(config: Config) -> None:
         )
     if data.kind not in ("pretrain", "sft"):
         raise ValueError(f"data.kind must be pretrain or sft, got {data.kind!r}")
+    #: Replay is a fraction of every SFT window; a path with no fraction (or a fraction
+    #: with no path) would look configured and replay nothing.
+    if not 0.0 <= data.replay_fraction < 1.0:
+        raise ValueError(
+            f"data.replay_fraction={data.replay_fraction} is not in [0, 1): a negative "
+            "fraction is not a share, and 1.0 would train on no SFT tokens at all"
+        )
+    if data.replay_fraction > 0.0:
+        if data.replay is None:
+            raise ValueError(
+                "data.replay_fraction > 0 needs data.replay: there is no pretraining "
+                "stream to sample, and a replay share with no source is a silent no-op"
+            )
+        if data.kind != "sft":
+            raise ValueError(
+                f"data.replay_fraction={data.replay_fraction} is an SFT mix: set "
+                "data.kind = 'sft', or leave the fraction at 0 for a pretrain stream"
+            )
+    elif data.replay is not None:
+        raise ValueError(
+            "data.replay is set but data.replay_fraction is 0: no window would ever "
+            "draw from it; set the fraction or remove the path"
+        )
+    if train.gate_every < 0:
+        raise ValueError(f"train.gate_every must be >= 0, got {train.gate_every}")
+    if train.gate_every > 0 and data.base_heldout is None:
+        raise LoudError(
+            "train.gate_every > 0 needs data.base_heldout",
+            "the gate measures the pretraining held-out split, not the SFT held-out: "
+            "point data.base_heldout at the base run's held-out bin",
+        )
     if train.optimizer not in ("adamw", "adana", "muon", "adamw8bit", "flip"):
         raise ValueError(
             "train.optimizer must be adamw, adana, muon, adamw8bit or flip, got "
