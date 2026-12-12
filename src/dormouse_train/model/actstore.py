@@ -4,7 +4,18 @@ Stored tensor IS the backward's input: `x + (decoded-x).detach()` (value = fp4
 upcast, grad = identity). Scale is bf16-rounded BEFORE dividing, so codes are
 cut with the scale load multiplies by (no half-ulp systematic error). bf16
 scales are the one ledgered bf16 in M5 (group scales underflow fp8, NO-BF16 s3).
+
+CUDA store is one Triton pass (amax, bf16-scale rounding, bucketise, pack in
+registers; no fp32 staging copy). It is bitwise the torch path for finite
+inputs: fp32 division (never reciprocal-multiply), RNE bf16 rounding,
+strict-> boundaries (torch bucketize tie rule). NaN elements diverge
+(torch bucketize sends NaN to the top level, comparisons here to 0) —
+activations are finite by contract. CPU keeps the torch path unchanged.
 """
+
+# Triton's decorator/kernels are untyped by construction (repo convention,
+# cf. lowbit_mm/fp4_bwd headers): every kernel arg is a pointer or constexpr.
+# mypy: disable-error-code="untyped-decorator,no-untyped-def,misc"
 
 from __future__ import annotations
 
@@ -57,11 +68,77 @@ def _check_width(x: torch.Tensor) -> None:
         )
 
 
+def _triton_ok() -> bool:
+    try:
+        import triton  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+if _triton_ok():  # pragma: no cover - kernel body runs only on CUDA
+    import triton
+    import triton.language as tl
+
+    @triton.jit
+    def _store_fp4_kernel(
+        X, OUT, SC, N, NG, BLOCK: tl.constexpr, GROUPS: tl.constexpr, GB: tl.constexpr
+    ):
+        """BLOCK flat elements (GROUPS groups of 32): scale=bf16(amax/6), codes, pack."""
+        pid = tl.program_id(0)
+        offs = pid * BLOCK + tl.arange(0, BLOCK)
+        x = tl.load(X + offs, mask=offs < N, other=0.0).to(tl.float32)
+        x2 = tl.reshape(x, (GROUPS, GB))
+        amax = tl.max(tl.abs(x2), axis=1)
+        step = tl.maximum(amax / 6.0, 1e-30)
+        sf = step.to(tl.bfloat16).to(tl.float32)
+        # Bucketise by |x| vs bound*sf (exact: bounds and bf16 sf have <=11
+        # mantissa bits, product is exact in fp32) with strict >, matching
+        # torch.bucketize(right=False) tie rule. Dividing first is NOT used:
+        # Triton division rounds across exact boundaries (measured: 1540/6.3M
+        # elements off by one level on [8192,768] bf16).
+        a = tl.abs(x2)
+        idx = (
+            (a > 0.25 * sf[:, None]).to(tl.int32)
+            + (a > 0.75 * sf[:, None]).to(tl.int32)
+            + (a > 1.25 * sf[:, None]).to(tl.int32)
+            + (a > 1.75 * sf[:, None]).to(tl.int32)
+            + (a > 2.5 * sf[:, None]).to(tl.int32)
+            + (a > 3.5 * sf[:, None]).to(tl.int32)
+            + (a > 5.0 * sf[:, None]).to(tl.int32)
+        )
+        code = idx.to(tl.uint8) | ((x2 < 0).to(tl.uint8) << 3)
+        lo, hi = tl.split(tl.reshape(code, (GROUPS, GB // 2, 2)))
+        pair_off = pid * (BLOCK // 2) + tl.arange(0, BLOCK // 2)
+        tl.store(OUT + pair_off, (lo | (hi << 4)).reshape(BLOCK // 2), mask=pair_off < N // 2)
+        gids = pid * GROUPS + tl.arange(0, GROUPS)
+        tl.store(SC + gids, step.to(tl.bfloat16), mask=gids < NG)
+
+
 def store_fp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Pack x: two E2M1 codes/byte (low first) + bf16 scale per 32."""
     _check_width(x)
     shape = x.shape
     width = shape[-1]
+    if x.is_cuda and _triton_ok():
+        flat = x.detach().contiguous().reshape(-1)
+        n = flat.numel()
+        ngroups = n // GROUP
+        packed = torch.empty(n // 2, dtype=torch.uint8, device=x.device)
+        scales = torch.empty(ngroups, dtype=torch.bfloat16, device=x.device)
+        block = 1024
+        _store_fp4_kernel[((n + block - 1) // block,)](
+            flat,
+            packed,
+            scales,
+            n,
+            ngroups,
+            BLOCK=block,
+            GROUPS=block // GROUP,
+            GB=GROUP,
+            num_warps=4,
+        )
+        return packed.reshape(*shape[:-1], width // 2), scales.reshape(*shape[:-1], width // GROUP)
     rows = x.detach().reshape(-1, GROUP).float()
     scale = (rows.abs().amax(dim=1, keepdim=True) / 6.0).clamp_min(1e-30)
     scale = scale.to(torch.bfloat16).float()
