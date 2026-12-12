@@ -1,11 +1,14 @@
 """Print what a run will actually do, and refuse to start when it is not what was measured.
 
-Builds the model on `meta` (no allocation), counts the parameters it actually
-holds, diffs them against the site's metrics number only when that number's
-source names this config, lists every mechanism as on or off, and refuses
-before the prompt when the config, the checkpoint, the tree or the disk
-contradict the run. A proceed (prompt `y` or `--yes`) journals the printed
-block with the config sha256, git HEAD and dirty list.
+Six failures had one shape: a mechanism was measured in an experiment and absent from
+the run. `keystore_bits` was measured at four bits, the production config had no such
+key, it defaulted to zero, and the journal said `keystore: None`. Nothing asked whether
+the thing about to train was the thing that was measured.
+
+This module is that question. It builds the model on `meta` (no allocation), counts the
+parameters it actually holds, diffs them against the number on the deck, lists every
+mechanism as on or off, and refuses before the prompt when the config, the checkpoint,
+the tree or the disk contradict the run.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ import torch
 from dormouse_core.errors import LoudError
 from dormouse_core.journal import Journal
 
-from .config import ModelConfig, TrainConfig
+from .config import Config, ModelConfig, TrainConfig
 from .config_load import load_config
 from .config_validate import _tokenizer_size
 from .data.manifest import check_manifest
@@ -36,16 +39,23 @@ from .train.gpulock import CLAIM
 
 __all__ = ["MIN_FREE_GB", "ROOT", "preflight"]
 
+#: The checkout this command runs from; git identity and the site reference hang off it.
 ROOT = Path(__file__).resolve().parents[2]
+
+#: The site's measured numbers; a config the source names must build the same count.
 REFERENCE = Path("wt") / "site" / "data" / "metrics.json"
+
+#: Refuse a run that would fill the disk before its first checkpoint.
 MIN_FREE_GB = 20.0
 
+#: A comment that names one of these and does not negate it claims the mechanism.
 _NEGATED = ("off", "disabled", "without", "not ", "control", "except", "no ", "skip", "zero")
 
 Mechanism = tuple[str, tuple[str, ...], Callable[[ModelConfig, TrainConfig], tuple[bool, Any]]]
 
-#: Every mechanism the confirmation names, on or off, with the comment tokens
-#: that would claim it. Each predicate carries its own off value (0, -1, "off").
+#: Every mechanism the confirmation names, on or off. The three scalars that turn a
+#: mechanism on all have an off value that is not `False` (0 or -1), so each carries its
+#: own predicate rather than a truthiness test.
 MECHANISMS: tuple[Mechanism, ...] = (
     ("weight_qat", ("weight_qat",), lambda m, t: (m.weight_qat != "none", m.weight_qat)),
     ("lowbit_mode", ("lowbit_mode",), lambda m, t: (m.lowbit_mode != "off", m.lowbit_mode)),
@@ -101,8 +111,9 @@ def _git_state(root: Path) -> tuple[str, list[str]]:
 
 def _reference(root: Path) -> dict[str, Any] | None:
     """The `parameters` entry from the site's metrics.json, or None when absent."""
+    path = root.parent / REFERENCE
     try:
-        payload = json.loads((root.parent / REFERENCE).read_text(encoding="utf-8"))
+        payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     entries = payload.get("entries")
@@ -163,6 +174,11 @@ def _claimed_off(raw: str, tokens: Sequence[str]) -> str | None:
         ):
             return stripped
     return None
+
+
+def _write_journal(config: Config, block: str, identity: dict[str, Any]) -> None:
+    """Append the block to the run journal, the record the run actually happened."""
+    Journal.open(config.train.out / "run.jsonl").write("preflight", text=block, **identity)
 
 
 def preflight(
@@ -270,11 +286,10 @@ def preflight(
         if not exists:
             refusal.append(f"init_from {train.init_from} does not exist")
     resume = train.out / FILENAME
-    lines.append(
-        f"  resume = checkpoint at {resume}"
-        if resume.exists()
-        else f"  resume = no checkpoint at {resume}"
-    )
+    if resume.exists():
+        lines.append(f"  resume = checkpoint at {resume}")
+    else:
+        lines.append(f"  resume = no checkpoint at {resume}")
     tokenizer_size = _tokenizer_size(data.tokenizer)
     vocab = "match" if tokenizer_size == 0 or model.vocab >= tokenizer_size else "MISMATCH"
     lines.append(
@@ -359,5 +374,5 @@ def preflight(
         if answer not in ("y", "Y"):
             print("aborted: not confirmed", file=out)
             return 2
-    Journal.open(config.train.out / "run.jsonl").write("preflight", text=block, **identity)
+    _write_journal(config, block, identity)
     return 0
