@@ -91,7 +91,8 @@ def optimizer_state_bytes(path: Path) -> int:
     """Bytes the optimizer's fp32 moments occupy, read from the saved checkpoint."""
     from dormouse_train.train.checkpoint import load
 
-    state = load(path).optimizer
+    #: Warn-only by design: drift from a stamped checkpoint prints and is accepted.
+    state = load(path, allow_code_drift=True).optimizer
     total = 0
     for group in state.get("state", {}).values():
         for value in group.values():

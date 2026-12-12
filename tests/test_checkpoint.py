@@ -11,7 +11,14 @@ from dormouse_core.errors import LoudError
 
 from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
 from dormouse_train.model.model import DormouseModel
-from dormouse_train.train.checkpoint import VERSION, Checkpoint, load, realign_optimizer, save
+from dormouse_train.train.checkpoint import (
+    VERSION,
+    Checkpoint,
+    load,
+    realign_optimizer,
+    save,
+    warm_start,
+)
 from dormouse_train.train.gradclip import PerParamClip
 
 SMALL = ModelConfig(
@@ -343,3 +350,44 @@ def test_a_vocabulary_mismatch_is_refused(tmp_path) -> None:
     saved["model"]["vocab"] = 32773
     changed = _changed_config(saved, config)
     assert any("vocab" in name for name in changed), changed
+
+
+FACTORED = replace(SMALL, embed_rank=4)
+
+
+def test_warm_start_accepts_a_missing_format_head() -> None:
+    """The base has no `head.*`; a zero `up` keeps the correction exact at step 0."""
+    torch.manual_seed(0)
+    base = DormouseModel(FACTORED)
+    target = DormouseModel(replace(FACTORED, format_rank=8, format_vocab=72))
+    warm_start(target, base.state_dict())
+    assert torch.equal(target.embed.a, base.embed.a)
+    assert torch.count_nonzero(target.head.up.weight) == 0
+
+
+def test_warm_start_accepts_a_missing_keystore() -> None:
+    """The base has no `keystore.*`; a fresh mechanism may be absent from the base."""
+    torch.manual_seed(0)
+    base = DormouseModel(FACTORED)
+    target = DormouseModel(replace(FACTORED, keystore_bits=4))
+    warm_start(target, base.state_dict())
+    assert target.keystore is not None
+    assert torch.equal(target.embed.a, base.embed.a)
+
+
+def test_warm_start_refuses_an_unexpected_key() -> None:
+    torch.manual_seed(0)
+    model = DormouseModel(FACTORED)
+    state = model.state_dict()
+    state["mystery.weight"] = torch.zeros(1)
+    with pytest.raises(LoudError, match="unexpected"):
+        warm_start(model, state)
+
+
+def test_warm_start_refuses_a_missing_table_factor() -> None:
+    torch.manual_seed(0)
+    model = DormouseModel(FACTORED)
+    state = model.state_dict()
+    state.pop("embed.a")
+    with pytest.raises(LoudError, match="missing"):
+        warm_start(model, state)

@@ -43,6 +43,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     train.add_argument("--device", default=DEFAULT_DEVICE)
     train.add_argument("--init-from", type=Path, default=None, help="warm start from ckpt.pt")
+    train.add_argument(
+        "--allow-code-drift",
+        action="store_true",
+        help="accept a checkpoint from a different source tree; journalled at start",
+    )
     health = commands.add_parser("health")
     health.add_argument("--dir", type=Path, required=True, help="a run directory")
     health.add_argument("--max-age", type=float, default=900.0, help="seconds without a step")
@@ -50,6 +55,11 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--config", type=Path, required=True)
     evaluate.add_argument("--checkpoint", type=Path, default=None)
     evaluate.add_argument("--device", default=DEFAULT_DEVICE)
+    evaluate.add_argument(
+        "--allow-code-drift",
+        action="store_true",
+        help="accept a checkpoint from a different source tree (default: refuse)",
+    )
     return parser
 
 
@@ -90,11 +100,13 @@ def _doctor(config: Config) -> int:
     return 1 if failures else 0
 
 
-def _evaluate(config: Config, checkpoint: Path, device: torch.device) -> float:
+def _evaluate(
+    config: Config, checkpoint: Path, device: torch.device, *, allow_code_drift: bool = False
+) -> float:
     """Load one checkpoint, score the held-out stream, print and return BPB."""
     model = DormouseModel(config.model).to(device)
     try:
-        model.load_state_dict(load(checkpoint).model)
+        model.load_state_dict(load(checkpoint, allow_code_drift=allow_code_drift).model)
     except RuntimeError as exc:
         raise LoudError(
             f"checkpoint {checkpoint} does not fit this model: {exc}",
@@ -159,10 +171,11 @@ def main(argv: list[str] | None = None) -> int:
             resume=args.resume,
             reset_optimizer=args.reset_optimizer,
             init_from=args.init_from,
+            allow_code_drift=args.allow_code_drift,
         ).run()
         return 0
     checkpoint = args.checkpoint or config.train.out / FILENAME
-    _evaluate(config, checkpoint, torch.device(args.device))
+    _evaluate(config, checkpoint, torch.device(args.device), allow_code_drift=args.allow_code_drift)
     return 0
 
 

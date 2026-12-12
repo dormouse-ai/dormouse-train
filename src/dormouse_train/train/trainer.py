@@ -35,7 +35,8 @@ from ..model.block import Block
 from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
-from .checkpoint import FILENAME, copy_atomic, corpus_stamp, load, rng_state, save
+from .checkpoint import FILENAME, copy_atomic, corpus_stamp, load, rng_state, save, warm_start
+from .code_identity import code_stamp
 from .ema import WeightAverage
 from .gate import BaseGate
 from .gradclip import PerParamClip
@@ -77,6 +78,7 @@ class Trainer:
         resume: bool = False,
         reset_optimizer: bool = False,
         init_from: str | Path | None = None,
+        allow_code_drift: bool = False,
     ) -> None:
         """Bind one config; `steps` overrides the budget, `resume` continues `ckpt.pt`.
 
@@ -115,12 +117,23 @@ class Trainer:
         self.steps = steps
         self.resume = resume
         self.init_from = init_from
+        #: An explicit escape for a checkpoint written by a different source tree;
+        #: refused by default and named in the journal when accepted.
+        self.allow_code_drift = allow_code_drift
+        #: The flat code stamp the run's checkpoints carry, measured once at the first
+        #: save (the tree the run started from), not rescanned at every save.
+        self._code: dict | None = None
         #: Filled by `build()`; `run` is the caller that also steps them.
         self.model: DormouseModel | None = None
         self.optimizer: torch.optim.Optimizer | None = None
         self.clip: PerParamClip | None = None
         self.average: WeightAverage | None = None
         self.initial: Path | None = None
+
+    def _code_stamp(self) -> dict:
+        if self._code is None:
+            self._code = code_stamp()
+        return self._code
 
     def step_budget(self) -> int:
         """Absolute number of steps this run ends at: override, else tokens / step."""
@@ -172,7 +185,7 @@ class Trainer:
         model.prepare_keystore(config.train.batch * config.train.pack_docs, config.model.seq_len)
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
-            model.load_state_dict(load(initial).model)
+            warm_start(model, load(initial, allow_code_drift=self.allow_code_drift).model)
         if config.train.grad_checkpoint:
             #: A checkpointed block rebuilds its forward graph in the backward. A cached
             #: ternary code is a tensor the first forward built and the recompute would
@@ -288,6 +301,7 @@ class Trainer:
                 journal=journal,
                 device=self.device,
                 reset_optimizer=self.reset_optimizer,
+                allow_code_drift=self.allow_code_drift,
             )
 
         #: The base held-out gate is armed before the first step, so its baseline is the
@@ -374,6 +388,7 @@ class Trainer:
             torch_compile=config.train.torch_compile,
             cuda_graph=config.train.cuda_graph,
             init_from=None if initial is None else str(initial),
+            allow_code_drift=self.allow_code_drift,
             #: From the built model, not the config dict: a field the builder ignored
             #: reads as zero here instead of pretending the run had the mechanism.
             mtp_tokens=model.mtp_tokens,
@@ -458,6 +473,7 @@ class Trainer:
                     average=(average.state() if average is not None and average.updates else None),
                     clip=(clip.state() if clip is not None else None),
                     rng=rng_state(),
+                    code=self._code_stamp(),
                 )
                 journal.write("stop", step=step, signal=self.stop.name(), saved=bool(saved))
                 return
@@ -824,6 +840,7 @@ class Trainer:
                     average=(average.state() if average is not None and average.updates else None),
                     clip=(clip.state() if clip is not None else None),
                     rng=rng_state(),
+                    code=self._code_stamp(),
                 )
                 if os.environ.get("DORMOUSE_CKPT_COPY", ""):
                     #: One file is all a resume needs; a pass curve at intermediate steps

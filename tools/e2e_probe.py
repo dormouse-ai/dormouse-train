@@ -116,7 +116,8 @@ def main() -> int:
     config = load_config(args.config)
     device = torch.device(args.device)
     model = DormouseModel(config.model).to(device)
-    checkpoint = load(args.checkpoint)
+    #: Warn-only by design: drift from a stamped checkpoint prints and is accepted.
+    checkpoint = load(args.checkpoint, allow_code_drift=True)
     model.load_state_dict(checkpoint.model_avg if args.weights == "average" else checkpoint.model)
     tokens = TokenBin(config.data.heldout, config.data.dtype)
     tokenizer = Tokenizer.from_file(str(config.data.tokenizer))

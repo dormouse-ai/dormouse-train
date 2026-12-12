@@ -29,6 +29,7 @@ from dormouse_core.journal import Journal
 from torch import nn
 
 from ..config import Config
+from .code_identity import tree_sha256
 
 __all__ = [
     "FILENAME",
@@ -41,6 +42,7 @@ __all__ = [
     "save",
     "stamp_structure",
     "truncate_journal",
+    "warm_start",
 ]
 
 #: Bump when the payload's meaning changes; old files are then refused.
@@ -112,6 +114,9 @@ class Checkpoint:
     #: without this a resume restarts the stream and the first resumed step is a different
     #: draw (measured: 10.5706 vs 10.7284 at the same window and weights).
     rng: dict[str, Any] | None = None
+    #: The source tree the run started from: its digest, the commit and whether the tree
+    #: was dirty. A checkpoint carrying it can be refused when the tree no longer matches.
+    code: dict[str, Any] | None = None
 
 
 def corpus_stamp(path: str | Path) -> dict[str, Any]:
@@ -162,11 +167,26 @@ def save(
     clip: dict[str, Any] | None = None,
     structure: dict[str, Any] | None = None,
     rng: dict[str, Any] | None = None,
+    code: dict[str, Any] | None = None,
 ) -> Path:
     """Write `ckpt.pt`, creating its directory; return the path written."""
     target = Path(path)
     if step < 0:
         raise LoudError(f"step={step} is negative", "count completed optimizer steps")
+    if code is not None and not isinstance(code, dict):
+        raise LoudError(
+            f"checkpoint code stamp must be a dict, got {type(code).__name__}",
+            "stamp with code_stamp() from train.code_identity (flat tree_sha256/head/dirty)",
+        )
+    if isinstance(code, dict) and "tree_sha256" not in code and isinstance(code.get("tree"), dict):
+        #: A raw nested code_identity() record is flattened to the one stamp shape
+        #: load() compares, so save produces exactly what load expects.
+        git = code.get("git") if isinstance(code.get("git"), dict) else {}
+        code = {
+            "tree_sha256": code["tree"].get("sha256"),
+            "head": git.get("head", ""),
+            "dirty": bool(git.get("dirty_tracked")),
+        }
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": VERSION,
@@ -188,6 +208,9 @@ def save(
         **({"param_clip": clip} if clip is not None else {}),
         #: The structural history a self-modification run needs to rebuild this shape.
         **({"structure": structure} if structure is not None else {}),
+        #: What code produced these weights: a dirty tree is stamped, so no artifact from
+        #: it can be mistaken for a commit build.
+        **({"code": code} if code is not None else {}),
         #: Every generator the step draws from, taken at this instant.
         **({"rng": rng} if rng is not None else {}),
     }
@@ -309,8 +332,15 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def load(path: str | Path) -> Checkpoint:
-    """Read `ckpt.pt`, refusing a missing file or an unknown version."""
+def load(path: str | Path, *, allow_code_drift: bool = True) -> Checkpoint:
+    """Read `ckpt.pt`, refusing a missing file, an unknown version or a different tree.
+
+    A checkpoint that recorded its source tree is refused when the running tree's
+    digest differs: the weights are otherwise loadable but no longer reproducible from
+    this checkout. A different tree is warned about and recorded, not refused: this
+    project edits its own engine between runs, so a fatal drift check would make
+    every resume impossible. `allow_code_drift=False` is the strict arm.
+    """
     source = Path(path)
     if not source.exists():
         raise LoudError(
@@ -367,7 +397,7 @@ def load(path: str | Path) -> Checkpoint:
                 "the weights and the step marker disagree by more than one step: they "
                 "are not the same save. Restore both from a copy, or retrain",
             )
-    return Checkpoint(
+    checkpoint = Checkpoint(
         version=cast(int, version),
         step=step,
         param_names=raw.get("param_names"),
@@ -378,8 +408,74 @@ def load(path: str | Path) -> Checkpoint:
         param_clip=cast(dict[str, Any] | None, raw.get("param_clip")),
         structure=cast(dict[str, Any] | None, raw.get("structure")),
         rng=cast(dict[str, Any] | None, raw.get("rng")),
+        code=cast(dict[str, Any] | None, raw.get("code")),
         optimizer=cast(dict[str, Any], raw["optimizer"]),
     )
+    if checkpoint.code is not None:
+        if not isinstance(checkpoint.code, dict):
+            raise LoudError(
+                f"checkpoint {source} carries a malformed code stamp "
+                f"({type(checkpoint.code).__name__}, not a dict)",
+                "re-save the checkpoint from a stamped run; a stamp load cannot read "
+                "cannot vouch for the tree the weights came from",
+            )
+        saved = checkpoint.code.get("tree_sha256")
+        if saved is None and isinstance(checkpoint.code.get("tree"), dict):
+            #: A nested stamp written before the flat shape was canonical.
+            saved = checkpoint.code["tree"].get("sha256")
+        if saved is None:
+            raise LoudError(
+                f"checkpoint {source} code stamp has no tree_sha256: {checkpoint.code!r}",
+                "re-save the checkpoint from a stamped run (code_stamp()); a stamp "
+                "without a tree digest cannot be compared with this tree",
+            )
+        current = tree_sha256()
+        if saved != current:
+            named = (
+                f"checkpoint tree {saved} (head {checkpoint.code.get('head')!r}, "
+                f"dirty {checkpoint.code.get('dirty')}), running tree {current}"
+            )
+            if not allow_code_drift:
+                raise LoudError(
+                    f"checkpoint {source} was written from a different source tree: {named}",
+                    "pass --allow-code-drift to accept the mismatch; the checkpoint cannot "
+                    "be rebuilt from this tree",
+                )
+            print(f"checkpoint: code drift accepted: {named}")
+    return checkpoint
+
+
+def warm_start(model: nn.Module, state: dict[str, Any]) -> None:
+    """Load a base checkpoint into a model that may carry a brand-new output head.
+
+    A format run adds `head.*` on top of the base shape, so those keys are legitimately
+    absent from the base checkpoint and keep their construction values (`up` is zero,
+    which makes the correction exactly zero at step 0). A causal n-gram store adds
+    `keystore.*`, which is likewise absent from a base trained without one; it starts
+    from its construction values and this run is its first training. A StepJEPA arm
+    (`step_jepa.*`) is the same case: the head is new, its first training is this run.
+    Any other absence would train a parameter from its random init, and an unexpected
+    key means the checkpoint holds a different model; both are refused instead of
+    loaded silently.
+    """
+    result = model.load_state_dict(state, strict=False)
+    missing = [
+        key
+        for key in result.missing_keys
+        if not key.startswith(("head.", "keystore.", "step_jepa."))
+    ]
+    if missing:
+        raise LoudError(
+            f"warm start is missing {len(missing)} parameter(s): {', '.join(missing[:5])}",
+            "the checkpoint is for a different shape; only a new `head.*`, "
+            "`keystore.*` or `step_jepa.*` may be absent",
+        )
+    if result.unexpected_keys:
+        raise LoudError(
+            f"warm start has {len(result.unexpected_keys)} unexpected parameter(s): "
+            f"{', '.join(result.unexpected_keys[:5])}",
+            "the checkpoint holds parameters this model does not; it is another shape",
+        )
 
 
 def stamp_structure(path: str | Path, structure: dict[str, Any]) -> None:
