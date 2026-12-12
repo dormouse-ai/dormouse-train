@@ -32,9 +32,11 @@ def _span(batch_size: int, seq_len: int) -> int:
 
 
 def _shifted(buf: np.ndarray, starts: np.ndarray, need: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Gather windows at `starts`; return int64 `(x, y)` with `y` shifted one left."""
-    index = np.asarray(starts, dtype=np.int64)[:, None] + np.arange(need, dtype=np.int64)
-    window = torch.from_numpy(np.asarray(buf[index]).astype(np.int64))
+    """Copy windows at `starts` (contiguous slices); return int64 `(x, y)`, `y` shifted one left."""
+    out = np.empty((starts.size, need), dtype=np.int64)
+    for row, start in enumerate(starts.tolist()):
+        out[row] = buf[start : start + need]
+    window = torch.from_numpy(out)
     return window[:, :-1], window[:, 1:]
 
 
@@ -48,6 +50,7 @@ class TokenBin:
         self.dtype = np.dtype(dtype)
         self._buf = np.memmap(self.path, dtype=self.dtype, mode="r")
         self._prefetch_pool: list[threading.Thread] = []
+        self._memo: tuple[tuple[int, int, int, int], np.ndarray] | None = None
 
     @property
     def tokens(self) -> np.ndarray:
@@ -75,7 +78,12 @@ class TokenBin:
             raise _Refusal(
                 f"file holds {len(self)} tokens, a window needs {need}", "shorten seq_len"
             )
-        return self._starts(step, batch_size, seq_len, seed)
+        key = (seed, step, batch_size, seq_len)  # file/len fixed per instance
+        if self._memo is not None and self._memo[0] == key:
+            return self._memo[1].copy()  # prefetch(k+1) then batch(k+1): skip the second RNG draw
+        starts = self._starts(step, batch_size, seq_len, seed)
+        self._memo = (key, starts)
+        return starts.copy()
 
     def prefetch(self, step: int, batch_size: int, seq_len: int, seed: int) -> None:
         """Advise the kernel to read step's windows now (daemon thread, non-blocking).
