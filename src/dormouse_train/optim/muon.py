@@ -19,7 +19,7 @@ from torch import nn
 from torch.optim import Optimizer
 
 from ..config import Config
-from .adana import _adamw_update, decay_groups
+from .adana import _closure_loss, _run_adamw_group, decay_groups
 
 __all__ = [
     "ADAMW_BETAS",
@@ -107,10 +107,6 @@ def route(name: str, param: torch.Tensor) -> str:
     )
 
 
-def _live(model: nn.Module) -> set[int]:
-    return {id(p) for p in model.parameters() if p.requires_grad}
-
-
 def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = None) -> Optimizer:
     """Build AdamW, 8-bit AdamW, ADana, FlipOpt, or the Muon+AdamW pair, from `train.optimizer`."""
     train = config.train
@@ -124,10 +120,7 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
         )
         return build_adana(model, config, horizon)
     if train.optimizer == "adamw":
-        decay, no_decay = decay_groups(model)
-        live = _live(model)
-        decay = [p for p in decay if id(p) in live]
-        no_decay = [p for p in no_decay if id(p) in live]
+        decay, no_decay = decay_groups(model)  # already live-only (decay_groups skips frozen)
         gate = [
             p for n, p in model.named_parameters() if n.startswith("selfcost.") and p.requires_grad
         ]
@@ -156,7 +149,7 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
         )
     muon_params: list[nn.Parameter] = []
     adamw_params: list[nn.Parameter] = []
-    live = _live(model)
+    live = {id(p) for p in model.parameters() if p.requires_grad}
     for name, param in model.named_parameters():
         if id(param) not in live:  # a frozen param owns no optimizer state
             continue
@@ -167,7 +160,7 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
             "a stack of matrices must have at least one 2-D non-table weight",
         )
     decay, _ = decay_groups(model)  # same decay partition on both arms
-    decay_ids = {id(p) for p in decay if id(p) in live}
+    decay_ids = {id(p) for p in decay}  # decay_groups already returns live params only
     groups = []
     for use_muon, params in ((True, muon_params), (False, adamw_params)):
         for decayed in (True, False):
@@ -224,17 +217,12 @@ class Muon(Optimizer):
 
     @torch.no_grad()
     def step(self, closure: Any = None) -> Any:
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
+        loss = _closure_loss(closure)
         for group in self.param_groups:
             if group["use_muon"]:
                 self._muon_step(group)
             else:
-                for param in group["params"]:
-                    if param.grad is not None:
-                        _adamw_update(param, self.state[param], group)
+                _run_adamw_group(self, group)
         return loss
 
     def _muon_step(self, group: dict[str, Any]) -> None:

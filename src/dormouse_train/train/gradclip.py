@@ -1,32 +1,11 @@
-"""A per-parameter cap on the gradient, sized from each parameter's own recent scale.
+"""Per-parameter gradient cap at `multiple` x each parameter's own EMA of max|g|.
 
-WHY NOT THE GLOBAL NORM. `clip_grad_norm_` measures one norm over 102 parameters, so a
-single parameter that spikes six orders above every other one sets the scale for all of
-them: the step either shrinks to nothing or the spike walks through. The 1.36e33 that
-appears on `blocks.0.attn.beta.scale` under four-bit saved activations is that case, and
-the global clip at 1.0 cannot see it as anything but a huge norm.
-
-WHAT THIS DOES. Each parameter keeps an exponential average of its own `max|g|` from the
-previous steps. The step's gradient is scaled by one factor ≤ 1 so that its own maximum
-lands on `multiple` times that average. Direction is untouched: every element of that
-parameter's gradient is multiplied by the same number, which is what makes this a clip
-rather than a projection.
-
-WHY A MULTIPLE OF THE AVERAGE. A fixed ceiling per parameter would have to be measured
-per checkpoint and would be wrong after the loss drops. The average tracks the training
-regime, and `multiple` is the only knob: the ratio of what a healthy step looks like to
-what a typical step looks like.
-
-THE AVERAGE IGNORES THE PART IT CLIPS. Feeding the raw peak back would let one spike
-raise the average by a factor of `1/decay` of the spike in a single step, which disarms
-the ceiling exactly when it is needed. The update reads `min(peak, ceiling)`, so a spike
-moves the reference by at most one percent of the ceiling per step.
-
-GPU-ONLY STATE, NO HOST READS. The averages are tensors on the parameter's device and
-every operation is elementwise or a reduction, so the clip can sit inside a captured
-CUDA graph. On CUDA the whole pass is one Triton kernel per dtype over a descriptor
-table, so the cost is the traffic and not 1,100 launches; the per-tensor loop below is
-the CPU path and the reference the kernel is checked against.
+One factor <=1 per parameter (direction untouched), seeded by the first step's peak.
+The average reads `min(peak, ceiling)`, so a spike cannot disarm its own ceiling.
+State is device tensors (descriptor tables via `paramtail`); no host reads in the hot
+path, so the clip sits inside a captured CUDA graph. Baseline (pre-redesign) semantics:
+first call only measures, `nan_to_num_` after scaling, zero-peak re-seeds on first
+nonzero peak. Clip-reporting/redesign fields are separate dirty-tree work, not here.
 """
 
 from __future__ import annotations
@@ -40,9 +19,7 @@ from . import paramtail
 
 __all__ = ["PerParamClip"]
 
-#: Floor for the scale division, so a parameter whose average is exactly zero (an
-#: untouched embedding row, a frozen scale) cannot divide by it.
-_EPS = 1e-30
+_EPS = 1e-30  # floor so a zero-average parameter cannot divide by zero
 
 
 def _as_int(value: object) -> int:
@@ -51,15 +28,10 @@ def _as_int(value: object) -> int:
 
 
 class PerParamClip:
-    """Cap each parameter's gradient at `multiple` times its own running maximum.
+    """Cap each gradient at `multiple` x its running max|g| (one-pole over clipped peaks).
 
-    The average is a one-pole filter over the step's `min(max|g|, ceiling)`: `decay`
-    close to one means a single spike barely moves the reference, which is what lets the
-    next spike be caught at the same ceiling.
-
-    The reference lives in one flat buffer per dtype, so the fused kernel is one launch
-    for every bf16 parameter and one for every fp32 one. `seeded` is the device side of
-    the old `average[index] is None`: a parameter with no reference yet only measures.
+    Reference lives in one flat buffer per dtype; `seeded` is the device-side
+    `average[index] is None` (an unseeded parameter only measures).
     """
 
     def __init__(
@@ -77,8 +49,6 @@ class PerParamClip:
         self.multiple = float(multiple)
         self.decay = float(decay)
         device = self.parameters[0].device if self.parameters else torch.device("cpu")
-        #: One scalar per parameter, created on the first step from that step's own
-        #: maximum. `seeded` is that state on the device, where the kernel can read it.
         self.tables, self._slots = paramtail.dtype_tables(self.parameters, device=device)
         for table in self.tables.values():
             rows = len(table.slots)
@@ -88,17 +58,14 @@ class PerParamClip:
             table.block_max = torch.zeros(
                 len(table.param_of_block), dtype=torch.float32, device=device
             )
-        #: Diagnostic counters, kept on the device so the hot path never synchronises.
-        self.scaled = torch.zeros((), dtype=torch.int32, device=device)
+        self.scaled = torch.zeros(
+            (), dtype=torch.int32, device=device
+        )  # device counters: no hot-path sync
         self.calls = torch.zeros((), dtype=torch.int32, device=device)
-        #: The smallest factor the last step applied, `1` when nothing was clipped.
-        self.worst = torch.ones((), dtype=torch.float32, device=device)
-        #: `worst` as a float bit pattern: the kernel's running minimum is an integer one.
+        self.worst = torch.ones((), dtype=torch.float32, device=device)  # smallest factor last step
         self.worst_bits = torch.full((), paramtail.ONE_BITS, dtype=torch.int32, device=device)
         self._grad_ptrs: list[int] | None = None
-        #: The loop path's copy of `seeded`, on the host: `bool(seeded[row])` is a device
-        #: read, and the loop has to stay capturable into a CUDA graph as the old code was.
-        self._seeded_host = [False] * len(self.parameters)
+        self._seeded_host = [False] * len(self.parameters)  # host copy for the capturable loop path
         self._fused = (
             device.type == "cuda"
             and paramtail.available()
@@ -106,22 +73,26 @@ class PerParamClip:
             and all(table.code >= 0 for table in self.tables.values())
         )
 
+    def _table_row(self, index: int) -> tuple[Any, int] | None:
+        slot = self._slots[index]
+        if slot is None:
+            return None
+        table = self.tables[slot[0]]
+        assert table.ref is not None and table.seeded is not None
+        return table, slot[1]
+
     @property
     def average(self) -> list[torch.Tensor | None]:
         """The reference per parameter, `None` where the first step has not landed."""
         out: list[torch.Tensor | None] = []
         for index in range(len(self.parameters)):
-            slot = self._slots[index]
-            if slot is None:
+            got = self._table_row(index)
+            if got is None:
                 out.append(None)
                 continue
-            table = self.tables[slot[0]]
-            assert table.ref is not None and table.seeded is not None
-            #: The loop path keeps its copy on the host: a captured graph cannot run the
-            #: `fill_` that would tell it a reference exists after the capture restored
-            #: the device flags to zero.
-            seeded = bool(table.seeded[slot[1]]) if self._fused else self._seeded_host[index]
-            out.append(table.ref[slot[1]] if seeded else None)
+            table, row = got
+            seeded = bool(table.seeded[row]) if self._fused else self._seeded_host[index]
+            out.append(table.ref[row] if seeded else None)
         return out
 
     def __call__(self) -> torch.Tensor:
@@ -148,10 +119,8 @@ class PerParamClip:
     def _publish(self) -> bool:
         """Point the table at this step's gradients; False when they cannot be walked.
 
-        One address per parameter, compared against the last step's: autograd allocates
-        the gradients it accumulates into, so the set changes when the allocator hands
-        back different memory. A parameter with no gradient gets address zero and the
-        kernel skips it, which is the old `grad is None: continue`.
+        Addresses are compared with last step's (the allocator's set changes); a
+        grad-less parameter gets address zero and the kernel skips it.
         """
         grads = [parameter.grad for parameter in self.parameters]
         if any(grad is not None and not grad.is_contiguous() for grad in grads):
@@ -176,36 +145,24 @@ class PerParamClip:
             grad = parameter.grad
             if grad is None:
                 continue
-            slot = self._slots[index]
-            assert slot is not None, "a parameter that requires grad is floating"
-            table = self.tables[slot[0]]
-            assert table.ref is not None and table.seeded is not None
-            row = slot[1]
+            got = self._table_row(index)
+            assert got is not None, "a parameter that requires grad is floating"
+            table, row = got
             reference = table.ref[row]
-            seeded = table.seeded[row]
             peak = grad.detach().abs().amax()
             if not self._seeded_host[index]:
                 reference.copy_(peak)
-                seeded.fill_(1)
+                table.seeded[row].fill_(1)
                 self._seeded_host[index] = True
                 continue
-            #: A parameter whose first gradient is exactly zero (a low-rank factor whose
-            #: partner is still zero at step 0) would otherwise keep a zero ceiling and
-            #: multiply every later gradient by zero: the adapter's `down` stayed at its
-            #: initial draw for 500 steps for exactly this reason. Re-seed from the first
-            #: nonzero peak; the compare stays on the device so a graph can capture it.
-            empty = reference <= 0
+            empty = reference <= 0  # zero first peak: re-seed from first nonzero peak (device-side)
             ceiling = torch.where(empty, peak, reference) * self.multiple
             factor = torch.clamp(ceiling / peak.clamp_min(_EPS), max=1.0)
             self.scaled += (factor < 1.0).to(torch.int32)
             self.worst.copy_(torch.minimum(self.worst, factor))
-            #: `lerp_` reads the clipped part only, so the reference cannot chase a spike.
-            reference.lerp_(torch.minimum(peak, ceiling), 1.0 - self.decay)
-            reference.copy_(torch.where(empty, peak, reference))
-            #: `inf * 0` is `nan`, and a `nan` element multiplies through its whole row.
-            #: Clearing after the scale is what makes the cap able to bound an overflow
-            #: instead of only shrinking a large but finite gradient.
-            grad.mul_(factor.to(grad.dtype)).nan_to_num_(0.0)
+            updated = torch.lerp(reference, torch.minimum(peak, ceiling), 1.0 - self.decay)
+            reference.copy_(torch.where(empty, peak, updated))  # clipped part only
+            grad.mul_(factor.to(grad.dtype)).nan_to_num_(0.0)  # inf*0=nan must not propagate
         return self.worst
 
     def capture(self) -> dict[str, Any]:
@@ -226,9 +183,7 @@ class PerParamClip:
             "multiple": self.multiple,
             "decay": self.decay,
             "average": [None if value is None else value.cpu() for value in self.average],
-            #: Cumulative over the run, so the journal's per-eval count keeps climbing
-            #: across a resume instead of restarting at zero.
-            "scaled": int(self.scaled),
+            "scaled": int(self.scaled),  # cumulative across resume
             "calls": int(self.calls),
         }
 
@@ -238,19 +193,18 @@ class PerParamClip:
         if not isinstance(averages, list) or len(averages) != len(self.parameters):
             raise ValueError("gradient clip state does not match this model's parameters")
         for index, value in enumerate(averages):
-            slot = self._slots[index]
-            if slot is None:
+            got = self._table_row(index)
+            if got is None:
                 assert value is None, "a parameter that requires grad is floating"
                 continue
-            table = self.tables[slot[0]]
-            assert table.ref is not None and table.seeded is not None
+            table, row = got
             if value is None:
-                table.seeded[slot[1]] = 0
+                table.seeded[row] = 0
                 self._seeded_host[index] = False
             else:
                 assert isinstance(value, torch.Tensor)
-                table.ref[slot[1]].copy_(value)
-                table.seeded[slot[1]] = 1
+                table.ref[row].copy_(value)
+                table.seeded[row] = 1
                 self._seeded_host[index] = True
         self.scaled.fill_(_as_int(values.get("scaled")))
         self.calls.fill_(_as_int(values.get("calls")))

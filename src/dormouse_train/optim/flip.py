@@ -20,7 +20,7 @@ from torch import nn
 from torch.optim import Optimizer
 
 from ..config import Config
-from .adana import _adamw_update, decay_groups
+from .adana import _closure_loss, _run_adamw_group, decay_groups
 from .muon import ADAMW_BETAS, WEIGHT_DECAY
 
 __all__ = ["FlipOpt", "build_flip"]
@@ -43,18 +43,12 @@ class FlipOpt(Optimizer):
 
     @torch.no_grad()
     def step(self, closure: Any = None) -> Any:
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
+        loss = _closure_loss(closure)
         for group in self.param_groups:
             if group.get("flip", False):
                 self._flip_group(group)
             else:
-                for param in group["params"]:
-                    if param.grad is not None:
-                        group.setdefault("weight_decay", 0.0)
-                        _adamw_update(param, self.state[param], group)
+                _run_adamw_group(self, group)
         return loss
 
     def _flip_group(self, group: dict[str, Any]) -> None:

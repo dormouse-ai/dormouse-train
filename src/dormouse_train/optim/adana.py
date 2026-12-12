@@ -40,16 +40,33 @@ EPS = 1e-8
 WD_WARMUP_FRACTION = 0.1
 
 
+def _init_adamw_state(param: torch.Tensor, state: dict[str, Any]) -> None:
+    if "exp_avg" not in state:
+        state["step"] = 0
+        state["exp_avg"] = torch.zeros_like(param)
+        state["exp_avg_sq"] = torch.zeros_like(param)
+
+
+def _run_adamw_group(optimizer: Optimizer, group: dict[str, Any]) -> None:
+    for param in group["params"]:
+        if param.grad is not None:
+            _adamw_update(param, optimizer.state[param], group)
+
+
+def _closure_loss(closure: Any) -> Any:
+    if closure is None:
+        return None
+    with torch.enable_grad():
+        return closure()
+
+
 def _adamw_update(param: torch.Tensor, state: dict[str, Any], group: dict[str, Any]) -> None:
     """One decoupled AdamW step on `param` (grad present); shared by Muon and FlipOpt arms.
 
     State keys `step`/`exp_avg`/`exp_avg_sq` are the on-disk format: unchanged from the
     old per-class copies, so a state_dict written by the old code loads here.
     """
-    if "exp_avg" not in state:
-        state["step"] = 0
-        state["exp_avg"] = torch.zeros_like(param)
-        state["exp_avg_sq"] = torch.zeros_like(param)
+    _init_adamw_state(param, state)
     state["step"] += 1
     beta1, beta2 = group["betas"]
     exp_avg, exp_avg_sq, grad = state["exp_avg"], state["exp_avg_sq"], param.grad
@@ -120,10 +137,7 @@ class ADana(Optimizer):
 
     @torch.no_grad()
     def step(self, closure: Any = None) -> Any:
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
+        loss = _closure_loss(closure)
         self._step += 1
         t = self._step - 1
         for group in self.param_groups:
@@ -142,10 +156,7 @@ class ADana(Optimizer):
                         "adana does not take a sparse gradient", "the moments are dense; densify"
                     )
                 state = self.state[param]
-                if not state:
-                    state["step"] = 0
-                    state["exp_avg"] = torch.zeros_like(param)
-                    state["exp_avg_sq"] = torch.zeros_like(param)
+                _init_adamw_state(param, state)
                 state["step"] = t + 1
                 exp_avg, exp_avg_sq, grad = state["exp_avg"], state["exp_avg_sq"], param.grad
                 exp_avg.mul_(beta).add_(grad, alpha=1.0 - beta)
