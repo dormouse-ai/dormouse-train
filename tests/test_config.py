@@ -20,6 +20,7 @@ def write_config(
     loop: dict[str, object] | None = None,
     model: dict[str, object] | None = None,
     train: dict[str, object] | None = None,
+    data: dict[str, object] | None = None,
     grad_checkpoint: bool = False,
 ) -> Path:
     """Write a complete config whose data paths exist."""
@@ -40,6 +41,10 @@ def write_config(
     for key, value in (model or {}).items():
         rendered = str(value).lower() if isinstance(value, bool) else value
         extra += f"{key} = {rendered}\n"
+    data_extra = ""
+    for key, value in (data or {}).items():
+        rendered = str(value).lower() if isinstance(value, bool) else value
+        data_extra += f"{key} = {rendered}\n"
     train_extra = ""
     for key, value in (train or {}).items():
         rendered = str(value).lower() if isinstance(value, bool) else value
@@ -63,7 +68,7 @@ heldout = "{heldout}"
 tokenizer = "{tokenizer}"
 dtype = "uint16"
 kind = "sft"
-
+{data_extra}
 [train]
 tokens = 1_000_000
 batch = 2
@@ -731,4 +736,41 @@ def test_every_table_refuses_an_unknown_key(tmp_path: Path, text: str, match: st
     with path.open("a", encoding="utf-8") as handle:
         handle.write(text + "\n")
     with pytest.raises(LoudError, match=match):
+        load_config(path)
+
+
+def test_the_replay_and_gate_keys_parse(tmp_path: Path) -> None:
+    """The four PR0 keys reach their dataclass fields; an inert combination is refused."""
+    replay = tmp_path / "replay.bin"
+    base = tmp_path / "base-heldout.bin"
+    replay.write_bytes(b"\0" * 16)
+    base.write_bytes(b"\0" * 16)
+    config = load_config(
+        write_config(
+            tmp_path,
+            data={
+                "replay": f'"{replay}"',
+                "replay_fraction": 0.1,
+                "base_heldout": f'"{base}"',
+            },
+            train={"gate_every": 25},
+        )
+    )
+    assert config.data.replay == replay
+    assert config.data.replay_fraction == 0.1
+    assert config.data.base_heldout == base
+    assert config.train.gate_every == 25
+
+
+def test_a_replay_fraction_without_a_stream_is_refused(tmp_path: Path) -> None:
+    """A share with no source would silently train SFT alone under a replay name."""
+    path = write_config(tmp_path, data={"replay_fraction": 0.1})
+    with pytest.raises(ValueError, match=r"needs data\.replay"):
+        load_config(path)
+
+
+def test_a_gate_without_a_base_heldout_is_refused(tmp_path: Path) -> None:
+    """The gate measures the base split; without it there is nothing to guard."""
+    path = write_config(tmp_path, train={"gate_every": 25})
+    with pytest.raises(LoudError, match=r"needs data\.base_heldout"):
         load_config(path)
