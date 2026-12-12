@@ -1,35 +1,18 @@
-"""The hardware low-bit matmul: nvfp4, fp8 or int8 in the forward, bf16 in the backward.
+"""Low-bit GEMM dispatch: nvfp4 forward (default), int8/fp8 tiers, dw/dx backward.
 
-`set_backward` optionally runs either of the backward's two products four-bit too;
-`fp4_bwd` owns the two operand packs that costs, and the dense bf16 pair stays the
-default.
+Contract (dx/dw vs CUDA graph lives in trainer/validate, NOT here): this module
+only dispatches. `set_backward("dx"|"both")` arms fp4 dx via scaled_mm;
+config/graph must refuse dx+graph at load (cuGraphLaunch segfault class).
+dw-only under graph is the measured-safe arm. Dense bf16 backward is default.
 
-WHY THE FORWARD IS THE TARGET. Every projection in this stack reads ternary weights, so
-`functional.linear(x, scale·code)` runs a bf16 GEMM whose weight operand carries two bits
-of information. On SM120 the tensor core can read a 4-bit operand at 4x the bf16 rate and
-an 8-bit one at 2x, and `torch._scaled_mm` / `torch._int_mm` reach both without a custom
-kernel. This module makes the forward use them; the backward stays bf16, which is what
-keeps the gradient equal to the dense path's to within the quantiser's own error.
-
-THE WEIGHT IS EXACT. A ternary code is one of `{-1, 0, +1}`, and every one of the three is
-representable exactly in int8, in fp8 e4m3 and in nvfp4's e2m1 grid (as `2, 0, 10` with the
-module's scalar in the GEMM's `scale_b`). So the weight operand contributes no error at
-all; the only quantisation in the path is the activation's, one scale per 16 values.
-
-THE ACTIVATION SCALE IS PER TOKEN, NOT PER TENSOR. A transformer activation is heavy
-tailed, so one scale for the whole tile spends its range on the outlier channel and
-quantises everything else to a couple of levels. One scale per row costs the epilogue
-nothing: `_scaled_mm` applies it in the GEMM's own epilogue, so the dequant is not a
-second pass over the output the way an int8 `_int_mm` plus a multiply would be.
-
-WHY THE INT8 PATH IS NOT THE SHIPPED ONE. `torch._int_mm` returns int32 accumulators, and
-turning those into bf16 at `scale` costs a full read and write of the output: measured
-98 TFLOPS end to end against 604 for nvfp4 on the same shape. The 8-bit path is the one
-that "must work" and it does; it is just not the fastest thing on this card.
+NVFP4 semantics (NVIDIA blog, Jun 2025): E2M1 elements x E4M3 block scale,
+x = x_q * s, fp32 accumulation in the GEMM. Here scale_a is the per-row E4M3
+scale in _scaled_mm's 128-tile layout (codes divided by the ROUNDED, floored,
+ceilinged scale actually stored); the module's learnable scale rides scale_b
+(the second-level scalar). Ternary weights are exact on the E2M1 grid
+(+1->2, 0->0, -1->10), so only activations quantise in the forward.
 """
 
-#: Triton's decorator and kernels are untyped by construction: py.typed stops at the
-#: launch, and every kernel argument is a pointer or a constexpr.
 # mypy: disable-error-code="untyped-decorator,no-untyped-def,misc"
 
 from __future__ import annotations
@@ -51,23 +34,16 @@ __all__ = [
     "ternary_linear",
 ]
 
-#: `off`, `int8`, `fp8` or `fp4`. Set once per process by the entry point that wants it.
 _MODE = "off"
-
-#: Which of the backward's two products run four-bit: `off`, `dx`, `dw` or `both`.
-#: `dx` is `g·W`, the input gradient; `dw` is `gᵀ·x`, the weight gradient.
 _BWD = "off"
-
-#: Per-mode counters, so a run can prove the path was taken instead of assumed.
 _STATS: dict[str, int] = {}
+_PACKS: dict[int, tuple[Any, int, str, torch.Tensor, torch.Tensor]] = {}
+_BOUNDS = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0)
+_FLOOR = 0.001953125
+_CEIL = 448.0
 
 
 def set_mode(value: str) -> None:
-    """Choose the forward's arithmetic; `off` is the dense bf16 read.
-
-    `nvfp4` is the config's name for the e2m1 path; `fp4` is accepted because the
-    measured reports and the early tooling use it.
-    """
     global _MODE
     if value == "nvfp4":
         value = "fp4"
@@ -77,17 +53,14 @@ def set_mode(value: str) -> None:
 
 
 def mode() -> str:
-    """Return the arithmetic in force, so a caller can key a cache on it."""
     return _MODE
 
 
 def enabled() -> bool:
-    """Whether the low-bit forward is on at all."""
     return _MODE != "off"
 
 
 def set_backward(value: str) -> None:
-    """Choose how much of the backward runs four-bit; `off` is the dense bf16 pair."""
     global _BWD
     if value == "nvfp4":
         value = "both"
@@ -97,7 +70,6 @@ def set_backward(value: str) -> None:
 
 
 def backward_mode() -> str:
-    """Which backward products are four-bit, so a caller can name the arm."""
     return _BWD
 
 
@@ -110,18 +82,15 @@ def _bwd_dw() -> bool:
 
 
 def set_stats(enabled_flag: bool) -> None:
-    """Reset the counters; a run reads them back with `stats()`."""
     _STATS.clear()
     _STATS["on"] = 1 if enabled_flag else 0
 
 
 def stats() -> dict[str, int]:
-    """Calls per path since the last reset: the proof that the branch ran."""
     return dict(_STATS)
 
 
 def take_stats() -> dict[str, int]:
-    """Return the counters and clear them, so a caller counts each step once."""
     out = dict(_STATS)
     _STATS.clear()
     return out
@@ -132,11 +101,58 @@ def _bump(key: str) -> None:
 
 
 def _flops(key: str, value: int) -> None:
-    """Accumulate the 2MNK a GEMM path actually executed, measured at the call site."""
     _STATS[key] = _STATS.get(key, 0) + int(value)
 
 
-if True:  # the kernels are decorated at import; Triton is a hard dependency here
+def _pow2(k: int) -> int:
+    return 1 << max(0, (k - 1).bit_length())
+
+
+def _e2m1_codes(v: torch.Tensor, sf: torch.Tensor) -> torch.Tensor:
+    """CPU twin of the Triton bucketing: idx into E2M1 levels + sign bit 3."""
+    q = v / sf
+    idx = torch.bucketize(q.abs(), torch.tensor(_BOUNDS, dtype=torch.float32, device=v.device))
+    return idx.to(torch.uint8) | ((q < 0).to(torch.uint8) << 3)
+
+
+def _e4m3_scale(amax: torch.Tensor) -> torch.Tensor:
+    """E2M1-ceiling scale: clamp(amax/6, 1e-8, 448) rounded to e4m3, floored 2^-9."""
+    step = (amax / 6.0).clamp_min(1e-8).clamp_max(_CEIL)
+    return step.to(torch.float8_e4m3fn).to(torch.float32).clamp_min(_FLOOR)
+
+
+def _quantise_cpu(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
+    """Torch twin of the Triton quantisers (same codes, scales, layouts) for CPU tensors."""
+    m, k = x.shape
+    xf = x.contiguous().float()
+    if kind == "fp4":
+        sf = _e4m3_scale(xf.abs().amax(dim=1))
+        code = _e2m1_codes(xf, sf.unsqueeze(1))
+        out = (code[:, 0::2] | (code[:, 1::2] << 4)).contiguous()
+        kb4 = k // 64
+        total = ((m + 127) // 128) * kb4 * 512
+        scale = torch.zeros(total, dtype=torch.float8_e4m3fn, device=x.device)
+        r = torch.arange(m, device=x.device)
+        base = (r // 128) * (kb4 * 512) + (r % 32) * 16 + ((r % 128) // 32) * 4
+        idx = (
+            base.unsqueeze(1).unsqueeze(2)
+            + (torch.arange(kb4, device=x.device) * 512).view(1, kb4, 1)
+            + torch.arange(4, device=x.device).view(1, 1, 4)
+        ).reshape(-1)
+        scale.index_put_((idx,), sf.repeat_interleave(kb4 * 4).to(torch.float8_e4m3fn))
+        return out.view(torch.float4_e2m1fn_x2), scale
+    if kind == "int8":
+        s = (xf.abs().amax(dim=1) / 127.0).clamp_min(1e-12)
+        v = xf / s.unsqueeze(1)
+        q = (torch.sign(v) * torch.floor(v.abs() + 0.5)).clamp(-127.0, 127.0)
+        return q.to(torch.int8), s
+    if kind == "fp8":
+        s = (xf.abs().amax(dim=1) / 448.0).clamp_min(1e-12)
+        return (xf / s.unsqueeze(1)).to(torch.float8_e4m3fn), s
+    raise ValueError(f"no quantiser for {kind!r}")
+
+
+if True:  # kernels decorated at import; Triton is a hard dependency here
     import triton
     import triton.language as tl
 
@@ -144,24 +160,13 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
     def _quant_fp4_kernel(
         X, OUT, SC, K: tl.constexpr, BLOCK: tl.constexpr, KB4: tl.constexpr, KB4P: tl.constexpr
     ):
-        """One row: per-token e4m3 scale, e2m1 nibbles, two per byte, low nibble first.
-
-        The scale the GEMM will multiply by is `amax/6`, rounded to e4m3 here; the codes
-        are then divided by that ROUNDED value. That matters: an e4m3 scale carries
-        three mantissa bits, so quantising against the unrounded step and applying the
-        rounded one would put a 3% systematic error on every row, larger than the
-        four-bit quantiser's own noise.
-
-        The weight's learnable scale is NOT folded in here. It travels in the GEMM's
-        `scale_b` buffer instead, which is what lets two projections that read the same
-        normalised activation share one set of codes.
-        """
+        """Per-row e4m3 scale (ceil 448, floor 2^-9), e2m1 nibbles, tiled scale layout."""
         row = tl.program_id(0)
         cols = tl.arange(0, BLOCK)
         keep = cols < K
         x = tl.load(X + row * K + cols, mask=keep, other=0.0).to(tl.float32)
         step = tl.maximum(tl.max(tl.abs(x)) * (1.0 / 6.0), 1e-8)
-        s8 = step.to(tl.float8e4nv)
+        s8 = tl.minimum(step, 448.0).to(tl.float8e4nv)
         sf = tl.maximum(s8.to(tl.float32), 0.001953125)
         v = x / sf
         a = tl.abs(v)
@@ -183,25 +188,18 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
             lo | (hi << 4),
             mask=tl.arange(0, BLOCK // 2) < half,
         )
-        #: Write the scale straight into the 128x4-tiled layout the GEMM reads, so the
-        #: per-token vector never has to be permuted on the host side per call.
         base = (row // 128) * (KB4 * 512) + (row % 32) * 16 + ((row % 128) // 32) * 4
         kg = tl.arange(0, KB4P)
         lane = tl.arange(0, 4)
-        #: The CLAMPED scale, not the raw e4m3 rounding. When the row's amax/6 rounds
-        #: down to zero in e4m3 (any row below 0.00586), the divisor was clamped to
-        #: 2^-9 while the stored scale stayed 0, so the GEMM multiplied the whole row by
-        #: zero. A test at `tests/test_lowbit_scale_floor.py` reproduces it.
-        sf32 = sf
         tl.store(
             SC + base + kg[:, None] * 512 + lane[None, :],
-            sf32 + tl.zeros((KB4P, 4), tl.float32),
+            sf + tl.zeros((KB4P, 4), tl.float32),
             mask=kg[:, None] < KB4,
         )
 
     @triton.jit
     def _quant_i8_kernel(X, OUT, SC, K: tl.constexpr, BLOCK: tl.constexpr):
-        """One row: per-token int8 codes and the fp32 scale they were divided by."""
+        """Per-row int8 codes (round-half-away, clamp +-127) and fp32 scale."""
         row = tl.program_id(0)
         cols = tl.arange(0, BLOCK)
         keep = cols < K
@@ -215,7 +213,7 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
 
     @triton.jit
     def _quant_fp8_kernel(X, OUT, SC, K: tl.constexpr, BLOCK: tl.constexpr):
-        """One row: per-token e4m3 codes and the fp32 scale they were divided by."""
+        """Per-row e4m3 codes and fp32 scale (amax/448)."""
         row = tl.program_id(0)
         cols = tl.arange(0, BLOCK)
         keep = cols < K
@@ -226,41 +224,18 @@ if True:  # the kernels are decorated at import; Triton is a hard dependency her
 
     @triton.jit
     def _fill_scale_kernel(OUT, W, N, BLOCK: tl.constexpr):
-        """Write one scalar into every entry of the GEMM's tiled `scale_b` buffer.
-
-        The scalar is read on the device, so no host read sits inside a capture, and one
-        launch replaces the `ones` + `mul_` + `to` chain a builder would pay per step.
-        """
+        """Fill scale_b tile with the device scalar (floored): no host read in a capture."""
         offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-        #: The same e4m3 floor the activation scale uses: a weight scale below it is
-        #: already dead (its matrix would round to zero), and 0 is not a scale.
         w = tl.maximum(tl.load(W).to(tl.float32), 0.001953125)
         tl.store(OUT + offs, w, mask=offs < N)
 
 
-#: The forward's quantised activations, keyed on the tensor the projections share. A
-#: block's FFN runs `gate(x)` and `up(x)` on the same normalised tensor, so the second
-#: projection reads the first one's codes instead of paying the quantiser again, and a
-#: KDA block's `project`/`gate` share the other one. The key is the tensor's identity
-#: and version, not its storage: a view rebuilt per call would never match. The entry
-#: holds a weak reference, so the pack dies with the activation it describes and a
-#: recycled address cannot serve stale codes; the cached payload is the fp4 codes plus
-#: one e4m3 scale per 16 values, five eighths of a byte per element, not the bf16
-#: activation the cache is keyed on.
-_PACKS: dict[int, tuple[Any, int, str, torch.Tensor, torch.Tensor]] = {}
-
-
 def clear_quantised() -> None:
-    """Forget every quantised activation: the step that produced them is over."""
     _PACKS.clear()
 
 
 def _quantised(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
-    """`quantise`, once per activation while the projections that read it are alive.
-
-    With the dw arm armed, the one pass that packs the forward's A operand also
-    writes the pack the backward's `gᵀ·x` reads, and publishes it for that backward.
-    """
+    """quantise once per live activation (weakref key); dw-armed fp4 also writes the dw pack."""
     key = id(x)
     entry = _PACKS.get(key)
     if entry is not None and entry[0]() is x and entry[1] == x._version and entry[2] == kind:
@@ -269,9 +244,6 @@ def _quantised(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
 
     flat = x.reshape(-1, x.shape[-1])
     pair = None
-    #: `x.requires_grad` and not `is_grad_enabled()`: the quantiser runs inside the
-    #: projection's `Function.forward`, where grad mode is already off, but the
-    #: activation still carries the flag that says a backward will read this pack.
     if kind == "fp4" and x.requires_grad and fp4_bwd.dw_armed():
         pair = fp4_bwd.quantise_pair(flat)
     if pair is None:
@@ -293,7 +265,6 @@ def _quantised(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def _module_scale(module: Any, slot: str) -> torch.Tensor:
-    """The learnable scale that belongs to one of a module's ternary slots."""
     if slot == "u":
         return cast(torch.Tensor, module.scale_u)
     if slot == "v":
@@ -310,14 +281,7 @@ def _weight_scale(
     kdim: int,
     tag: str = "sb",
 ) -> torch.Tensor:
-    """The module's learnable scale, written into the tiled `scale_b` buffer the GEMM reads.
-
-    A ternary code is exactly ±1, so the module's scalar is the whole of the weight's
-    contribution: it multiplies every output element. Keeping it out of the activation's
-    quantiser is what makes one set of codes reusable by the second projection that
-    reads the same tensor. `scale_b` is e4m3 by the GEMM's contract, so the scalar is
-    rounded to its grid here, once per weight version rather than once per call.
-    """
+    """Module scalar in the tiled e4m3 scale_b buffer, cached per weight version."""
     from . import quant
 
     total = ((rows + 127) // 128) * (kdim // 64) * 512
@@ -330,17 +294,11 @@ def _weight_scale(
     return quant.cached_read(module, f"lowbit/{tag}/{slot}", (shadow, scale), build)
 
 
-def _pow2(k: int) -> int:
-    return 1 << max(0, (k - 1).bit_length())
-
-
 def quantise(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
-    """`x [M, K]` fp/bf16 → (codes, per-token scale) in `kind`'s format.
-
-    One Triton program per row: the amax reduction and the rounding both happen in the
-    tile's registers, so the activation is read once and never written in fp32.
-    """
+    """x [M,K] -> (codes, scale) in kind's format. Triton on CUDA, torch twin on CPU."""
     m, k = x.shape
+    if not x.is_cuda:
+        return _quantise_cpu(x.reshape(-1, k), kind)
     xc = x.contiguous()
     block = _pow2(k)
     if kind == "fp4":
@@ -367,17 +325,9 @@ def quantise(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def weight_codes(t: torch.Tensor, kind: str) -> torch.Tensor:
-    """A `(N, K)` ternary int8 code → the operand `_scaled_mm`/`_int_mm` reads.
-
-    A ternary code is exactly `1.0`, `0.0` or `-1.0`, and e2m1, e4m3 and int8 all hold
-    those three values exactly, so the weight operand contributes no error. What is
-    left of the module's learnable scale travels in `scale_b`, which is why one packed
-    activation can serve two projections with different scales.
-    """
+    """Ternary int8 code -> _scaled_mm/_int_mm operand. Exact: {-1,0,+1} on every grid."""
     if kind == "fp4":
-        nib = torch.zeros_like(t, dtype=torch.uint8)
-        nib[t > 0] = 2  # 1.0
-        nib[t < 0] = 2 | 8  # -1.0
+        nib = ((t != 0).to(torch.uint8) << 1) | ((t < 0).to(torch.uint8) << 3)
         return (nib[:, 0::2] | (nib[:, 1::2] << 4)).to(torch.uint8).view(torch.float4_e2m1fn_x2)
     if kind == "fp8":
         return t.to(torch.float8_e4m3fn)
@@ -385,52 +335,36 @@ def weight_codes(t: torch.Tensor, kind: str) -> torch.Tensor:
 
 
 def prepare(model: Any) -> int:
-    """Repack every low-bit weight once, at the top of the step; return how many.
-
-    A CUDA graph replays kernels, so the default path rebuilds each weight's code on
-    every call: 277 calls a step against 7 distinct matrices. This runs the same
-    builders once per replay instead, at the top of the captured step, and leaves the
-    per-call path a cache hit. Eager runs already cache per weight version, so this
-    returns without doing anything there.
-    """
-
+    """Repack every low-bit weight once at step top (graph replay cache-hits the rest)."""
     clear_quantised()
-    from . import fp4_bwd
+    from . import fp4_bwd, quant
 
     fp4_bwd.clear_tpacks()
     if not enabled():
         return 0
+    quant.begin_step_code_cache()
     built = 0
     for module in model.modules():
         for slot, (shadow, transpose) in getattr(module, "_lowbit_slots", {}).items():
             t = _int8_codes(module, shadow, slot, transpose, force=True)
             _packed(module, shadow, t, _MODE, slot, force=True)
-            #: The backward reads the code as a bf16 operand; casting it once per step
-            #: here is one launch per weight instead of one per projection call (364 a
-            #: step at seq 512), and the graph records the one.
             _dtype_codes(module, shadow, t, torch.bfloat16, slot, force=True)
             if _MODE == "fp4":
                 _weight_scale(
                     module, slot, shadow, _module_scale(module, slot), t.shape[0], t.shape[1]
                 )
-                if _bwd_dx() and t.shape[0] % 128 == 0 and t.shape[1] % 128 == 0:
+                if _bwd_dx() and t.shape[0] % 64 == 0 and t.shape[1] % 64 == 0:
                     _dx_pair(module, shadow, t, slot, force=True)
             built += 1
     return built
 
 
 class _LowBitLinear(torch.autograd.Function):
-    """Forward in `kind`'s arithmetic, backward in the dense bf16 the shadow expects.
+    """Forward low-bit; backward dense products (or fp4 dx/dw when armed) = STE grads.
 
-    The gradient is the dense path's: `dx = g·W` and `dW = gᵀ·x` are the same products
-    autograd would have built for `functional.linear`, so quantisation touches the
-    forward value only, and the shadow and the scale receive exactly the gradients a
-    straight-through estimator defines for them.
-
-    With `_BWD` set, either product runs as a four-bit `_scaled_mm` instead: `dx` reads
-    the weight's row-pair pack (exact, ternary), `dW` quantises both of its activation
-    operands down the sequence axis. `dW`'s output is fp32, which is where the STE
-    gradient is formed; `dx` keeps the module's scalar in `scale_b`.
+    Deferred + dw_fp4: scale grad is NOT sum(dt*code) (cancellation on quantised
+    dt); stashed dense identity sum(g*(x@code^T)) via quant.stash_dscale.
+    Deferred without dw_fp4: scale_grads recomputes from shadow.grad. Else direct.
     """
 
     @staticmethod
@@ -447,8 +381,8 @@ class _LowBitLinear(torch.autograd.Function):
         dx_pack: torch.Tensor | None = None,
         dx_scale: torch.Tensor | None = None,
         module: Any | None = None,
+        slot: str = "w",
     ) -> torch.Tensor:
-        """Run the projection through the tensor core at `kind`'s width."""
         out = _matmul(x, packed, scale, weight_scale, kind, code.shape[0])
         _bump("calls")
         _STATS["flops"] = _STATS.get("flops", 0) + 2 * x.numel() * code.shape[0]
@@ -458,18 +392,14 @@ class _LowBitLinear(torch.autograd.Function):
         ctx.dx_pack = dx_pack
         ctx.dx_scale = dx_scale
         ctx.module = module
+        ctx.slot = slot
         _bump(kind)
-        #: `torch._scaled_mm` can hand back a view of its output buffer, and autograd
-        #: forbids a custom Function returning a view that a caller later writes in place
-        #: ("Output 0 of _LowBitLinear is a view and is being modified inplace"). The dense
-        #: branch returns a fresh product, so only the view needs a copy.
         if out._base is not None:
             out = out.clone()
         return out
 
     @staticmethod
     def backward(ctx: Any, grad: torch.Tensor) -> tuple[Any, ...]:
-        """`g·W` for the input and `gᵀ·x` for the weight, dense or four-bit."""
         from . import fp4_bwd, quant
 
         quant.note_ste_backward()
@@ -479,9 +409,6 @@ class _LowBitLinear(torch.autograd.Function):
         g = grad.reshape(-1, n)
         xf = x.reshape(-1, k)
         fp4 = ctx.kind == "fp4"
-        #: A ragged window leaves M off 64 (648 = 8x81 on the SFT shapes) and both fp4
-        #: packs need it. Zero rows add nothing to either product, so pad the pair, run
-        #: the same GEMM, and slice the padding back off. The aligned arm pads nothing.
         m = g.shape[0]
         padded = 0
         if fp4 and (_bwd_dx() or _bwd_dw()) and m % 64:
@@ -503,14 +430,9 @@ class _LowBitLinear(torch.autograd.Function):
             _bump("bwd_dx_dense")
             _flops("flops_bwd_dx_dense", 2 * g.shape[0] * n * k)
         dx = dx[:m].reshape(x.shape)
-        if (
-            fp4
-            and _bwd_dw()
-            and not padded
-            and n % 128 == 0
-            and k % 128 == 0
-            and g.shape[0] % 64 == 0
-        ):
+        dw_fp4 = False
+        if fp4 and _bwd_dw() and n % 64 == 0 and k % 64 == 0 and g.shape[0] % 64 == 0:
+            dw_fp4 = True
             gc, gs = fp4_bwd.quantise_transposed(g, ctx.module, "dwA")
             took = fp4_bwd.take_tpack(x)
             if took is None:
@@ -528,17 +450,28 @@ class _LowBitLinear(torch.autograd.Function):
             dt = g.t() @ xf.to(g.dtype)
             _bump("bwd_dw_dense")
             _flops("flops_bwd_dw_dense", 2 * g.shape[0] * n * k)
-        #: One bf16 multiply and a fused fp32-accumulating reduction. The fp32 pair of
-        #: casts this replaces was four weight-sized kernels per projection.
-        dscale = (
-            None if quant.deferred() else torch.sum(dt * code.to(dt.dtype), dtype=torch.float32)
-        )
+        if quant.deferred():
+            dscale = None
+            if dw_fp4 and ctx.module is not None:
+                quant.stash_dscale(
+                    ctx.module,
+                    getattr(ctx, "slot", "w"),
+                    scale,
+                    torch.sum(
+                        g * (xf.to(g.dtype) @ code.to(g.dtype).t()), dtype=torch.float32
+                    ).reshape(scale.shape),
+                )
+        elif dw_fp4:
+            dscale = torch.sum(g * (xf.to(g.dtype) @ code.to(g.dtype).t()), dtype=torch.float32)
+        else:
+            dscale = torch.sum(dt * code.to(dt.dtype), dtype=torch.float32)
         if ctx.transpose:
             dt = dt.t()
         return (
             dx,
             dt.to(code.dtype),
             None if dscale is None else dscale.to(scale.dtype).reshape(scale.shape),
+            None,
             None,
             None,
             None,
@@ -558,7 +491,6 @@ def _matmul(
     kind: str,
     n: int,
 ) -> torch.Tensor:
-    """`x @ (scale·w)ᵀ` with `w` in `kind`'s format, in one tensor-core call plus epilogue."""
     if kind == "int8":
         codes, s = _quantised(x, "int8")
         acc = torch._int_mm(codes, packed)
@@ -574,11 +506,7 @@ def _matmul(
     else:
         codes, blocked = _quantised(x, "fp4")
         out = torch._scaled_mm(
-            codes,
-            packed.t(),
-            scale_a=blocked,
-            scale_b=weight_scale,
-            out_dtype=x.dtype,
+            codes, packed.t(), scale_a=blocked, scale_b=weight_scale, out_dtype=x.dtype
         )
     return out.reshape(*x.shape[:-1], n)
 
@@ -586,12 +514,6 @@ def _matmul(
 def _int8_codes(
     module: Any, shadow: torch.Tensor, slot: str, transpose: bool, force: bool = False
 ) -> torch.Tensor:
-    """`(N, K)` ternary code as int8 `{-1, 0, +1}`, cached per weight version.
-
-    `transpose` is for the factorised FFN, whose parameters are stored `(in, rank)` and
-    `(rank, out)`: the GEMM wants `(out, in)`, and paying the transpose once per weight
-    version is cheaper than paying it on every token.
-    """
     from . import quant
 
     def build() -> torch.Tensor:
@@ -609,12 +531,6 @@ def _dtype_codes(
     slot: str,
     force: bool = False,
 ) -> torch.Tensor:
-    """The ternary code as the backward's bf16 operand, cached per weight version.
-
-    The backward reads `code` twice (for `dx` and for the scale's gradient), and the
-    cast from int8 is weight-sized: paying it per projection call was 364 launches a
-    step at seq 512, one of the three largest sources of extra work in the arm.
-    """
     from . import quant
 
     return quant.cached_read(
@@ -623,14 +539,8 @@ def _dtype_codes(
 
 
 def _packed(
-    module: Any,
-    shadow: torch.Tensor,
-    t: torch.Tensor,
-    kind: str,
-    slot: str,
-    force: bool = False,
+    module: Any, shadow: torch.Tensor, t: torch.Tensor, kind: str, slot: str, force: bool = False
 ) -> torch.Tensor:
-    """The weight operand in `kind`'s format, cached per weight version."""
     from . import quant
 
     def build() -> torch.Tensor:
@@ -643,12 +553,7 @@ def _packed(
 def _dx_pair(
     module: Any, shadow: torch.Tensor, t: torch.Tensor, slot: str, force: bool = False
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """The dx weight operand and its tiled scalar, cached per weight version.
-
-    `_packed` packs the weight down K because the forward contracts over K; `dx = g·W`
-    contracts over N, so the byte holds two adjacent output rows instead. Both are
-    exact: the code is ternary and the scalar rides in `scale_b`.
-    """
+    """dx weight pack (down N) + tiled scalar, cached. Exact (ternary on e2m1)."""
     from . import fp4_bwd, quant
 
     pack = quant.cached_read(
@@ -668,23 +573,20 @@ def ternary_linear(
     slot: str = "w",
     transpose: bool = False,
 ) -> torch.Tensor | None:
-    """The projection in the hardware's width, or `None` when this call cannot use it.
+    """Low-bit projection or None (refusal = dense fallback, not an error).
 
-    Refused for a bias (the model's big matrices have none), for a width the tensor core
-    cannot tile, and off the card. A refusal is a fall back to the dense read, not an
-    error: the arm is an optimisation and a shape it cannot serve is not a bug in it.
+    Dispatch contract: dx armed here when shapes tile at %64; dx+graph refusal
+    is enforced at config load (trainer/validate), never inside this dispatch.
     """
     kind = _MODE
     if kind == "off" or not x.is_cuda or bias is not None:
         return None
     k = x.shape[-1]
-    if k % 16 or shadow.shape[0] % 16 or shadow.shape[0] < 128:
+    if k % 16 or shadow.shape[0] % 16 or (shadow.shape[0] < 128 and shadow.shape[0] % 64):
         return None
-    #: The fp4 scale buffer is tiled as one 4-scale group per 64 columns; a narrower K
-    #: would allocate an empty `_scaled_mm` scale and fail inside the GEMM.
     if kind == "fp4" and k % 64:
         return None
-    if x.dtype not in (torch.bfloat16, torch.float16):
+    if not x.is_floating_point():
         return None
     module.__dict__.setdefault("_lowbit_slots", {})[slot] = (shadow, transpose)
     t = _int8_codes(module, shadow, slot, transpose)
@@ -694,7 +596,7 @@ def ternary_linear(
         _weight_scale(module, slot, shadow, scale, code.shape[0], k) if kind == "fp4" else packed
     )
     dx_pack = dx_scale = None
-    if kind == "fp4" and _bwd_dx() and code.shape[0] % 128 == 0 and k % 128 == 0:
+    if kind == "fp4" and _bwd_dx() and code.shape[0] % 64 == 0 and k % 64 == 0:
         dx_pack, dx_scale = _dx_pair(module, shadow, t, slot)
     return cast(
         torch.Tensor,
@@ -710,5 +612,6 @@ def ternary_linear(
             dx_pack,
             dx_scale,
             module,
+            slot,
         ),
     )

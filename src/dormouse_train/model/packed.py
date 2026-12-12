@@ -1,23 +1,12 @@
-"""Packed weight codes: two bits per ternary weight, four per int4 weight.
+"""Packed weight codes: 2 bits/ternary weight, 4 bits/int4 weight (decode read).
 
-THE STORAGE. `ternarized` keeps its `{-1, 0, +1}` read as fp32, which is four bytes for
-two bits of information; an int4 read is four bytes for four bits. A decode reads every
-weight of the stack on every token, so the fp32 read is the bill: 380.9 MB of block
-weights per token against 23.8 MB of actual code.
-
-THE READ. Codes are packed along the input axis, four ternary codes per byte at bit
-shifts 0, 2, 4, 6, and two int4 codes per byte, low nibble first. The unpack happens in
-the Triton kernel that multiplies them, so no fp32 copy of a weight is ever materialised
-on the device; `unpack` exists for tests and for a CPU fallback.
-
-THE ARITHMETIC. The kernel accumulates fp32 with FMA in a different order than cuBLAS,
-so its logits differ from the dense read by reassociation, not by value. The unpacked
-codes themselves are exact: a ternary code is one of `00, 01, 11` (two's complement),
-and an int4 nibble indexes the same `E2M1` level table the dense arm rounds to.
+Ternary: 4 codes/byte at shifts 0,2,4,6 (`-1=10, 0=00, +1=01`, t=bit0-bit1).
+Int4: 2 nibbles/byte, low first, nibble = E2M1 level index + sign bit 3.
+Int4 groups are 32 along the last dim. FactorLinear stores u[in,rank], v[rank,out]
+and reads x@u, x@v: packed reads therefore pack the TRANSPOSE
+(`transposed_int4_codes`); a square factor is refused (orientation uncheckable).
 """
 
-#: Triton's decorator and kernels are untyped by construction: py.typed stops at the
-#: launch, and every kernel argument is a pointer or a constexpr.
 # mypy: disable-error-code="untyped-decorator,no-untyped-def,misc"
 
 from __future__ import annotations
@@ -25,6 +14,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 import torch
+from dormouse_core.errors import LoudError
 from torch.nn import functional
 
 __all__ = [
@@ -38,17 +28,13 @@ __all__ = [
     "ternary_codes",
     "ternary_matmul",
     "transposed_codes",
+    "transposed_int4_codes",
     "unpack_int4",
     "unpack_ternary",
 ]
 
-#: Off only in tests that compare the packed read against the dense one.
 _packed = True
-
-#: Bit shift of code `i` inside its byte, for the 2-bit layout.
 _SHIFT2 = (0, 2, 4, 6)
-
-#: `E2M1` level with the sign folded in: nibble `j` is `+level[j]`, `j + 8` is `-level[j]`.
 _SIGNED_LEVELS = (
     0.0,
     0.5,
@@ -67,107 +53,17 @@ _SIGNED_LEVELS = (
     -4.0,
     -6.0,
 )
-
-#: One level table per device: a fresh H2D copy per step would capture as a graph node.
 _LEVEL_TABLES: dict[str, torch.Tensor] = {}
 _SHIFT_TABLES: dict[str, torch.Tensor] = {}
 
 
 def _shifts(device: torch.device) -> torch.Tensor:
-    """The four bit offsets, built on the device so a capture never touches the host."""
     key = str(device)
     table = _SHIFT_TABLES.get(key)
     if table is None:
         table = torch.tensor(_SHIFT2, dtype=torch.uint8, device=device)
         _SHIFT_TABLES[key] = table
     return table
-
-
-def set_packed(enabled: bool) -> None:
-    """Turn the packed read on or off; off is the dense `scale·code` reference."""
-    global _packed
-    _packed = bool(enabled)
-
-
-def enabled_for(x: torch.Tensor) -> bool:
-    """Whether this input should read packed codes: one row, fp32, on the card.
-
-    Only one row: at `m > 1` the dense GEMM amortises the weight read across rows better
-    than an unpacked tile can (measured 1.2-2x faster at m=16), so a batch and a prefill
-    keep the cached `scale·code` read. The packed read is a single-sequence lever, and
-    this is the switch that says so.
-    """
-    if not (_packed and x.is_cuda and x.dtype == torch.float32):
-        return False
-    if torch.is_grad_enabled():
-        return False
-    return x.numel() == x.shape[-1]
-
-
-def pack_ternary(codes: torch.Tensor) -> torch.Tensor:
-    """`[rows, k]` code in `{-1, 0, +1}` → `[rows, k/4]` uint8, four per byte.
-
-    `-1 → 10`, `0 → 00`, `+1 → 01`. Two bit-planes, so the kernel reads `+1` from
-    bit 0 and `-1` from bit 1 and never has to compare: `t = bit0 - bit1`. The last
-    axis must divide by four, which every projection width in the stack does.
-    """
-    if codes.shape[-1] % 4:
-        raise ValueError(f"ternary packing needs k % 4 == 0, got {codes.shape[-1]}")
-    two = (codes.to(torch.int8).to(torch.int32) & 0b11) - (codes < 0).to(torch.int32)
-    grouped = two.to(torch.uint8).reshape(*codes.shape[:-1], codes.shape[-1] // 4, 4)
-    return (grouped << _shifts(codes.device)).sum(-1).to(torch.uint8)
-
-
-def unpack_ternary(packed: torch.Tensor, k: int) -> torch.Tensor:
-    """`[rows, k/4]` uint8 → `[rows, k]` fp32 code in `{-1, 0, +1}`; the test reference."""
-    two = ((packed.unsqueeze(-1) >> _shifts(packed.device)) & 0b11).to(torch.int8)
-    value = (two & 1) - ((two >> 1) & 1)
-    return value.to(torch.float32).reshape(*packed.shape[:-1], k)
-
-
-def ternary_codes(module: Any, slot: str, shadow: torch.Tensor) -> torch.Tensor:
-    """The packed code of `shadow`, cached on the module until the weight changes."""
-    from . import quant
-
-    return quant.cached_read(
-        module,
-        f"packed/{slot}/{quant.threshold_mode()}",
-        (shadow,),
-        lambda: pack_ternary(quant.ternary_codes(shadow)),
-    )
-
-
-def transposed_codes(module: Any, slot: str, shadow: torch.Tensor) -> torch.Tensor:
-    """Packed codes of `shadow.T`, for a factor stored `[in, rank]`: `x @ u`.
-
-    A `FactorLinear` reads `x @ u`, not `x @ u.T`; packing the transpose once per
-    weight version lets both reads use the same out-by-in kernel, and the transpose
-    is paid at pack time instead of on every token.
-    """
-    from . import quant
-
-    return quant.cached_read(
-        module,
-        f"packedT/{slot}/{quant.threshold_mode()}",
-        (shadow,),
-        lambda: pack_ternary(quant.ternary_codes(shadow).T.contiguous()),
-    )
-
-
-def pack_int4(codes: torch.Tensor) -> torch.Tensor:
-    """`[rows, k]` nibble in `0..15` → `[rows, k/2]` uint8, low nibble first."""
-    if codes.shape[-1] % 2:
-        raise ValueError(f"int4 packing needs k % 2 == 0, got {codes.shape[-1]}")
-    c = codes.to(torch.uint8)
-    return (c[..., 0::2] | (c[..., 1::2] << 4)).to(torch.uint8)
-
-
-def unpack_int4(packed: torch.Tensor, k: int) -> torch.Tensor:
-    """`[rows, k/2]` uint8 → `[rows, k]` nibble index in `0..15`; the test reference."""
-    lo = packed & 0b1111
-    hi = (packed >> 4) & 0b1111
-    out = torch.stack((lo, hi), dim=-1)
-    return out.reshape(*packed.shape[:-1], k)
 
 
 def _levels(device: torch.device) -> torch.Tensor:
@@ -179,29 +75,123 @@ def _levels(device: torch.device) -> torch.Tensor:
     return table
 
 
-def int4_codes(module: Any, slot: str, shadow: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """The packed nibbles of `shadow` and its per-32-weight scale, cached."""
+def set_packed(enabled: bool) -> None:
+    global _packed
+    _packed = bool(enabled)
+
+
+def enabled_for(x: torch.Tensor) -> bool:
+    """Packed read only for one-row fp32 no-grad inputs (decode); batch keeps dense GEMM."""
+    if not (_packed and x.is_cuda and x.dtype == torch.float32):
+        return False
+    if torch.is_grad_enabled():
+        return False
+    return x.numel() == x.shape[-1]
+
+
+def pack_ternary(codes: torch.Tensor) -> torch.Tensor:
+    if codes.shape[-1] % 4:
+        raise ValueError(f"ternary packing needs k % 4 == 0, got {codes.shape[-1]}")
+    two = (codes.to(torch.int8).to(torch.int32) & 0b11) - (codes < 0).to(torch.int32)
+    grouped = two.to(torch.uint8).reshape(*codes.shape[:-1], codes.shape[-1] // 4, 4)
+    return (grouped << _shifts(codes.device)).sum(-1).to(torch.uint8)
+
+
+def unpack_ternary(packed: torch.Tensor, k: int) -> torch.Tensor:
+    two = ((packed.unsqueeze(-1) >> _shifts(packed.device)) & 0b11).to(torch.int8)
+    value = (two & 1) - ((two >> 1) & 1)
+    return value.to(torch.float32).reshape(*packed.shape[:-1], k)
+
+
+def ternary_codes(module: Any, slot: str, shadow: torch.Tensor) -> torch.Tensor:
     from . import quant
 
-    def build() -> tuple[torch.Tensor, torch.Tensor]:
-        from .lowbit import E2M1_LEVELS, INT4_GROUP
+    return quant.cached_read(
+        module,
+        f"packed/{slot}/{quant.threshold_mode()}",
+        (shadow,),
+        lambda: pack_ternary(quant.ternary_codes(shadow)),
+    )
 
-        rows = shadow.detach().reshape(-1, INT4_GROUP)
-        scale = (rows.abs().amax(dim=1, keepdim=True) / 6.0).clamp_min(1e-8)
-        levels = torch.tensor(E2M1_LEVELS, dtype=torch.float32, device=shadow.device)
-        index = (
-            (rows.abs().unsqueeze(-1) / scale.unsqueeze(-1) - levels.view(1, 1, -1))
-            .abs()
-            .argmin(-1)
+
+def transposed_codes(module: Any, slot: str, shadow: torch.Tensor) -> torch.Tensor:
+    """Packed codes of shadow.T (for [in,rank] factors read as x@u)."""
+    from . import quant
+
+    return quant.cached_read(
+        module,
+        f"packedT/{slot}/{quant.threshold_mode()}",
+        (shadow,),
+        lambda: pack_ternary(quant.ternary_codes(shadow).T.contiguous()),
+    )
+
+
+def pack_int4(codes: torch.Tensor) -> torch.Tensor:
+    if codes.shape[-1] % 2:
+        raise ValueError(f"int4 packing needs k % 2 == 0, got {codes.shape[-1]}")
+    c = codes.to(torch.uint8)
+    return (c[..., 0::2] | (c[..., 1::2] << 4)).to(torch.uint8)
+
+
+def unpack_int4(packed: torch.Tensor, k: int) -> torch.Tensor:
+    out = torch.stack((packed & 0b1111, (packed >> 4) & 0b1111), dim=-1)
+    return out.reshape(*packed.shape[:-1], k)
+
+
+def _int4_pack(shadow: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Nibbles of shadow + per-32 absmax/6 scale. LoudError unless last dim % 32 == 0."""
+    from .lowbit import E2M1_LEVELS, INT4_GROUP
+
+    if shadow.shape[-1] % INT4_GROUP:
+        raise LoudError(
+            f"int4 packing needs k % {INT4_GROUP} == 0, got {shadow.shape[-1]}",
+            "the packed read applies one scale to each group of 32 weights",
         )
-        nibble = index.to(torch.uint8) | ((rows < 0).to(torch.uint8) << 3)
-        return pack_int4(nibble.reshape(shadow.shape)), scale.reshape(
-            *shadow.shape[:-1], shadow.shape[-1] // INT4_GROUP
-        )
+    rows = shadow.detach().reshape(-1, INT4_GROUP)
+    scale = (rows.abs().amax(dim=1, keepdim=True) / 6.0).clamp_min(1e-8)
+    levels = torch.tensor(E2M1_LEVELS, dtype=torch.float32, device=shadow.device)
+    normalised = rows.abs().unsqueeze(-1) / scale.unsqueeze(-1)
+    index = (normalised - levels.view(1, 1, -1)).abs().argmin(-1)
+    nibble = index.to(torch.uint8) | ((rows < 0).to(torch.uint8) << 3)
+    return pack_int4(nibble.reshape(shadow.shape)), scale.reshape(
+        *shadow.shape[:-1], shadow.shape[-1] // INT4_GROUP
+    )
+
+
+def int4_codes(module: Any, slot: str, shadow: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Packed nibbles of shadow and its per-32 scale, cached per weight version."""
+    from . import quant
 
     return cast(
         tuple[torch.Tensor, torch.Tensor],
-        quant.cached_read(module, f"packed4/{slot}", (shadow,), build),
+        quant.cached_read(module, f"packed4/{slot}", (shadow,), lambda: _int4_pack(shadow)),
+    )
+
+
+def transposed_int4_codes(
+    module: Any, slot: str, shadow: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Packed nibbles of shadow.T for a factor stored [in,rank] (read is x@shadow).
+
+    `int4_matmul` contracts x@code.T, so [in,rank] must be packed transposed or
+    the read is x@shadow.T. Square factors refused: same shape, wrong function.
+    """
+    from . import quant
+
+    if shadow.shape[0] == shadow.shape[1]:
+        raise LoudError(
+            f"int4 factor {slot!r} at {tuple(shadow.shape)} is square",
+            "the packed read transposes the factor and a square factor cannot be "
+            "checked for orientation; use the dense read for a square factor",
+        )
+    return cast(
+        tuple[torch.Tensor, torch.Tensor],
+        quant.cached_read(
+            module,
+            f"packed4T/{slot}",
+            (shadow,),
+            lambda: _int4_pack(shadow.T.contiguous()),
+        ),
     )
 
 
@@ -213,28 +203,15 @@ def _triton_ok() -> bool:
     return True
 
 
-if _triton_ok():  # pragma: no cover - the kernel body runs only on CUDA
+if _triton_ok():  # pragma: no cover - kernel body runs only on CUDA
     import triton
     import triton.language as tl
 
     @triton.jit
     def _ternary_gemv_kernel(
-        X,
-        W,
-        OUT,
-        SCALE,
-        N,
-        K: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        BLOCK_K: tl.constexpr,
+        X, W, OUT, SCALE, N, K: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr
     ):
-        """`out[n] = scale · Σ_k x[k] · code[n, k]`, one vector, codes at 2 bits.
-
-        `code = bit0 - bit1`, so the four sub-codes of a byte are four separate sums.
-        The activation is 1-D and broadcast against the code tile: writing it as
-        `x[:, None] * t[None, :]` over a `BLOCK_M`-shaped axis instead costs 6x on this
-        card, because the 3-D product is what spills the tile out of registers.
-        """
+        """out[n] = scale * sum_k x[k]*code[n,k]; code = bit0-bit1 of each 2-bit field."""
         pid = tl.program_id(0)
         rows = pid * BLOCK_N + tl.arange(0, BLOCK_N)
         rmask = rows < N
@@ -258,17 +235,9 @@ if _triton_ok():  # pragma: no cover - the kernel body runs only on CUDA
 
     @triton.jit
     def _int4_gemv_kernel(
-        X,
-        W,
-        OUT,
-        S,
-        LEVELS,
-        N,
-        K: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        BLOCK_K: tl.constexpr,
+        X, W, OUT, S, LEVELS, N, K: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr
     ):
-        """`out[n] = Σ_k x[k] · level(code[n, k]) · scale[n, k // 32]`, codes at 4 bits."""
+        """out[n] = sum_k x[k]*level(code[n,k])*scale[n,k//32]."""
         pid = tl.program_id(0)
         rows = pid * BLOCK_N + tl.arange(0, BLOCK_N)
         rmask = rows < N
@@ -298,23 +267,11 @@ if _triton_ok():  # pragma: no cover - the kernel body runs only on CUDA
         tl.store(OUT + rows, acc, mask=rmask)
 
     def _launch(
-        kernel: Any,
-        x: torch.Tensor,
-        weight: torch.Tensor,
-        n: int,
-        k: int,
-        extra: tuple[Any, ...],
+        kernel: Any, x: torch.Tensor, weight: torch.Tensor, n: int, k: int, extra: tuple[Any, ...]
     ) -> torch.Tensor:
-        """One row through the packed kernel; a batch has to fall back to cuBLAS.
-
-        Measured on this card: at `m > 1` the padded `tl.dot` path is 1.2-2x slower
-        than the dense GEMM, because cuBLAS amortises the weight read across rows
-        better than a tile of unpacked fp32 can. The packed read is a single-sequence
-        lever, so it is not used where it loses.
-        """
         flat = x.reshape(-1, k)
         m, kp = flat.shape[0], weight.shape[1]
-        if m != 1:  #: `enabled_for` already refuses a batch; keep the guard local too
+        if m != 1:
             raise ValueError(f"packed read is one row, got {m}")
         out = torch.empty(n, dtype=torch.float32, device=x.device)
         block_k = max(16, min(128, kp))
@@ -333,21 +290,16 @@ if _triton_ok():  # pragma: no cover - the kernel body runs only on CUDA
         )
         return out.reshape(*x.shape[:-1], n)
 
-else:  # pragma: no cover - only on an install without Triton
+else:  # pragma: no cover - install without Triton
 
     def _launch(
-        kernel: Any,
-        x: torch.Tensor,
-        weight: torch.Tensor,
-        n: int,
-        k: int,
-        extra: tuple[Any, ...],
+        kernel: Any, x: torch.Tensor, weight: torch.Tensor, n: int, k: int, extra: tuple[Any, ...]
     ) -> torch.Tensor:
         raise RuntimeError("packed matmul needs Triton; call set_packed(False)")
 
 
 def ternary_matmul(x: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    """`x @ (scale · code).T` with the code read from 2-bit storage."""
+    """x @ (scale*code).T from 2-bit storage (dense reference off CUDA / no Triton)."""
     n, kp = packed.shape
     if not x.is_cuda or not _triton_ok():
         return _ternary_reference(x, packed, scale)
@@ -355,7 +307,7 @@ def ternary_matmul(x: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor) -
 
 
 def int4_matmul(x: torch.Tensor, packed: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
-    """`x @ (level(code) · group_scale).T` with the code read from 4-bit storage."""
+    """x @ (level(code)*group_scale).T from 4-bit storage."""
     n, kp = packed.shape
     if not x.is_cuda or not _triton_ok():
         return _int4_reference(x, packed, scales)
@@ -363,19 +315,16 @@ def int4_matmul(x: torch.Tensor, packed: torch.Tensor, scales: torch.Tensor) -> 
 
 
 def dense_int4(packed: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
-    """The fp32 weight a packed int4 matrix stands for; the exactness reference."""
+    """fp32 weight a packed int4 matrix stands for (exactness reference)."""
     n, kp = packed.shape
     k = kp * 2
-    nibble = unpack_int4(packed, k)
-    level = _levels(packed.device)[nibble.long()]
+    level = _levels(packed.device)[unpack_int4(packed, k).long()]
     return (level.reshape(n, k // 32, 32) * scales.reshape(n, k // 32, 1)).reshape(n, k)
 
 
 def _ternary_reference(x: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    """The dense read of a packed ternary matrix: exact, and it materialises fp32."""
     return functional.linear(x, unpack_ternary(packed, packed.shape[1] * 4) * scale)
 
 
 def _int4_reference(x: torch.Tensor, packed: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
-    """The dense read of a packed int4 matrix: exact, and it materialises fp32."""
     return functional.linear(x, dense_int4(packed, scales))

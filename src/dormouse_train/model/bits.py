@@ -9,11 +9,11 @@ does not fit.
 The accounting is deliberately conservative:
 
 * a ternary matrix is 2 bits per weight (1.58 is the entropy of the alphabet, not what a
-  packed file can hold) plus one fp16 scale per group of `group` weights;
+  packed file can hold) plus one scale per group of `group` weights;
 * a low-rank pair stores `r(m+n)` numbers, not `mn`;
 * embeddings are a matrix like any other, counted at the policy's bit width;
 * norms, gates and biases stay at 16 bits;
-* `scale_overhead` covers per-group fp16 scales and container headers.
+* `scale_overhead` covers per-group scales and container headers.
 
     python -m dormouse_train.model.bits configs/archive/train_100m_tsct.toml
 """
@@ -61,9 +61,12 @@ class Buckets:
 def buckets_of(model: nn.Module) -> Buckets:
     """Split a built model's parameters into storage classes.
 
-    A low-rank pair is recognised by its name (`.u` / `.v`), an embedding by the module
-    type, a factorised embedding by its `.a` / `.b` names, and everything two-dimensional
-    that is left is read at the ternary width.
+    A low-rank pair is recognised by its name (`.u` / `.v`), the delta experts'
+    stacked factors by `experts.down` / `experts.up` (priced at `factor_bits`,
+    the width their forward reads), an embedding by the module type, a factorised
+    embedding by its `.a` / `.b` names, and everything two-dimensional that is
+    left is read at the ternary width. The delta scales (`down_scale`/`up_scale`,
+    `[E, 1, 1]`) stay in `other` at 16 bits: `E` scalars per factor.
     """
     ternary = low_rank = embedding = embedding_factored = other = 0
     for name, parameter in model.named_parameters():
@@ -71,7 +74,12 @@ def buckets_of(model: nn.Module) -> Buckets:
             embedding += parameter.numel()
         elif name.endswith("embed.a") or name.endswith("embed.b"):
             embedding_factored += parameter.numel()
-        elif name.endswith(".u") or name.endswith(".v"):
+        elif (
+            name in ("down", "up")
+            or name.endswith(("experts.down", "experts.up"))
+            or name.endswith(".u")
+            or name.endswith(".v")
+        ):
             low_rank += parameter.numel()
         elif parameter.dim() == 2:
             ternary += parameter.numel()

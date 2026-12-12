@@ -1,20 +1,10 @@
-"""Low-rank (TSCT) projections: `W = u·v`, and a ternary arm that reads both factors.
+"""Low-rank (TSCT) projections W=u.v, dense and quantised arms.
 
-THE STORAGE. A dense `[out, in]` matrix stores `in·out` values; `u [in, rank]` and
-`v [rank, out]` store `rank·(in + out)`. The read is `(x·u)·v`, two GEMMs instead of
-one, and the module answers `module(x)` exactly like the `nn.Linear` it replaces so a
-block never branches on storage.
-
-THE INITIAL VARIANCE. `W' = u·v` has entries `sum_i u_ji·v_ik`: `rank` products of two
-`N(0, sigma²)` draws, so `Var(W') = rank·sigma⁴`. Setting that to the dense draw's
-`std²` gives `sigma = √std · rank^{-1/4}`, which is `factor_std`; the dense arm's
-output variance is then reproduced without a second calibration constant.
-
-THE TERNARY ARM. With `weight_qat="ternary_native"` both factors are read as
-`scale · {-1, 0, +1}` (see `quant.py`), which makes the effective matrix a sum of
-`rank` ternary outer products. The fp32 factors stay as the optimizer's shadow; the
-scales are learned. The arithmetic is `(x·u_code)·v_code`, so the storage, the
-forward and the STE all describe the same ternary matrix.
+Var identity: W'[j,k]=sum_i u[j,i]*v[i,k], rank products of N(0,sigma^2), so
+Var(W')=rank*sigma^4; dense std^2 gives sigma=sqrt(std)*rank^-1/4 (`factor_std`).
+Quantised arm: bits=2 reads scale*{-1,0,+1} per factor; bits=4 reads per-row
+INT4 (hbit.quantize_int4 dense, packed transposed codes on the decode path).
+state_dict: u, v (+ scale_u, scale_v at bits=2 only, as before).
 """
 
 from __future__ import annotations
@@ -30,21 +20,16 @@ from .hbit import quantize_int4
 from .quant import _register, cached_read, cached_ternarized, scale_for_rms
 
 __all__ = ["FactorLinear", "NativeFactorLinear", "factor_std", "project"]
-
-#: Two public classes: the dense factor pair and its ternary arm.
 __concepts__ = ("FactorLinear", "NativeFactorLinear")
 
 
 def factor_std(std: float, rank: int) -> float:
-    """Return `√std·rank^{-1/4}`: the per-factor std whose product has the dense std.
-
-    `Var(W') = rank·sigma⁴`; equating it to `std²` gives `sigma = √std·rank^{-1/4}`.
-    """
+    """sqrt(std) * rank^-1/4: per-factor std whose product has the dense std."""
     return float(math.sqrt(std) * rank**-0.25)
 
 
 class FactorLinear(nn.Module):
-    """`y = (x·u)·v`, a bias-free linear whose rank-`r` factors are the parameters."""
+    """y=(x@u)@v, bias-free. u[in,rank], v[rank,out]."""
 
     def __init__(
         self,
@@ -55,7 +40,6 @@ class FactorLinear(nn.Module):
         std: float,
         device: torch.device | str | None = None,
     ) -> None:
-        """Validate the rank and draw both factors at `√std·rank^{-1/4}`."""
         super().__init__()
         short = min(in_features, out_features)
         if rank < 1:
@@ -78,22 +62,14 @@ class FactorLinear(nn.Module):
         self.v = nn.Parameter(torch.randn(rank, out_features, device=device) * scale)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """`x [..., in_features]` → `[..., out_features]` through the two factors."""
         return (x @ self.u) @ self.v
 
     def extra_repr(self) -> str:
-        """Show the shapes the bill is quoted for."""
         return f"in_features={self.in_features}, out_features={self.out_features}, rank={self.rank}"
 
 
 class NativeFactorLinear(FactorLinear):
-    """A factorised linear trained as ternary from step 0, not converted afterwards.
-
-    `u`/`v` stay fp32 only as the optimizer's shadow state. At `bits=2` every forward
-    reads `scale·{-1,0,+1}` with a learnable scale; at `bits=4` it reads per-row INT4
-    codes with the row's absmean scale. The straight-through estimator sends each
-    shadow's gradient through unchanged.
-    """
+    """Quantised factor pair trained from step 0 (STE to fp32 shadows u/v)."""
 
     scale_u: torch.Tensor
     scale_v: torch.Tensor
@@ -108,7 +84,6 @@ class NativeFactorLinear(FactorLinear):
         bits: int = 2,
         device: torch.device | str | None = None,
     ) -> None:
-        """Draw the shadows as before; at 2 bits size both scales to restore the RMS."""
         if bits not in (2, 4):
             raise LoudError(
                 f"factor bits={bits} has no read",
@@ -124,7 +99,6 @@ class NativeFactorLinear(FactorLinear):
             _register(self, "v", self.v, self.scale_v)
 
     def u_code(self) -> torch.Tensor:
-        """Return the only `u` value a forward may read at this bit width."""
         if self.bits == 4:
             if torch.is_grad_enabled():
                 return quantize_int4(self.u)
@@ -132,7 +106,6 @@ class NativeFactorLinear(FactorLinear):
         return cached_ternarized(self, "u", self.u, self.scale_u)
 
     def v_code(self) -> torch.Tensor:
-        """Return the only `v` value a forward may read at this bit width."""
         if self.bits == 4:
             if torch.is_grad_enabled():
                 return quantize_int4(self.v)
@@ -140,11 +113,11 @@ class NativeFactorLinear(FactorLinear):
         return cached_ternarized(self, "v", self.v, self.scale_v)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Two GEMMs on ternary codes, one STE backward to the fp32 shadows."""
         if packed.enabled_for(x):
             if self.bits == 4:
-                u, su = packed.int4_codes(self, "u", self.u)
-                v, sv = packed.int4_codes(self, "v", self.v)
+                # Factors contract as x@u and h@v: pack transposes, not the raw factor.
+                u, su = packed.transposed_int4_codes(self, "u", self.u)
+                v, sv = packed.transposed_int4_codes(self, "v", self.v)
                 return packed.int4_matmul(packed.int4_matmul(x, u, su), v, sv)
             half = packed.ternary_matmul(
                 x, packed.transposed_codes(self, "u", self.u), self.scale_u
@@ -171,12 +144,7 @@ def project(
     std: float,
     device: torch.device | str | None = None,
 ) -> nn.Linear | FactorLinear:
-    """Build the dense `nn.Linear` at `rank=0`, the `FactorLinear` above it.
-
-    One function so the block never branches on storage: the dense arm is the control
-    the factorised arm is measured against, and both answer `module(x)` with the same
-    shape and the same initial output variance.
-    """
+    """rank=0: dense nn.Linear at std; else FactorLinear. Same shape/variance contract."""
     if rank == 0:
         linear = nn.Linear(in_features, out_features, bias=False, device=device)
         nn.init.normal_(linear.weight, std=std)
@@ -185,7 +153,7 @@ def project(
 
 
 def native_ternarize(model: nn.Module, *, bits: int = 2) -> int:
-    """Swap every built `FactorLinear` to the quantised arm at `bits`."""
+    """Swap every built FactorLinear to the quantised arm at `bits`; count."""
     if bits not in (2, 4):
         raise LoudError(
             f"factor bits={bits} has no read",
