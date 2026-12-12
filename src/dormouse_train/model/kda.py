@@ -4,20 +4,17 @@ Per head (Kimi Linear eq. 1; Gated DeltaNet 2412.06464 after DeltaNet):
 
     S_t = (I - beta_t k_t k_t^T) Diag(alpha_t) S_{t-1} + beta_t k_t v_t^T;  o_t = S_t^T q_t
     alpha_t = exp(-softplus(W_alpha x_t + b_alpha)) in (0,1)^d_k  (per channel)
-    beta_t  = sigmoid(W_beta x_t) in (0,1)
-    q_t, k_t = L2Norm(Swish(ShortConv(W x_t)))
+    beta_t  = sigmoid(W_beta x_t) in (0,1);  q_t, k_t = L2Norm(Swish(ShortConv(W x_t)))
 
 Chunk form (`a_t = prod_{i<=t} alpha_i` in a chunk; A strictly lower, unit diag):
     A[t,i] = beta_t <a_t . k_t, k_i / a_i>;  y = A^-1 Diag(beta)(v - (a.k) S_0)
     o_t = (a_t.q_t) S_0 + sum_{i<=t} <a_t.q_t, k_i/a_i> y_i
     S_C = Diag(a_C) S_0 + sum_i Diag(a_C/a_i) k_i y_i^T
 
-Ratios are exps of log-decays in one tile of at most `GAMMA_WINDOW` (32), so `1/a`
-and `1/a^2` stay representable; `alpha` clamps at a floor keeping both (device
-buffers, read by `clamp.py` at eval boundaries). The window caps arithmetic,
-not the model (64 = two 32 carries, exact). Backends: eager + fused FLA (CUDA
-default). FLA KDA: log-decay `g` per channel, q scaled 1/sqrt(d_k); here Kimi
-alpha, unscaled L2-norm q. Chunk form after Kimi-Linear/FLA (MIT, Moonshot AI).
+Ratios are exps of log-decays in one tile of at most `GAMMA_WINDOW` (32), so `1/a` and `1/a^2` stay
+representable; `alpha` clamps at a floor keeping both (device buffers, read at boundaries).
+The window caps arithmetic, not the model (64 = two 32 carries, exact). Backends: eager + fused FLA.
+FLA KDA: log-decay `g`/channel, q scaled; Kimi alpha here. (Kimi-Linear/FLA, both MIT.)
 """
 
 from __future__ import annotations
@@ -47,16 +44,14 @@ def representable_alpha_floor(chunk: int) -> float:
     """Smallest per-token decay whose `chunk`-long product stays representable."""
     if chunk < 1:
         raise ValueError(f"chunk must be >= 1, got {chunk}")
-    finfo = torch.finfo(torch.float32)
-    return max(ALPHA_FLOOR, (2.0 * finfo.tiny) ** (1.0 / chunk))
+    return max(ALPHA_FLOOR, (2.0 * torch.finfo(torch.float32).tiny) ** (1.0 / chunk))
 
 
 def backward_alpha_floor(window: int) -> float:
     """Smallest per-token decay whose `window`-long product keeps `1/a^2` finite."""
     if window < 1:
         raise ValueError(f"window must be >= 1, got {window}")
-    top = torch.finfo(torch.float32).max
-    return max(ALPHA_FLOOR, (2.0 / top**0.5) ** (1.0 / window))
+    return max(ALPHA_FLOOR, (2.0 / torch.finfo(torch.float32).max ** 0.5) ** (1.0 / window))
 
 
 class KDA(LatentProjections):
@@ -258,7 +253,6 @@ class KDA(LatentProjections):
         return q, k, v, alpha, torch.sigmoid(self.beta(x))
 
     def _write(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
-        """Head-wise RMSNorm, output gate, write projection."""
         batch, seq, _ = x.shape
         normed = nn.functional.rms_norm(out, (self.head_dim,), self.head_norm, 1e-6)
         gated = normed * torch.sigmoid(self.gate(x)).view_as(normed)
@@ -290,6 +284,13 @@ class KDA(LatentProjections):
             counters.count("kda_eager_for_state", q.shape[0] * q.shape[2])
         batch, heads, _, _ = q.shape
         tile = self.gamma
+        if q.shape[2] % tile:
+            raise LoudError(
+                f"a {q.shape[2]}-token forward does not tile chunk={tile}: "
+                f"{q.shape[2] % tile} tokens are left over",
+                f"pad the window to a multiple of {tile}, or build KDA with a "
+                "chunk that divides it",
+            )
         count = q.shape[2] // tile
 
         def split(t: torch.Tensor) -> torch.Tensor:
@@ -311,8 +312,7 @@ class KDA(LatentProjections):
         *,
         state0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Eq. 2-9 over all chunks. Decay is exp of summed logs, never a reciprocal
-        (its backward materialises the squared reciprocal and overflows fp32)."""
+        """Eq. 2-9 over all chunks; decay is exp of summed logs, never a reciprocal."""
         work = torch.promote_types(q.dtype, torch.float32)
         out_dtype = q.dtype
         if q.dtype != work:
