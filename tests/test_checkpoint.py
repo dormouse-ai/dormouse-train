@@ -710,3 +710,95 @@ def test_a_vocabulary_mismatch_is_refused(tmp_path) -> None:
     saved["model"]["vocab"] = 32773
     changed = _changed_config(saved, config)
     assert any("vocab" in name for name in changed), changed
+
+
+def test_warm_start_accepts_a_missing_keystore() -> None:
+    """A base trained without a store warm-starts a keystore arm."""
+    torch.manual_seed(0)
+    base = DormouseModel(SMALL)
+    target = DormouseModel(SMALL)
+    target.prepare_keystore(2, SMALL.seq_len)
+    warm_start(target, base.state_dict())
+
+
+def test_a_stamp_from_the_running_tree_loads_strict(tmp_path: Path) -> None:
+    from dormouse_train.train.code_identity import tree_sha256
+
+    torch.manual_seed(0)
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    path = save(
+        tmp_path / "ckpt.pt",
+        model=model,
+        optimizer=optimizer,
+        step=1,
+        config=tiny_config(tmp_path),
+        code={"tree_sha256": tree_sha256(), "head": "x", "dirty": False},
+    )
+    assert load(path, allow_code_drift=False).step == 1
+
+
+def test_drift_after_a_tracked_file_changes_refuses_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replica matrix: mutate a tracked file, strict load refuses, allowed passes."""
+    from dormouse_train.train import checkpoint as checkpoint_module
+    from dormouse_train.train.code_identity import tree_sha256
+
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    tracked = replica / "module.py"
+    tracked.write_text("X = 1\n", encoding="utf-8")
+    for argv in (
+        ["init", "-q"],
+        ["add", "module.py"],
+        ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
+    ):
+        subprocess.run(["git", *argv], cwd=replica, check=True, capture_output=True)
+
+    torch.manual_seed(0)
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    path = save(
+        tmp_path / "ckpt.pt",
+        model=model,
+        optimizer=optimizer,
+        step=1,
+        config=tiny_config(tmp_path),
+        code={"tree_sha256": tree_sha256(replica), "head": "x", "dirty": False},
+    )
+    monkeypatch.setattr(checkpoint_module, "tree_sha256", lambda: tree_sha256(replica))
+    assert load(path, allow_code_drift=False).step == 1
+
+    tracked.write_text("X = 2\n", encoding="utf-8")
+    with pytest.raises(LoudError, match="allow-code-drift"):
+        load(path, allow_code_drift=False)
+    assert load(path, allow_code_drift=True).step == 1
+
+
+def test_an_old_checkpoint_without_optional_keys_loads_strict(tmp_path: Path) -> None:
+    """Old-format compat: no code/rng/clip/structure keys still loads, code is None."""
+    torch.manual_seed(0)
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    config = tiny_config(tmp_path)
+    path = save(
+        tmp_path / "ckpt.pt",
+        model=model,
+        optimizer=optimizer,
+        step=1,
+        config=config,
+        code={"tree_sha256": "0" * 64, "head": "x", "dirty": False},
+        rng={"torch": torch.get_rng_state()},
+    )
+    raw = torch.load(path, map_location="cpu", weights_only=True)
+    for key in ("code", "rng", "param_clip", "structure", "model_average"):
+        raw.pop(key, None)
+    old = tmp_path / "old" / "ckpt.pt"
+    old.parent.mkdir()
+    torch.save(raw, old)
+
+    checkpoint = load(old, allow_code_drift=False)
+    assert checkpoint.step == 1
+    assert checkpoint.code is None
+    assert checkpoint.rng is None

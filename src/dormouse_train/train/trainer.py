@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
+from typing import Any
 
 import torch
 from dormouse_core.errors import LoudError
@@ -47,6 +48,20 @@ from .step import train_step
 from .wiring import wire
 
 __all__ = ["Trainer"]
+
+#: Records buffered between journal flushes on the run-lifetime handle.
+#: A kill loses at most this many unflushed records; the checkpoint
+#: cadence bounds re-training to the same window. See ENGINE-PRO R5.
+JOURNAL_FLUSH_EVERY = 50
+
+
+def _journal_call(journal: Journal, name: str, **kwargs: Any) -> None:
+    #: The buffered-handle API (`begin`/`flush`/`close`) landed with the
+    #: Phase 1 core journal; an older core writes per record, which needs
+    #: no flush and tolerates a missing close, so absence is a no-op.
+    method = getattr(journal, name, None)
+    if callable(method):
+        method(**kwargs)
 
 
 def _graph_optimizer(
@@ -131,6 +146,9 @@ class Trainer:
         self.clip: PerParamClip | None = None
         self.average: WeightAverage | None = None
         self.initial: Path | None = None
+        #: The journal of the running loop, so `run` can close its lifetime
+        #: handle on every exit path (normal end, stop, exception).
+        self._journal: Journal | None = None
 
     def step_budget(self) -> int:
         """Absolute number of steps this run ends at: override, else tokens / step."""
@@ -236,7 +254,15 @@ class Trainer:
         return model, optimizer, clip, average, type(optimizer).__name__
 
     def run(self) -> None:
-        """Train until the budget, evaluating and checkpointing on the config's cadence."""
+        """Train until the budget; the journal handle closes on every exit path."""
+        try:
+            self._run_loop()
+        finally:
+            if self._journal is not None:
+                _journal_call(self._journal, "close")
+
+    def _run_loop(self) -> None:
+        """The training loop body; `run` owns the journal's lifetime around it."""
         config = self.config
         total = self.step_budget()
         if total <= 0:
@@ -261,6 +287,7 @@ class Trainer:
         out = config.train.out
         out.mkdir(parents=True, exist_ok=True)
         journal = Journal.open(out / "run.jsonl")
+        self._journal = journal
         if self.device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(self.device)
 
@@ -318,6 +345,12 @@ class Trainer:
                 allow_code_drift=self.allow_code_drift,
                 allow_row_cap_drift=self.allow_row_cap_drift,
             )
+            self._journal = journal
+        #: One buffered handle for the whole run, opened only after a resume
+        #: has settled which journal object is live (restore may reopen it).
+        #: Flushes happen every JOURNAL_FLUSH_EVERY records, before each
+        #: checkpoint save below, and at the close in `run`.
+        _journal_call(journal, "begin", flush_every=JOURNAL_FLUSH_EVERY)
 
         #: The base held-out gate is armed before the first step, so its baseline is the
         #: pretrained model's own number, not one measured after the run already moved.
@@ -486,11 +519,16 @@ class Trainer:
             )
         lowbit_total: dict[str, int] = {}
         tokens_seen = 0
+        #: Eager-path bad-step tensors awaiting the next boundary read. The
+        #: graph path never appends: its result tensors alias the captured
+        #: step's static buffers, which the next replay overwrites.
+        pending_bad: list[torch.Tensor] = []
         for step in range(start, total):
             #: Checked before the step's work, not at an eval boundary: a stop that waits
             #: for an eval is a stop whose tool times out, and an operator who then kills
             #: the process loses the run. `stop_at.py` waits fifteen minutes for it.
             if self.stop.set:
+                _journal_call(journal, "flush")
                 saved = save(
                     checkpoint_path,
                     model=model,
@@ -630,7 +668,9 @@ class Trainer:
                 #: or moment is read or written. Arm C needs it before the gate check.
                 assert model.slots is not None
                 model.slots.write(x.to(self.device), model.embed, counters=counters)
-            counters.check()
+            #: No `counters.check()` per step: it runs at eval boundaries
+            #: with the loss read below, so a mechanism that never reports
+            #: surfaces at the next boundary instead of mid-interval.
             slot_after = counters.snapshot() if config.model.slot_bits else {}
             slot_hit = slot_after.get("slot_hit", 0) - slot_before.get("slot_hit", 0)
             slot_read = slot_after.get("slot_read", 0) - slot_before.get("slot_read", 0)
@@ -648,6 +688,53 @@ class Trainer:
                     reference=True,
                 )
             tokens_seen += result.tokens
+            done = step + 1
+            is_boundary = done % config.train.eval_every == 0 or done == total
+            #: The one boundary read of this interval: step loss/norm reach
+            #: the host only here (one stacked copy), together with the
+            #: interval's bad-step total and the deferred counters check.
+            #: Off-boundary step records carry null loss/norm by design.
+            boundary_loss: float | None = None
+            boundary_norm: float | None = None
+            if graph is not None:
+                if is_boundary:
+                    read_values = getattr(graph, "boundary_values", None)
+                    if callable(read_values):
+                        boundary_loss, boundary_norm, nan_delta = read_values()
+                        if nan_delta:
+                            counters.count("nan_guard", nan_delta)
+                    else:
+                        #: Graph arm without a boundary reader yet (M1-owned):
+                        #: the step returned host floats and counted its own
+                        #: nan_guard, so only the values are taken, here.
+                        boundary_loss = float(result.loss)
+                        boundary_norm = float(result.grad_norm)
+            elif isinstance(result.loss, torch.Tensor):
+                bad_steps = getattr(result, "bad_steps", None)
+                if isinstance(bad_steps, torch.Tensor):
+                    pending_bad.append(bad_steps)
+                if is_boundary:
+                    loss_t: Any = result.loss
+                    norm_t: Any = result.grad_norm
+                    if pending_bad:
+                        bad_total = torch.stack(pending_bad).sum()
+                    else:
+                        bad_total = torch.zeros((), device=loss_t.device)
+                    values = torch.stack(
+                        [loss_t.double(), norm_t.double(), bad_total.double()]
+                    ).tolist()
+                    boundary_loss, boundary_norm = float(values[0]), float(values[1])
+                    nan_delta = round(float(values[2]))
+                    if nan_delta:
+                        counters.count("nan_guard", nan_delta)
+                    pending_bad.clear()
+            elif is_boundary:
+                #: Eager arm returning host floats (pre-device StepResult):
+                #: the step already counted its own nan_guard.
+                boundary_loss = float(result.loss)
+                boundary_norm = float(result.grad_norm)
+            if is_boundary:
+                counters.check()
             store_stats = model.keystore.gate_stats() if model.keystore is not None else None
             store_grad = (
                 float(model.keystore.last_gate_grad)
@@ -660,13 +747,19 @@ class Trainer:
                 #: `loss` is the objective the optimiser saw; the task term is what BPB
                 #: measures, and the penalty is the price the gates were charged.
                 selfcost["penalty"] = round(model.selfcost.last_penalty, 6)
-                selfcost["task_loss"] = round(result.loss - model.selfcost.last_penalty, 6)
-                selfcost["objective"] = round(result.loss, 6)
+                selfcost["task_loss"] = (
+                    round(boundary_loss - model.selfcost.last_penalty, 6)
+                    if boundary_loss is not None
+                    else None
+                )
+                selfcost["objective"] = (
+                    round(boundary_loss, 6) if boundary_loss is not None else None
+                )
             journal.write(
                 "step",
                 step=step,
-                loss=round(result.loss, 6),
-                grad_norm=round(result.grad_norm, 6),
+                loss=round(boundary_loss, 6) if boundary_loss is not None else None,
+                grad_norm=round(boundary_norm, 6) if boundary_norm is not None else None,
                 lr=lr,
                 weight_bits=step_width,
                 step_s=round(step_s, 4),
@@ -713,7 +806,6 @@ class Trainer:
                 keystore=store_stats,
                 keystore_gate_grad=store_grad,
             )
-            done = step + 1
             if gate is not None and done % config.train.gate_every == 0:
                 gate.check(done, journal)
             if done % config.train.eval_every == 0 or done == total:
@@ -874,6 +966,9 @@ class Trainer:
                 measured = calibrate_lipschitz(model, config.model.loop_lipschitz, self.device)
                 journal.write("lipschitz", step=done, measured=round(measured, 4))
             if done % config.train.ckpt_every == 0 or done == total:
+                #: The journal reaches this step before the checkpoint does,
+                #: so a resume never replays a step the journal lacks.
+                _journal_call(journal, "flush")
                 save(
                     checkpoint_path,
                     model=model,
