@@ -1,17 +1,6 @@
-"""Held-out bits per byte: `loss / ln 2 / bytes_per_token`.
-
-A token model's cross-entropy is nats per token. Dividing by `ln 2` gives bits per
-token, and by the stream's measured bytes per token gives bits per UTF-8 byte — the
-one number comparable across tokenizers. The denominator comes from the data
-manifest (`bytes_per_token`), never from a tokenizer average: a general-corpus
-average is a constant that is simply wrong for code or non-ASCII text.
-
-`loss / ln 2 / bytes_per_token` is exact for a uniform 256-token vocabulary at one
-byte per token: `ln(256) / ln(2) / 1 = 8` bits, which is the anchor the test pins.
-
-An SFT stream is scored by `sft_heldout_loss`: the mean is over assistant targets, not
-over prompts, so the two data kinds are not reported on the same denominator.
-"""
+# Held-out bits per byte: `loss / ln 2 / bytes_per_token` (manifest denominator).
+# BPB anchor: uniform 256-vocab at 1 byte/token -> ln256/ln2/1 = 8 bits (test pins it).
+# SFT streams use `sft_heldout_loss` (assistant-target mean, different denominator).
 
 from __future__ import annotations
 
@@ -34,13 +23,6 @@ LN2 = math.log(2.0)
 
 
 def heldout_bytes_per_token(path: Path, fallback: float) -> float:
-    """Return the held-out stream's own bytes per token, from its manifest.
-
-    The held-out split is a different sample of text than the training stream, so its
-    bytes per token differ (4.3818 against 4.5291 on the 100M mix, a 3.3% difference in
-    every reported BPB). The manifest is the measurement; `fallback` is what a split
-    without one has to use.
-    """
     manifest = path.with_suffix(path.suffix + ".json")
     if not manifest.exists():
         return fallback
@@ -54,7 +36,6 @@ def heldout_bytes_per_token(path: Path, fallback: float) -> float:
 
 
 def bpb(loss_nats_per_token: float, bytes_per_token: float) -> float:
-    """Convert mean nats per token into bits per byte."""
     if not math.isfinite(loss_nats_per_token):
         raise LoudError(
             f"loss is {loss_nats_per_token}, not a finite number",
@@ -83,12 +64,6 @@ def heldout_loss(
     seed: int,
     device: torch.device | str = "cpu",
 ) -> float:
-    """Mean token-level cross-entropy over `batches` deterministic held-out windows.
-
-    The windows do not overlap: batch `i` takes windows `i * batch .. (i + 1) * batch` of
-    the pass that tiles the stream with stride `seq_len + 1`. `seed` is kept because every
-    caller passes it, but it no longer takes part in window selection.
-    """
     if batches < 1:
         raise LoudError(
             f"batches={batches} evaluates nothing",
@@ -139,12 +114,6 @@ def heldout_pass_curve(
     seed: int,
     device: torch.device | str = "cpu",
 ) -> dict[int, float]:
-    """Held-out loss at each loop budget, with the model's own budget restored.
-
-    The scan reads `model.loop_passes` too, so one attribute moves both paths: the loop
-    runs that many traversals of the window and the scan cuts it into that many slices.
-    The budget is restored even when an evaluation raises.
-    """
     was = int(model.loop_passes)
     curve: dict[int, float] = {}
     try:
