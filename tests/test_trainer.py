@@ -292,7 +292,15 @@ def write_sft_tokenizer(path: Path) -> Path:
     """A minimal vocabulary that names the two role ids the SFT stream uses."""
     inner = HFTokenizer(
         models.WordLevel(
-            {"<|end|>": 4, "<|assistant|>": 7, "[UNK]": 0},
+            {
+                "[UNK]": 0,
+                "a": 6,
+                "b": 30,
+                "c": 40,
+                "d": 41,
+                "<|end|>": 4,
+                "<|assistant|>": 7,
+            },
             unk_token="[UNK]",
         )
     )
@@ -380,7 +388,13 @@ def test_an_sft_journal_bpb_divides_by_supervised_bytes(tmp_path: Path) -> None:
     )
     stream = heldout_bytes_per_token(config.data.heldout, config.train.bytes_per_token)
     assert supervised != pytest.approx(stream)
-    assert evaluated["bpb"] == round(bpb(evaluated["loss"], supervised), 6)
+    # The journal rounds loss and bpb independently to 6dp from the raw loss
+    # (trainer eval write), so recomputing bpb from the rounded journal loss can
+    # land 1ulp away: raw 6.736225128.../ln2/3.0 = 3.239439529... -> 3.23944,
+    # rounded-loss 6.736225 -> 3.239439467... -> 3.239439. Loss rounding shifts
+    # bpb by <= 0.5e-6/ln2/3.0 = 2.4e-7; two 6dp roundings add <= 1e-6, so 2e-6
+    # bounds the recompute error (stream bpb differs by ~0.81).
+    assert evaluated["bpb"] == pytest.approx(round(bpb(evaluated["loss"], supervised), 6), abs=2e-6)
     assert evaluated["bpb"] != round(bpb(evaluated["loss"], stream), 6)
 
 
