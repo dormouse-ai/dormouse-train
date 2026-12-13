@@ -202,7 +202,7 @@ def test_grad_sync_mean_with_fake_collective_exact() -> None:
     bf16 = _param([2.0], dtype=torch.bfloat16)
     bf16.grad = torch.tensor([2.0], dtype=torch.bfloat16)
     peer_flat = torch.tensor([3.0, 5.0, 1.0, 2.0, 3.0, 4.0, 6.0])
-    fake = FakeCollective(peer_flat=peer_flat, peer_present=torch.tensor([1.0, 1.0, 1.0]))
+    fake = FakeCollective(peer_flat=peer_flat, peer_present=torch.tensor([1, 1, 1]))
     sync = _sync([vec, scale, bf16], fake)
     sync.sync_()
     assert torch.equal(vec.grad, torch.tensor([2.0, 4.0]))
@@ -216,7 +216,7 @@ def test_grad_sync_none_grad_uniform_stays_none() -> None:
     used.grad = torch.tensor([2.0, 2.0])
     idle = _param([9.0])
     fake = FakeCollective(
-        peer_flat=torch.tensor([4.0, 0.0, 0.0]), peer_present=torch.tensor([1.0, 0.0])
+        peer_flat=torch.tensor([4.0, 0.0, 0.0]), peer_present=torch.tensor([1, 0])
     )
     _sync([used, idle], fake).sync_()
     assert used.grad.tolist() == [3.0, 1.0] and idle.grad is None
@@ -225,7 +225,7 @@ def test_grad_sync_none_grad_uniform_stays_none() -> None:
 def test_grad_sync_presence_asymmetry_refuses() -> None:
     a, b = _param([1.0]), _param([1.0])
     a.grad, b.grad = torch.ones(1), torch.ones(1)
-    fake = FakeCollective(peer_present=torch.tensor([1.0, 0.0]))  # peer lacks b's grad
+    fake = FakeCollective(peer_present=torch.tensor([1, 0]))  # peer lacks b's grad
     with pytest.raises(LoudError, match="presence differs"):
         _sync([a, b], fake).sync_()
 
