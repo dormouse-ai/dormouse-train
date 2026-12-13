@@ -20,10 +20,10 @@ import os
 import pickle
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import torch
 from dormouse_core.errors import LoudError
@@ -56,6 +56,17 @@ VERSION = 2
 
 #: The file name inside the run's output directory.
 FILENAME = "ckpt.pt"
+
+#: Sharded layout versions: `VERSION` stays 2 so the legacy reader and migrate tool work.
+PAYLOAD_VERSION = 3
+FORMAT_VERSION = 1
+SHARD_FORMAT = "dormouse-sharded-ckpt"
+#: Default part size (`train.ckpt_shard_bytes` overrides it) and the packing reserves.
+DEFAULT_SHARD_BYTES = 512 << 20
+_ENTRY_RESERVE = 2048
+_PART_RESERVE = 64 << 10
+_META_FILE = "meta.pt"
+_PLAIN_SCALARS = (int, float, bool, str)
 
 
 _CORPUS_EDGE = 1 << 20
@@ -158,6 +169,232 @@ def restore_rng(state: dict[str, Any]) -> None:
     torch.set_rng_state(state["torch"])
     if "cuda" in state and _CUDA_INITIALIZED():
         torch.cuda.set_rng_state_all(state["cuda"])
+
+
+@dataclass(frozen=True)
+class Manifest:
+    step: int
+    config_sha256: str
+    meta: dict[str, Any]
+    parts: tuple[dict[str, Any], ...]
+    code: dict[str, Any] | None = None
+    corpus: dict[str, Any] | None = None
+
+    def json(self) -> dict[str, Any]:
+        raw = {field.name: getattr(self, field.name) for field in dataclasses.fields(self)}
+        raw |= dict(format=SHARD_FORMAT, format_version=FORMAT_VERSION)
+        raw |= dict(payload_version=PAYLOAD_VERSION, world_size=1, writer_rank=0)
+        raw |= dict(total_bytes=None, artifact_sha256=None)
+        raw["parts"] = list(self.parts)
+        return raw
+
+
+@dataclass(frozen=True)
+class ShardPlan:
+    meta: dict[str, Any]
+    manifest: Manifest
+
+
+def config_sha256(config: Mapping[str, Any]) -> str:
+    text = json.dumps(_plain(dict(config)), sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def current_text(step: int, artifact_sha256: str) -> str:
+    return f"step-{step:08d}\n{artifact_sha256}\n"
+
+
+def _refuse(message: str, remedy: str) -> NoReturn:
+    raise LoudError(message, remedy)
+
+
+def _storage(tensor: torch.Tensor) -> tuple[str, int]:
+    return str(tensor.device), tensor.untyped_storage().data_ptr()
+
+
+def plan_shards(
+    payload: Mapping[str, Any],
+    *,
+    clip_names: Sequence[str] | None = None,
+    budget_bytes: int = DEFAULT_SHARD_BYTES,
+    writer_rank: int = 0,
+) -> ShardPlan:
+    model_sd, optimizer_sd = payload["model"], payload["optimizer"]
+    names, step, config = list(payload["param_names"]), payload["step"], payload["config"]
+    average, clip = payload.get("model_average"), payload.get("param_clip")
+    if budget_bytes <= 0:
+        _refuse(f"shard budget {budget_bytes} is not positive", "set train.ckpt_shard_bytes")
+    if writer_rank != 0:
+        _refuse(f"writer rank {writer_rank} cannot write", "only rank 0 owns the checkpoint")
+    if len(names) - len(set(names)) > max(names.count("") - 1, 0):
+        _refuse("optimizer parameter names repeat", "two slots share one name")
+
+    raw: list[tuple[str, torch.Tensor]] = []
+    model_scalars: dict[str, Any] = {}
+    for name, value in model_sd.items():
+        if isinstance(value, torch.Tensor):
+            raw.append((f"model:{name}", value))
+        elif value is None or isinstance(value, _PLAIN_SCALARS):
+            model_scalars[name] = value
+        else:
+            _refuse(f"model state {name!r}: {type(value).__name__}", "tensors and scalars only")
+
+    average_meta: dict[str, Any] | None = None
+    if average is not None:
+        weights = average.get("model")
+        if not isinstance(weights, Mapping) or set(weights) != set(model_sd):
+            _refuse("weight-average state does not match this model", "rebuild or reset it")
+        raw.extend((f"avg:{name}", weights[name]) for name in model_sd)
+        average_meta = {key: value for key, value in average.items() if key != "model"}
+
+    state, groups = optimizer_sd.get("state", {}), optimizer_sd.get("param_groups", [])
+    if any(not isinstance(slot, int) or not 0 <= slot < len(names) for slot in state):
+        _refuse("optimizer state slot outside param_names", "names and state disagree")
+    if sorted(int(s) for group in groups for s in group.get("params", [])) != list(
+        range(len(names))
+    ):
+        _refuse("param_groups do not partition param_names", "rebuild the names")
+    scalars: dict[str, dict[str, Any]] = {}
+    claimed: dict[str, int] = {}
+    for slot, name in enumerate(names):
+        for key in sorted(state.get(slot, {})):
+            entry_id = f"opt:{name}:{key}"
+            if entry_id in claimed:
+                _refuse(f"slots {claimed[entry_id]} and {slot} share {entry_id!r}", "rename one")
+            claimed[entry_id] = slot
+            value = state[slot][key]
+            if isinstance(value, torch.Tensor):
+                raw.append((entry_id, value))
+            elif value is None or isinstance(value, _PLAIN_SCALARS):
+                scalars.setdefault(name, {})[key] = value
+            else:
+                _refuse(f"optimizer state {name!r}:{key!r}: {type(value).__name__}", "no dicts")
+
+    groups_meta: list[dict[str, Any]] = []
+    for index, group in enumerate(groups):
+        record: dict[str, Any] = {}
+        for key, value in group.items():
+            if key == "params":
+                record["params"] = [names[int(slot)] for slot in value]
+            elif isinstance(value, torch.Tensor):
+                raw.append((f"grp:{index}:{key}", value))
+            else:
+                record[key] = _plain(value)
+        groups_meta.append(record)
+
+    clip_meta: dict[str, Any] | None = None
+    if clip is not None:
+        averages = clip.get("average")
+        clip_meta = {k: _plain(v) for k, v in clip.items() if k != "average"}
+        if averages is not None:
+            clipped = list(clip_names or ())
+            if (
+                len(clipped) != len(averages)
+                or len(set(clipped)) != len(clipped)
+                or any(n not in model_sd for n in clipped)
+            ):
+                _refuse("gradient clip averages need unique model names", "pass clip_names")
+            raw.extend(
+                (f"clip:{name}", v)
+                for name, v in zip(clipped, averages, strict=True)
+                if v is not None
+            )
+            clip_meta["average_none"] = [v is None for v in averages]
+
+    entries: list[dict[str, Any]] = []
+    source: list[torch.Tensor] = []
+    aliases: dict[tuple[Any, ...], int] = {}
+    storages: dict[tuple[str, int], tuple[str, list[int]]] = {}
+    for entry_id, tensor in raw:
+        alias = (
+            None if tensor.numel() == 0 else _storage(tensor),
+            int(tensor.storage_offset()),
+            tuple(tensor.shape),
+            tuple(tensor.stride()),
+            str(tensor.dtype),
+        )
+        if alias in aliases:
+            entries[aliases[alias]]["targets"].append(entry_id)
+            continue
+        aliases[alias] = len(entries)
+        key = ""
+        if tensor.numel():
+            key, group = storages.setdefault(_storage(tensor), (f"s{len(storages)}", []))
+            group.append(len(entries))
+        entries.append(
+            {
+                "id": entry_id,
+                "targets": [entry_id],
+                "dtype": str(tensor.dtype),
+                "shape": list(tensor.shape),
+                "bytes": tensor.nbytes,
+                "sha256": "",
+                "storage_key": key,
+                "storage_offset": int(tensor.storage_offset()),
+                "clone": False,
+            }
+        )
+        source.append(tensor)
+
+    packed: list[list[int]] = []
+    current: list[int] = []
+    charged = 0
+    for index, entry in enumerate(entries):
+        charge = entry["bytes"] + _ENTRY_RESERVE
+        if current and _PART_RESERVE + charged + charge > budget_bytes:
+            packed.append(current)
+            current, charged = [], 0
+        current.append(index)
+        charged += charge
+    if current:
+        packed.append(current)
+
+    part_of = {index: part for part, indexes in enumerate(packed) for index in indexes}
+    for _, indexes in storages.values():
+        storage_bytes = source[indexes[0]].untyped_storage().nbytes()
+        covered = sum(source[index].nbytes for index in indexes) >= storage_bytes
+        clone = len({part_of[index] for index in indexes}) > 1 or not covered
+        for index in indexes:
+            entries[index]["clone"] = clone
+
+    def part(index: int, indexes: list[int]) -> dict[str, Any]:
+        charge = _PART_RESERVE + sum(entries[i]["bytes"] + _ENTRY_RESERVE for i in indexes)
+        return {
+            "file": f"part-{index:03d}.pt",
+            "artifact_sha256": None,
+            "bytes": None,
+            "oversize": charge > budget_bytes,
+            "entries": [entries[i] for i in indexes],
+        }
+
+    parts = tuple(part(index, indexes) for index, indexes in enumerate(packed))
+    plain = _plain(dict(config))
+    optimizer_extra = {k: v for k, v in optimizer_sd.items() if k not in ("state", "param_groups")}
+    meta: dict[str, Any] = dict(
+        version=PAYLOAD_VERSION,
+        step=step,
+        config=plain,
+        corpus=payload.get("corpus"),
+        code=payload.get("code"),
+        structure=payload.get("structure"),
+        param_names=names,
+        optimizer_param_groups=groups_meta,
+        optimizer_scalars=scalars,
+        optimizer_extra=_plain(optimizer_extra),
+        rng=payload.get("rng"),
+        average_meta=average_meta,
+        clip_meta=clip_meta,
+        model_scalars=model_scalars,
+    )
+    manifest = Manifest(
+        step,
+        config_sha256(plain),
+        {"file": _META_FILE, "artifact_sha256": None, "bytes": None},
+        parts,
+        payload.get("code"),
+        payload.get("corpus"),
+    )
+    return ShardPlan(meta=meta, manifest=manifest)
 
 
 def save(
