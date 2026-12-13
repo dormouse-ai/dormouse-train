@@ -174,7 +174,10 @@ def test_a_captured_replay_rebuilds_the_four_bit_pack_for_each_batch() -> None:
 
     lowbit_mm.set_mode("fp4")
     try:
-        config = dataclasses.replace(HYBRID, weight_qat="ternary_native")
+        #: lowbit_mode must ride the config: DormouseModel.__init__ resets the
+        #: process-global mode from config.lowbit_mode (model.py:60), so a
+        #: set_mode("fp4") before _pair is overwritten to "off" by construction.
+        config = dataclasses.replace(HYBRID, weight_qat="ternary_native", lowbit_mode="fp4")
         eager_model, eager_optimizer = _pair(21, config)
         graph_model, graph_optimizer = _pair(21, config)
         graph = GraphStep(

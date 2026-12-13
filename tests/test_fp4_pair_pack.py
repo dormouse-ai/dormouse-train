@@ -207,8 +207,11 @@ def test_a_ragged_window_matches_the_aligned_reference() -> None:
     grad = torch.zeros((704, n), device="cuda", dtype=torch.bfloat16)
     grad[:m] = 1.0
     want = _input_grad(module, x_ref, shadow, grad)
+    assert shadow.grad is not None
+    want_dw = shadow.grad.clone()
 
     module.__dict__.pop("_fp4_shift", None)
+    shadow.grad = None
     lowbit_mm.take_stats()
     x_ragged = x[:m].detach().clone().requires_grad_(True)
     got = _input_grad(module, x_ragged, shadow)
@@ -216,11 +219,18 @@ def test_a_ragged_window_matches_the_aligned_reference() -> None:
 
     assert got.shape == (m, k)
     assert torch.equal(got, want[:m]), "the padded rows changed the ragged result"
+    assert shadow.grad is not None and torch.equal(shadow.grad, want_dw), (
+        "the padded rows changed the ragged weight gradient"
+    )
     assert stats.get("bwd_pad") == 1, stats
     assert stats.get("bwd_dx_fp4") == 1, stats
-    #: The transposed pack needs M on 64 too; a padded window takes the dense dw arm.
-    assert stats.get("bwd_dw_fp4", 0) == 0, stats
-    assert stats.get("bwd_dw_dense") == 1, stats
+    #: Padding precedes the dw arm (lowbit_mm.py:414-434): the padded M (704) is on
+    #: 64, so dw takes the fp4 pack arm on the padded operand. The zero rows add
+    #: nothing to either product (scales are row-group maxes; zeros raise none),
+    #: proven by the bitwise dx and dw equalities above, so the old dense-dw
+    #: expectation was stale, not the code.
+    assert stats.get("bwd_dw_fp4") == 1, stats
+    assert stats.get("bwd_dw_dense", 0) == 0, stats
 
 
 @needs_cuda

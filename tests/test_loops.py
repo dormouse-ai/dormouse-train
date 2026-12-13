@@ -408,10 +408,20 @@ def test_the_scan_still_runs_the_tail() -> None:
         delta_experts=4,
         delta_rank=8,
     )
+    #: Seeded: unseeded this flaked 5/30 seeds (see atol below), because the
+    #: pre-norm stream scale varies with init. Seed 7's worst deviation is
+    #: 9.9e-5 measured.
+    torch.manual_seed(7)
     model = DormouseModel(config)
     model.train()
     x = torch.randint(0, 256, (2, 64))
     hidden = model._hidden(x)
     per_row = hidden.pow(2).mean(-1)
-    assert torch.allclose(per_row, torch.ones_like(per_row), atol=1e-4)
+    #: The final RMSNorm (eps=1e-6, block.py:31) leaves per-row mean-square
+    #: v/(v+eps), not exactly 1: deviation eps/(v+eps). Measured over 30 seeds
+    #: on this config: worst 1.2e-4 (pre-norm v~0.0085). atol=5e-4 is 4x that
+    #: worst case, while a skipped tail leaves per_row=v~0.01, i.e. ~0.99 from
+    #: 1, so the tail signal still separates by ~2000x. The old atol=1e-4 sat
+    #: inside the eps deviation and flaked on seed alone.
+    assert torch.allclose(per_row, torch.ones_like(per_row), atol=5e-4)
     assert len(model._aux) == 1, "the delta experts' balance term is missing"

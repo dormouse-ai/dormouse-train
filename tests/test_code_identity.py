@@ -11,6 +11,7 @@ resume recomputed from the resumed weights.
 from __future__ import annotations
 
 import dataclasses
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -86,7 +87,13 @@ def test_a_run_writes_code_identity_as_the_second_record(tmp_path: Path) -> None
     assert [record["kind"] for record in records[:2]] == ["start", "code_identity"]
     record = records[1]
     assert len(record["tree"]["sha256"]) == 64
-    assert record["git"]["head"]
+    #: In a git checkout the head is that checkout's HEAD; in an exported tree
+    #: (git archive, no .git) code_identity records "" by design (code_identity.py:176).
+    root = Path(__file__).resolve().parents[1]
+    git_head = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    assert record["git"]["head"] == git_head
     for name in ("dormouse_train", "dormouse_core", "dormouse_kernels"):
         assert Path(record["imports"][name]).is_dir(), name
     assert len(record["config"]["canonical_sha256"]) == 64

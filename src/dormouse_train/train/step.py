@@ -50,6 +50,19 @@ from .gradclip import PerParamClip
 __all__ = ["StepResult", "train_step"]
 
 
+def _grads_finite(grads: list[torch.Tensor]) -> torch.Tensor:
+    """One bool scalar: every gradient element finite, via 0-d per-parameter flags.
+
+    Restored from 81b3dbf^, where the M1 zero-sync rewrite inlined this into
+    train_step and dropped the name test_lsh_ffn.py pins. No module state:
+    a stacked flag tensor is built fresh per call, so a changing grad set
+    (sparse MoE) accumulates nothing.
+    """
+    if not grads:
+        return torch.ones((), dtype=torch.bool, device="cpu")
+    return torch.stack([torch.isfinite(grad).all() for grad in grads]).all()
+
+
 def _scrub(grads: list[torch.Tensor], mask: torch.Tensor) -> None:
     """Zero non-finite gradients, then scale by the finite mask, in place.
 
@@ -206,11 +219,7 @@ def train_step(
     else:
         # Stack only 0-d flags: a full bool mask per parameter would cost a
         # byte per gradient element and eat the optimizer's fp32 margin.
-        grad_ok = (
-            torch.stack([torch.isfinite(grad).all() for grad in grads]).all()
-            if grads
-            else torch.ones((), dtype=torch.bool, device=device)
-        )
+        grad_ok = _grads_finite(grads) if grads else torch.ones((), dtype=torch.bool, device=device)
         finite_mask = (torch.isfinite(loss_sum) & grad_ok).to(loss_sum.dtype)
     bad_steps = (finite_mask == 0.0).to(torch.int64)
 

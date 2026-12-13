@@ -149,6 +149,16 @@ KNOWN_MEASURED = {
     "399,998,976": "research/BENCHMARKS.md",
 }
 
+#: Comma-grouped counts that are not parameter counts at all, in
+#: research/REPO-STRUCTURE.md (the only file scanned that carries them):
+#: "1,021,212" is libavcodec's line count in the FFmpeg row (:100), and
+#: "7,409,664" is bytes/token (:137; 2,503.9 tok/s x 7,409,664 B = 18.55 GB/s,
+#: the identity stated in that sentence). Neither describes a dormouse model.
+KNOWN_NONPARAM = {
+    "1,021,212": "research/REPO-STRUCTURE.md",
+    "7,409,664": "research/REPO-STRUCTURE.md",
+}
+
 #: The retired hand formula and one number that only existed inside it.
 KNOWN_STALE = {
     "138,412,032": "the retired hand formula (one FFN per block, a 25M dense table); "
@@ -164,6 +174,11 @@ def test_no_hand_written_parameter_count() -> None:
         path = ROOT / source
         assert path.exists(), f"{literal}: source {source} does not exist"
         assert literal in path.read_text(encoding="utf-8"), f"{literal} is not in {source}"
+    for literal, source in KNOWN_NONPARAM.items():
+        path = ROOT / source
+        assert literal in path.read_text(encoding="utf-8"), (
+            f"{literal}: non-param entry stale, no longer in {source}"
+        )
 
     violations = []
     for folder, pattern in (("configs", "*.toml"), ("research", "*.md")):
@@ -173,7 +188,11 @@ def test_no_hand_written_parameter_count() -> None:
             ):
                 for match in PARAM_LITERAL.finditer(line):
                     literal = match.group(0)
-                    if literal not in KNOWN_MEASURED and literal not in KNOWN_STALE:
+                    if (
+                        literal not in KNOWN_MEASURED
+                        and literal not in KNOWN_STALE
+                        and literal not in KNOWN_NONPARAM
+                    ):
                         violations.append(f"{path.relative_to(ROOT)}:{number}: {literal}")
     assert not violations, "unsourced parameter counts:\n" + "\n".join(violations)
 

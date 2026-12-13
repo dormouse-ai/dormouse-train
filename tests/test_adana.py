@@ -305,8 +305,11 @@ def test_accumulation_matches_one_large_batch() -> None:
     y = torch.randint(1, 256, (8, 8), generator=generator)
     big = train_step(large, large_opt, x, y, clip=math.inf)
     small = train_step(micro, micro_opt, x.view(4, 2, 8), y.view(4, 2, 8), clip=math.inf)
-    assert small.loss == pytest.approx(big.loss, rel=1e-6)
-    assert small.grad_norm == pytest.approx(big.grad_norm, rel=1e-5)
+    #: StepResult loss/grad_norm are 0-d tensors (step.py:11); pytest.approx
+    #: iterates its expected operand, which a 0-d tensor refuses. Convert to
+    #: float first, same tolerance, same comparison (cf. test_graph.py:151).
+    assert float(small.loss) == pytest.approx(float(big.loss), rel=1e-6)
+    assert float(small.grad_norm) == pytest.approx(float(big.grad_norm), rel=1e-5)
     assert small.tokens == big.tokens == 64
     for left, right in zip(micro.parameters(), large.parameters(), strict=True):
         assert torch.allclose(left, right, rtol=1e-5, atol=1e-7)

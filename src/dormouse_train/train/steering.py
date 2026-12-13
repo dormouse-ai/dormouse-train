@@ -104,7 +104,7 @@ class HallucinationSteering:
         source = Path(path)
         if not source.exists():
             raise ValueError(f"calibration file does not exist: {source}")
-        with np.load(source) as arrays:
+        with np.load(source, allow_pickle=False) as arrays:
             missing = {"honest", "hallucinated"} - set(arrays.files)
             if missing:
                 raise ValueError(
