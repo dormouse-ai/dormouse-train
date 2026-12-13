@@ -114,7 +114,6 @@ class KDA(LatentProjections):
             )
         self.gamma = gamma if gamma else min(chunk, GAMMA_WINDOW)
         self.alpha_floor = max(representable_alpha_floor(chunk), backward_alpha_floor(self.gamma))
-        self.scale = head_dim**-0.5
         self.activation = nn.SiLU()
         self.conv = nn.Conv1d(  # depthwise, left-padded, on packed q|k|v width
             self.packed,
@@ -270,6 +269,15 @@ class KDA(LatentProjections):
         state0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Batched chunk form; only the state carry is sequential."""
+        batch, heads, _, _ = q.shape
+        tile = self.gamma
+        if q.shape[2] % tile:
+            raise LoudError(
+                f"a {q.shape[2]}-token forward does not tile chunk={tile}: "
+                f"{q.shape[2] % tile} tokens are left over",
+                f"pad the window to a multiple of {tile}, or build KDA with a "
+                "chunk that divides it",
+            )
         if (
             state0 is None
             and fla_requested()
@@ -282,15 +290,6 @@ class KDA(LatentProjections):
             return _chunk_kda_fla(q, k, v, alpha, beta, chunk=self.chunk)
         if state0 is not None and fla_requested() and q.is_cuda and counters is not None:
             counters.count("kda_eager_for_state", q.shape[0] * q.shape[2])
-        batch, heads, _, _ = q.shape
-        tile = self.gamma
-        if q.shape[2] % tile:
-            raise LoudError(
-                f"a {q.shape[2]}-token forward does not tile chunk={tile}: "
-                f"{q.shape[2] % tile} tokens are left over",
-                f"pad the window to a multiple of {tile}, or build KDA with a "
-                "chunk that divides it",
-            )
         count = q.shape[2] // tile
 
         def split(t: torch.Tensor) -> torch.Tensor:

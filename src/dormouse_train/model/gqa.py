@@ -190,6 +190,11 @@ class GQA(nn.Module):
     def project_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Rotated keys and values `[batch, n_kv_heads, seq, head_dim]` for sharing."""
         batch, seq, _ = x.shape
+        if seq > self.max_seq:
+            raise LoudError(
+                f"a {seq}-token forward exceeds max_seq={self.max_seq}",
+                f"train on <= {self.max_seq} tokens, or rebuild with a longer window",
+            )
         k = self.k_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
         v = self.v_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
         if not self.rope:
@@ -222,6 +227,25 @@ class GQA(nn.Module):
                 f"cached KV batch={k.shape[0]} does not match queries batch={batch}",
                 "share KV only inside one sequence batch",
             )
+        if (
+            k.ndim != 4
+            or v.ndim != 4
+            or k.shape != v.shape
+            or k.shape[1] != self.n_kv_heads
+            or k.shape[-1] != self.head_dim
+        ):
+            raise LoudError(
+                f"cached KV shapes k={tuple(k.shape)} v={tuple(v.shape)} do not match "
+                f"n_kv_heads={self.n_kv_heads}, head_dim={self.head_dim}",
+                "share KV projected by this layer's project_kv",
+            )
+        if positions.numel():
+            lo, hi = int(positions.min()), int(positions.max())
+            if lo < 0 or hi >= self.max_seq:
+                raise LoudError(
+                    f"positions out of range: min={lo}, max={hi} for max_seq={self.max_seq}",
+                    f"keep every position in [0, {self.max_seq})",
+                )
         q = self.q_proj(x).view(batch, seq, self.n_heads, self.head_dim).transpose(1, 2)
         if self.rope:
             cos, sin = self._slice(x.dtype, seq, positions)
