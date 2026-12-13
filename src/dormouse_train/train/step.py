@@ -30,6 +30,14 @@ because the scrub is the identity there. What must never happen is a
 non-finite value reaching a parameter or a moment. Note the graph arm's
 result tensors alias its static buffers (see graph.py); the eager tensors
 here are fresh.
+
+DISTRIBUTED ARM (`dist` passed, world>1): the order is the one dist.py
+documents -- capture the local finite verdict (pre-scrub, pre-cap), scrub
+locally, allreduce-mean the flat grad buffer, cap, then MIN-reduce the
+verdict so inf/NaN on ANY rank zeroes the whole step on every rank. The
+mask decisions stay on device; the pre-sync scrub is what keeps one
+rank's NaN out of every rank's mean. World=1 (`dist=None`) is the old
+path, bit for bit.
 """
 
 from __future__ import annotations
@@ -45,6 +53,7 @@ from ..model import hbit, lowbit_mm, quant
 from ..model.model import DormouseModel
 from ..model.quant import take_ste_backward
 from ..optim.eightbit import take_8bit_steps
+from .dist import GradSync
 from .gradclip import PerParamClip
 
 __all__ = ["StepResult", "train_step"]
@@ -99,6 +108,7 @@ def train_step(
     counters: Counters | None = None,
     sync_checks: bool = False,
     param_clip: PerParamClip | None = None,
+    dist: GradSync | None = None,
 ) -> StepResult:
     """One optimizer step on `x`/`y`, shaped `[batch, seq]` or `[accum, batch, seq]`.
 
@@ -117,6 +127,11 @@ def train_step(
         raise LoudError(
             f"clip={clip} scales every gradient to zero",
             "use the loss-unit ceiling (1.0 in this recipe) or math.inf for none",
+        )
+    if sync_checks and dist is not None and dist.enabled:
+        raise LoudError(
+            "sync_checks is the bench's per-parameter host-read arm and cannot run distributed",
+            "drop sync_checks at world>1; the device finite mask is the production path",
         )
     if x.ndim == 2:
         x = x.unsqueeze(0)
@@ -196,6 +211,18 @@ def train_step(
         counters.count("nan_check")
 
     grads = [p.grad for p in model.parameters() if p.grad is not None]
+    syncing = dist is not None and dist.enabled
+    local_ok: torch.Tensor | None = None
+    if syncing:
+        #: Flag-first order (dist.py docstring): the verdict is captured before
+        #: the scrub destroys the inf/NaN evidence and before the cap rescues a
+        #: parameter; the scrub itself runs before the mean so one rank's NaN
+        #: cannot poison every rank's average.
+        assert dist is not None
+        local_ok = torch.isfinite(loss_sum) & _grads_finite(grads)
+        for grad in grads:
+            torch.nan_to_num_(grad, nan=0.0, posinf=0.0, neginf=0.0)
+        dist.sync_()
     # F1 Option A: cap FIRST. A seeded cap zeroes an inf/NaN gradient for
     # that parameter only, so the mask below sees the rescued step; an
     # unseeded (first-step) cap only measures, so a first-step inf still
@@ -216,6 +243,10 @@ def train_step(
         finite_mask = torch.full(
             (), 1.0 if finite_host else 0.0, dtype=loss_sum.dtype, device=device
         )
+    elif syncing:
+        assert dist is not None and local_ok is not None
+        #: Rank-uniform decision: any rank's bad verdict zeroes the step everywhere.
+        finite_mask = (local_ok & dist.sync_min_flag(local_ok)).to(loss_sum.dtype)
     else:
         # Stack only 0-d flags: a full bool mask per parameter would cost a
         # byte per gradient element and eat the optimizer's fp32 margin.

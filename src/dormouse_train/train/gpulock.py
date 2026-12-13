@@ -15,6 +15,10 @@ it, a dead process releases it, and no unlink can detach it.
 
 Tests and short CPU arms set `DORMOUSE_ALLOW_SHARED=1`; a run that shares on purpose says
 so.
+
+One card, one file: a multi-rank launch has one card per rank, so `claim` takes the
+probed device key and claims `~/.dormouse-gpu-holder.<key>` for that rank. Without a
+key (world=1, tests, tools) the base file is used, exactly as before.
 """
 
 from __future__ import annotations
@@ -25,12 +29,16 @@ import os
 import time
 from pathlib import Path
 
+from dormouse_core.errors import LoudError
+
 __all__ = ["CLAIM", "claim", "release"]
 
 CLAIM = Path(os.environ.get("DORMOUSE_GPU_CLAIM", "~/.dormouse-gpu-holder")).expanduser()
 
 #: The descriptor whose lock makes this process the owner; None when it owns nothing.
 _HELD: int | None = None
+#: The device key that descriptor was claimed for; a second, different key is a bug.
+_HELD_KEY: str | None = None
 
 
 def _record(fd: int) -> str:
@@ -101,31 +109,51 @@ def _owner_note(record: str) -> str:
     return note
 
 
-def _refusal(record: str) -> str:
+def _claim_path(device_key: str | None) -> Path:
+    """The claim file for one card: the base path, suffixed by the device key when known."""
+    if not device_key:
+        return CLAIM
+    return CLAIM.with_name(f"{CLAIM.name}.{device_key}")
+
+
+def _refusal(record: str, path: Path) -> str:
     return (
         f"the card is held by {_owner_note(record)}: one card runs one training job, and "
         f"sharing it costs about twenty percent of the first run's throughput. Stop that "
-        f"process; if it is not a trainer, delete {CLAIM} (the timestamp says when the "
+        f"process; if it is not a trainer, delete {path} (the timestamp says when the "
         f"claim was written and a claim older than its holder's process is stale); or set "
         f"DORMOUSE_ALLOW_SHARED=1 to share deliberately."
     )
 
 
-def claim(out_dir: str | Path) -> None:
+def claim(out_dir: str | Path, device_key: str | None = None) -> None:
     """Record this process as the card's owner, or refuse.
 
-    A claim from a dead process is taken over silently: the kernel drops its lock when
-    the process exits, so a crash must not wedge the next run. A live lock is a refusal
-    with the owner's pid, so the message says who to stop rather than "busy".
+    `device_key` names the card (a driver UUID, or the hostname fallback). Each
+    rank of a multi-rank launch claims its own card's file; omitting the key keeps
+    the single base file that world=1 runs, tests and tools use. A claim from a
+    dead process is taken over silently: the kernel drops its lock when the
+    process exits, so a crash must not wedge the next run. A live lock is a
+    refusal with the owner's pid, so the message says who to stop rather than
+    "busy".
     """
-    global _HELD
+    global _HELD, _HELD_KEY
     if os.environ.get("DORMOUSE_ALLOW_SHARED") == "1":
         return
     if _HELD is not None:
         #: Already ours: a second flock on another descriptor would block against the
-        #: first and the process would refuse itself.
+        #: first and the process would refuse itself. A *different* key means the
+        #: caller thinks it owns two cards; refuse rather than silently drop one.
+        if device_key != _HELD_KEY:
+            raise LoudError(
+                f"this process already holds the claim for device {_HELD_KEY!r}, "
+                f"asked for {device_key!r}",
+                "one training process owns exactly one card; split the ranks"
+                " into separate processes",
+            )
         return
-    fd = os.open(CLAIM, os.O_CREAT | os.O_RDWR, 0o644)
+    path = _claim_path(device_key)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -133,7 +161,7 @@ def claim(out_dir: str | Path) -> None:
         #: was taken, so an empty read here means that process is mid-write, not stale.
         record = _record(fd)
         os.close(fd)
-        raise RuntimeError(_refusal(record)) from None
+        raise RuntimeError(_refusal(record, path)) from None
     except BaseException:
         os.close(fd)
         raise
@@ -149,6 +177,7 @@ def claim(out_dir: str | Path) -> None:
         os.close(fd)
         raise
     _HELD = fd
+    _HELD_KEY = device_key
     atexit.register(release)
 
 
@@ -159,10 +188,11 @@ def release() -> None:
     the old inode lets the waiter and a third process each own a different file at the
     same path.
     """
-    global _HELD
+    global _HELD, _HELD_KEY
     if _HELD is None:
         return
     fd, _HELD = _HELD, None
+    _HELD_KEY = None
     try:
         # ponytail: the truncate happens before LOCK_UN, so a claimant that loses the
         # lock in that window is refused with "the claim names no pid". That is

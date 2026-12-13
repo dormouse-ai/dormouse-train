@@ -38,6 +38,7 @@ from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
 from .checkpoint import FILENAME, corpus_stamp, load, rng_state, save, warm_start
 from .code_identity import code_identity
+from .dist import GradSync, Topology, probe_topology, refuse_graph_distributed, resolve_topology
 from .ema import WeightAverage
 from .gate import BaseGate
 from .gradclip import PerParamClip
@@ -81,6 +82,26 @@ def _graph_optimizer(
     )
 
 
+class _RankJournal(Journal):
+    """Rank>0's no-op journal: rank0 owns the canonical `run.jsonl` (WAVE2-DDP B6).
+
+    Same write/begin/flush/close surface the loop and the gate already call, so
+    no write site branches on rank; nothing reaches the file from here.
+    """
+
+    def write(self, kind: str, **fields: Any) -> dict[str, Any]:
+        return {}
+
+    def begin(self, *, flush_every: int = 50) -> Journal:
+        return self
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
 class Trainer:
     """Owns the model, the optimizer, the journal and the loop for one run."""
 
@@ -122,9 +143,28 @@ class Trainer:
         #: string is the same "pick one" the CLI parser normalizes to None.
         if device == "":
             device = None
+        topology = resolve_topology()
+        if topology.world_size > 1:
+            #: torchrun's LOCAL_RANK owns the card on a multi-rank launch; an
+            #: explicit conflicting device would silently put two ranks on one.
+            requested = "" if device is None else str(device)
+            if requested not in ("", "cuda", f"cuda:{topology.local_rank}"):
+                raise LoudError(
+                    f"device {requested} conflicts with LOCAL_RANK={topology.local_rank}",
+                    "let the launch pick the device, or pass cuda:<LOCAL_RANK>",
+                )
+            #: Probe before the claim: it resolves the per-card key and pins the
+            #: CUDA device (set_device) for this rank.
+            topology = probe_topology(topology)
+            device = str(topology.device)
         resolved = str(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         if resolved.startswith("cuda"):
-            _claim(config.train.out)
+            _claim(
+                config.train.out,
+                #: World=1 keeps the base claim file every existing run and
+                #: preflight read; a multi-rank launch claims one file per card.
+                device_key=topology.device_key if topology.world_size > 1 else None,
+            )
         #: The held-out split's own bytes per token, not the training stream's: they
         #: differ by 3.3% on the 100M mix, which is 3.3% on every reported BPB.
         self.heldout_bytes = heldout_bytes_per_token(
@@ -134,6 +174,10 @@ class Trainer:
             self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         else:
             self.device = torch.device(device)
+        #: The launch shape the step path reads: world=1 is a plain singleton.
+        self.topology = (
+            topology if topology.world_size > 1 else Topology(1, 0, 0, self.device, "none")
+        )
         self.steps = steps
         self.resume = resume
         self.init_from = init_from
@@ -148,6 +192,8 @@ class Trainer:
         self.optimizer: torch.optim.Optimizer | None = None
         self.clip: PerParamClip | None = None
         self.average: WeightAverage | None = None
+        #: The flat grad sync of a multi-rank launch; None at world=1.
+        self.grad_sync: GradSync | None = None
         self.initial: Path | None = None
         #: The journal of the running loop, so `run` can close its lifetime
         #: handle on every exit path (normal end, stop, exception).
@@ -207,7 +253,7 @@ class Trainer:
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
             warm_start(model, load(initial, allow_code_drift=self.allow_code_drift).model)
-            model.checkpoint_id = str(initial)  # type: ignore[assignment]
+            model.checkpoint_id = str(initial)
         if config.train.grad_checkpoint:
             #: A checkpointed block rebuilds its forward graph in the backward. A cached
             #: ternary code is a tensor the first forward built and the recompute would
@@ -250,6 +296,18 @@ class Trainer:
             if config.train.weight_average > 0.0
             else None
         )
+        #: One flat fp32 buffer for every trainable grad (ternary scales included)
+        #: and the rank-uniform MIN flag; world=1 keeps the old path untouched.
+        self.grad_sync = (
+            GradSync(
+                list(model.parameters()),
+                enabled=True,
+                world=self.topology.world_size,
+                device=self.device,
+            )
+            if self.topology.world_size > 1
+            else None
+        )
         self.model = model
         self.optimizer = optimizer
         self.clip = clip
@@ -290,7 +348,10 @@ class Trainer:
             )
         out = config.train.out
         out.mkdir(parents=True, exist_ok=True)
-        journal = Journal.open(out / "run.jsonl")
+        rank0 = self.topology.rank == 0
+        #: Rank0 owns the canonical journal (WAVE2-DDP B6); rank>0 writes through
+        #: a no-op shim so the write sites below stay rank-blind.
+        journal = Journal.open(out / "run.jsonl") if rank0 else _RankJournal(path=out / "run.jsonl")
         self._journal = journal
         if self.device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(self.device)
@@ -312,6 +373,9 @@ class Trainer:
                 f"cuda_graph captures one micro-batch, got accum={config.train.accum}",
                 "run the graph arm with accum=1 or train without cuda_graph",
             )
+        #: Manual grad sync sits between replay and optimizer; a replay runs kernels
+        #: only, so the collective could never fire (WAVE2-DDP B4).
+        refuse_graph_distributed(self.topology.world_size, cuda_graph=config.train.cuda_graph)
         model, optimizer, clip, average, engine = self.build(total)
         initial = self.initial
         if model.selfcost is not None:
@@ -335,9 +399,12 @@ class Trainer:
         checkpoint_path = out / FILENAME
         preflight(out, resume=self.resume, init_from=self.init_from)
         if self.resume:
-            start, journal = restore(
+            start, loaded = restore(
                 checkpoint_path,
-                out / "run.jsonl",
+                #: rank>0 never writes the canonical journal: truncate_journal appends
+                #: its resume marker and restore reopens the file. A path that never
+                #: exists makes both no-ops (checkpoint.py checks existence first).
+                out / "run.jsonl" if rank0 else out / f".rank{self.topology.rank}.jsonl",
                 model=model,
                 optimizer=optimizer,
                 average=average,
@@ -349,6 +416,8 @@ class Trainer:
                 allow_code_drift=self.allow_code_drift,
                 allow_row_cap_drift=self.allow_row_cap_drift,
             )
+            if rank0:
+                journal = loaded
             self._journal = journal
         #: One buffered handle for the whole run, opened only after a resume
         #: has settled which journal object is live (restore may reopen it).
@@ -437,6 +506,8 @@ class Trainer:
             steps=total,
             start_step=start,
             device=str(self.device),
+            world_size=self.topology.world_size,
+            rank=self.topology.rank,
             optimizer=config.train.optimizer,
             optimizer_engine=engine,
             lowbit_mode=config.model.lowbit_mode,
@@ -478,6 +549,7 @@ class Trainer:
                 counters=counters,
                 param_clip=clip,
                 body_only=config.train.optimizer == "adamw8bit",
+                distributed=self.topology.world_size > 1,
             )
 
         sft = config.data.kind == "sft"
@@ -533,18 +605,22 @@ class Trainer:
             #: the process loses the run. `stop_at.py` waits fifteen minutes for it.
             if self.stop.set:
                 _journal_call(journal, "flush")
-                saved = save(
-                    checkpoint_path,
-                    model=model,
-                    optimizer=optimizer,
-                    step=step,
-                    config=config,
-                    corpus=corpus,
-                    code=getattr(self, "code", None),
-                    average=(average.state() if average is not None and average.updates else None),
-                    clip=(clip.state() if clip is not None else None),
-                    rng=rng_state(),
-                )
+                saved: Path | None = None
+                if rank0:
+                    saved = save(
+                        checkpoint_path,
+                        model=model,
+                        optimizer=optimizer,
+                        step=step,
+                        config=config,
+                        corpus=corpus,
+                        code=getattr(self, "code", None),
+                        average=(
+                            average.state() if average is not None and average.updates else None
+                        ),
+                        clip=(clip.state() if clip is not None else None),
+                        rng=rng_state(),
+                    )
                 journal.write("stop", step=step, signal=self.stop.name(), saved=bool(saved))
                 return
             if config.model.loop_depth_sampling:
@@ -637,6 +713,7 @@ class Trainer:
                     mask=None if mask is None else mask.to(self.device),
                     counters=counters,
                     param_clip=clip,
+                    dist=self.grad_sync,
                 )
             #: FlipOpt reports its own step: the code flips are not visible in loss or
             #: gradient norm, and a frozen model looks exactly like a converging one.
@@ -721,8 +798,8 @@ class Trainer:
                     values = torch.stack(
                         [loss_t.double(), norm_t.double(), bad_total.double()]
                     ).tolist()
-                    boundary_loss, boundary_norm = float(values[0]), float(values[1])
-                    nan_delta = round(float(values[2]))
+                    boundary_loss, boundary_norm = values[0], values[1]
+                    nan_delta = round(values[2])
                     if nan_delta:
                         counters.count("nan_guard", nan_delta)
                     pending_bad.clear()
@@ -962,27 +1039,30 @@ class Trainer:
                 #: The journal reaches this step before the checkpoint does,
                 #: so a resume never replays a step the journal lacks.
                 _journal_call(journal, "flush")
-                save(
-                    checkpoint_path,
-                    model=model,
-                    optimizer=optimizer,
-                    step=done,
-                    config=config,
-                    corpus=corpus,
-                    code=getattr(self, "code", None),
-                    average=(average.state() if average is not None and average.updates else None),
-                    clip=(clip.state() if clip is not None else None),
-                    rng=rng_state(),
-                    #: One file is all a resume needs; a pass curve at intermediate steps
-                    #: needs the artifact, not the final weights. Env-gated so an ordinary
-                    #: run pays no disk for copies nobody measured. The save writes it
-                    #: under its own lock, so a copy can never hold another save's step.
-                    copy_to=(
-                        out / f"ckpt_step{done}.pt"
-                        if os.environ.get("DORMOUSE_CKPT_COPY", "")
-                        else None
-                    ),
-                )
+                if rank0:
+                    save(
+                        checkpoint_path,
+                        model=model,
+                        optimizer=optimizer,
+                        step=done,
+                        config=config,
+                        corpus=corpus,
+                        code=getattr(self, "code", None),
+                        average=(
+                            average.state() if average is not None and average.updates else None
+                        ),
+                        clip=(clip.state() if clip is not None else None),
+                        rng=rng_state(),
+                        #: One file is all a resume needs; a pass curve at intermediate steps
+                        #: needs the artifact, not the final weights. Env-gated so an ordinary
+                        #: run pays no disk for copies nobody measured. The save writes it
+                        #: under its own lock, so a copy can never hold another save's step.
+                        copy_to=(
+                            out / f"ckpt_step{done}.pt"
+                            if os.environ.get("DORMOUSE_CKPT_COPY", "")
+                            else None
+                        ),
+                    )
         body = sum(
             parameter.numel()
             for name, parameter in model.named_parameters()
