@@ -32,13 +32,14 @@ writes the gradient buffers the eager step then reads.
 from __future__ import annotations
 
 import contextlib
+import math
 from typing import Any
 
 import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 
-from ..model import fused, lowbit_mm, quant
+from ..model import fused, hbit, lowbit_mm, quant
 from ..model.kda import KDA
 from ..model.model import DormouseModel
 from ..optim.eightbit import AdamW8Bit, take_8bit_steps
@@ -145,32 +146,54 @@ class GraphStep:
         body_only: bool = False,
     ) -> None:
         """Warm up, capture, and put the model and optimizer back where they were."""
-        self.body_only = body_only
-        lr = optimizer.param_groups[0]["lr"]
-        if body_only:
-            # The eager step after the replay reads a Python rate.
-            self.lr_tensor = None
-        else:
-            if not isinstance(lr, torch.Tensor):
-                raise LoudError(
-                    f"cuda_graph needs a tensor learning rate, got {type(lr).__name__}",
-                    "build the optimizer with lr=torch.tensor(...) and capturable=True, "
-                    "or use the body-only graph of the 8-bit engine",
-                )
-            if lr.device != device:
-                # A resumed run hands back the host-mapped rate; rebind before capture.
-                lr = lr.to(device)
-                for group in optimizer.param_groups:
-                    group["lr"] = lr
-        if device.type != "cuda":
+        if math.isnan(clip):
             raise LoudError(
-                f"cuda_graph needs a CUDA device, got {device.type}",
-                "turn train.cuda_graph off on CPU, or run on the card",
+                f"clip={clip} is NaN and would poison every scrubbed gradient",
+                "use the loss-unit ceiling (1.0 in this recipe) or math.inf for none",
             )
         if clip <= 0.0:
             raise LoudError(
                 f"clip={clip} scales every gradient to zero",
                 "use the loss-unit ceiling (1.0 in this recipe) or math.inf for none",
+            )
+        self.body_only = body_only
+        lr = optimizer.param_groups[0]["lr"]
+        if body_only:
+            # The eager step after the replay reads a Python rate: a tensor
+            # rate would synchronise there, inside the zero-sync path.
+            if isinstance(lr, torch.Tensor):
+                raise LoudError(
+                    "cuda_graph body_only needs a Python-float learning rate, "
+                    f"got a tensor ({type(lr).__name__})",
+                    "build AdamW8Bit with a float lr for body_only, "
+                    "or drop body_only so the step stays captured",
+                )
+            if not isinstance(optimizer, AdamW8Bit):
+                raise LoudError(
+                    f"cuda_graph body_only needs AdamW8Bit, got {type(optimizer).__name__}",
+                    "use the 8-bit engine with body_only, or the captured "
+                    "optimizer step without it",
+                )
+            self.lr_tensor = None
+        else:
+            for group in optimizer.param_groups:
+                group_lr = group["lr"]
+                if not isinstance(group_lr, torch.Tensor):
+                    raise LoudError(
+                        f"cuda_graph needs a tensor learning rate, got {type(group_lr).__name__}",
+                        "build the optimizer with lr=torch.tensor(...) and "
+                        "capturable=True, or use the body-only graph of the "
+                        "8-bit engine",
+                    )
+                if group_lr.device != device:
+                    # A resumed run hands back the host-mapped rate; rebind
+                    # this group's own tensor before capture (never group 0's).
+                    group["lr"] = group_lr.to(device)
+            lr = optimizer.param_groups[0]["lr"]
+        if device.type != "cuda":
+            raise LoudError(
+                f"cuda_graph needs a CUDA device, got {device.type}",
+                "turn train.cuda_graph off on CPU, or run on the card",
             )
         _refuse(model)
         self.model = model
@@ -181,6 +204,9 @@ class GraphStep:
         self.tokens = batch * seq_len
         if not body_only:
             self.lr_tensor = lr
+            self.lr_tensors = [group["lr"] for group in optimizer.param_groups]
+        else:
+            self.lr_tensors = []
         self.device = device
         self.counters = counters
         self.hooks = hooks or contextlib.nullcontext
@@ -189,6 +215,7 @@ class GraphStep:
             docs = max(seq_len // model.config.seq_len, 1)
             model.prepare_keystore(batch * docs, model.config.seq_len)
         self.ste_per_replay = 0
+        self.rotations_per_replay = 0
         self.lowbit_per_replay: dict[str, int] = {}
         self.lowbit_totals: dict[str, int] = {}
         #: Cumulative bad-loss count reported to the host so far; the device
@@ -300,6 +327,7 @@ class GraphStep:
         torch.cuda.current_stream(self.device).wait_stream(stream)
         torch.cuda.synchronize(self.device)
         take_ste_backward()  # reset: the warmups above ran the same body
+        hbit.take_rotations()  # same reset: warmup rotations are phantom
         lowbit_mm.set_stats(lowbit_mm.enabled())
         if self.body_only:
             assert isinstance(self.optimizer, AdamW8Bit)
@@ -315,6 +343,11 @@ class GraphStep:
                 "before capture, or the replay will read the buffer it captured once",
             )
         self.ste_per_replay = take_ste_backward()
+        # Rotations are a Python-side counter, like ste: measured once here
+        # per captured body (forward issuance, recompute included), then
+        # drained. A replay runs no Python forward, so the global stays at
+        # zero and _report_replay credits this constant instead.
+        self.rotations_per_replay = hbit.take_rotations()
         self.codes_per_replay = self._code_builds
         self.lowbit_per_replay = {
             key: value for key, value in lowbit_mm.take_stats().items() if key != "on"
@@ -344,15 +377,18 @@ class GraphStep:
     def set_lr(self, lr: float) -> None:
         """Write the schedule's value into the tensor the captured step reads.
 
-        A rate of 0 is written as `FLOOR` (see module constant). Body-only:
-        the eager step reads the group's scalar rate, so the group is written.
+        A rate of 0 is written as `FLOOR` (see module constant). Every
+        param group's tensor is filled (groups may hold distinct tensors;
+        the trainer shares one). Body-only: the eager step reads the
+        group's scalar rate, so the group is written.
         """
         if self.body_only:
             for group in self.optimizer.param_groups:
                 group["lr"] = lr
             return
         assert self.lr_tensor is not None
-        self.lr_tensor.fill_(_rate(lr))
+        for tensor in self.lr_tensors or [self.lr_tensor]:
+            tensor.fill_(_rate(lr))
 
     def boundary_values(self) -> tuple[float, float, int]:
         """`(loss, grad_norm, nan_delta)` of the last replay: ONE host read.
@@ -415,6 +451,8 @@ class GraphStep:
         counters.count("nan_check")
         if self.ste_per_replay:
             counters.count("ternary_ste_bwd", self.ste_per_replay)
+        if self.rotations_per_replay:
+            counters.count("hbit_act", self.rotations_per_replay)
         if self.param_clip is not None:
             counters.count("param_clip")
         if self.body_only:
@@ -443,6 +481,15 @@ class GraphStep:
         overwrites: read them through `boundary_values()` at a boundary
         before replaying again if the values must survive.
         """
+        if tuple(x.shape) != (self.batch, self.seq_len) or tuple(y.shape) != (
+            self.batch,
+            self.seq_len,
+        ):
+            raise LoudError(
+                f"cuda_graph step got x shape {tuple(x.shape)}, y shape {tuple(y.shape)}",
+                f"the captured batch is [{self.batch}, {self.seq_len}]; "
+                "copy_ would broadcast the rest silently",
+            )
         self.set_lr(lr)
         self.host_x.copy_(x)
         self.host_y.copy_(y)

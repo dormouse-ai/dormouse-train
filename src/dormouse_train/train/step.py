@@ -34,6 +34,7 @@ here are fresh.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import torch
@@ -94,6 +95,11 @@ def train_step(
     the whole step. `sync_checks=True` is the bench arm the graph comparison
     runs against: one host read per parameter, same loss, never the default.
     """
+    if math.isnan(clip):
+        raise LoudError(
+            f"clip={clip} is NaN and would poison every scrubbed gradient",
+            "use the loss-unit ceiling (1.0 in this recipe) or math.inf for none",
+        )
     if clip <= 0.0:
         raise LoudError(
             f"clip={clip} scales every gradient to zero",
@@ -125,6 +131,21 @@ def train_step(
                 "train_step got an all-zero mask: no supervised tokens",
                 "pass a mask with at least one True, or mask=None",
             )
+        # Per-micro emptiness, read off the stream the total above just
+        # synchronised: ONE tiny D2H copy of `accum` scalars (masked path
+        # only, no new synchronisation point). Refused HERE, before any
+        # backward, with the micro index -- not inside model.loss after
+        # earlier micros already accumulated. Per-micro supervised counts
+        # stay boundary-only: sft_tokens below counts total_mass once, and
+        # model.loss already reads float(supervised) per micro on this
+        # path (outside this file); counting each micro here too would
+        # double-count the same tokens.
+        for micro, mass in enumerate(float(value) for value in masses.cpu()):
+            if mass == 0.0:
+                raise LoudError(
+                    f"train_step micro-batch {micro} selects no supervised tokens (empty mask)",
+                    "pass a mask with at least one True per micro-batch, or drop the micro",
+                )
 
     model.train()
     optimizer.zero_grad(set_to_none=True)
