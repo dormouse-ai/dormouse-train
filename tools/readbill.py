@@ -23,7 +23,7 @@ from dormouse_train.model.model import DormouseModel
 def main() -> None:
     config = replace(load_config(Path("configs/chat_v3.toml")).model, loop_agree_stop=1.0)
     model = DormouseModel(config).to("cuda")
-    state = torch.load("runs/chat_v3/ckpt.pt", map_location="cuda", weights_only=False)
+    state = torch.load("runs/chat_v3/ckpt.pt", map_location="cuda", weights_only=True)
     model.load_state_dict(state["model"])
     model.eval()
     passes = int(config.loop_passes)

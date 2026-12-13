@@ -47,7 +47,7 @@ ROW_BYTES = 200.0
 
 def _corpus_values(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Unique value token rows, their lengths, and their corpus frequency."""
-    data = np.load(path)
+    data = np.load(path, allow_pickle=False)
     tokens = data["value"].astype(np.int64)
     lengths = data["value_len"].astype(np.int64)
     counts: Counter[tuple[int, ...]] = Counter()

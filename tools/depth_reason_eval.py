@@ -23,7 +23,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     out = args.out
-    saved = torch.load(out / "ckpt.pt", map_location="cpu", weights_only=False)
+    saved = torch.load(out / "ckpt.pt", map_location="cpu", weights_only=True)
     model, _ = d.build_model(args.passes, args.tape_cells, args.seed, True)
     model.load_state_dict(saved["model"])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

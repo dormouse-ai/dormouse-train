@@ -483,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
     rng = np.random.default_rng(args.seed + 1)
     start_step = 0
     if args.resume and (out / "ckpt.pt").exists():
-        checkpoint = torch.load(out / "ckpt.pt", map_location=device, weights_only=False)
+        checkpoint = torch.load(out / "ckpt.pt", map_location=device, weights_only=True)
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
         start_step = int(checkpoint["step"]) + 1

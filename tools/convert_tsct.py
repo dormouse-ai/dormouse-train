@@ -39,7 +39,7 @@ def main() -> None:
     args = parser.parse_args()
 
     config = load_config(args.config)
-    source = torch.load(args.src, map_location="cpu", weights_only=False)
+    source = torch.load(args.src, map_location="cpu", weights_only=True)
     dense = source["model"]
 
     model = DormouseModel(config.model)

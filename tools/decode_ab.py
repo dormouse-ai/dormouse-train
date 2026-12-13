@@ -60,7 +60,7 @@ def main() -> None:
     config = replace(load_config(Path("configs/chat_v3.toml")).model, loop_agree_stop=1.0)
     model = DormouseModel(config).to("cuda")
     model.load_state_dict(
-        torch.load("runs/chat_v3/ckpt.pt", map_location="cuda", weights_only=False)["model"]
+        torch.load("runs/chat_v3/ckpt.pt", map_location="cuda", weights_only=True)["model"]
     )
     model.eval()
     for _ in range(2):

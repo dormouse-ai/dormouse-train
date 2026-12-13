@@ -226,7 +226,7 @@ def main() -> None:
     args = parser.parse_args()
 
     config: Config = load_config(args.config)
-    checkpoint = torch.load(args.ckpt, map_location=args.device, weights_only=False)
+    checkpoint = torch.load(args.ckpt, map_location=args.device, weights_only=True)
     state = checkpoint["model"]
     if args.weights == "average" and checkpoint.get("model_average"):
         state = checkpoint["model_average"]["model"]

@@ -311,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--collide", action="store_true")
     args = parser.parse_args(argv)
     device = torch.device(args.device)
-    data = np.load(args.facts)
+    data = np.load(args.facts, allow_pickle=False)
     facts = {key: data[key] for key in data.files}
     order = np.random.default_rng(20261207).permutation(facts["entity"].shape[0])
     cut = int(facts["entity"].shape[0] * (1.0 - EVAL_FRACTION))

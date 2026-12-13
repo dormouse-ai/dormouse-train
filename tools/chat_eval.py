@@ -211,7 +211,7 @@ def main() -> None:
 
     config = load_config(args.config)
     #: The optimizer state makes the checkpoint 4.1 GB; only the weights are needed.
-    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     model = DormouseModel(config.model)
     #: The base checkpoint has no `head.*`; the format head keeps its zero `up`.
     warm_start(model, checkpoint["model"])

@@ -149,17 +149,32 @@ BUGS = [
 ]
 
 
+_BUG_GLOBALS = {
+    "__builtins__": {},
+    "abs": abs,
+    "int": int,
+    "len": len,
+    "max": max,
+    "min": min,
+    "range": range,
+    "round": round,
+    "sorted": sorted,
+    "str": str,
+    "sum": sum,
+}
+
+
 def fix_tasks() -> list[dict]:
     tasks = []
     for i, (correct, buggy, pairs) in enumerate(BUGS, start=1):
         chosen = []
         for x, y in pairs:
             try:
-                good = eval(correct, {"x": x, "y": y})
+                good = eval(correct, {**_BUG_GLOBALS, "x": x, "y": y})
             except Exception:
                 good = None
             try:
-                bad = eval(buggy, {"x": x, "y": y})
+                bad = eval(buggy, {**_BUG_GLOBALS, "x": x, "y": y})
             except Exception:
                 bad = "error"
             if good != bad:

@@ -32,7 +32,7 @@ TOKENS = 32
 def build(config_path: Path, ckpt: Path) -> DormouseModel:
     config = replace(load_config(config_path).model, loop_agree_stop=1.0)
     model = DormouseModel(config).to("cuda")
-    model.load_state_dict(torch.load(ckpt, map_location="cuda", weights_only=False)["model"])
+    model.load_state_dict(torch.load(ckpt, map_location="cuda", weights_only=True)["model"])
     model.eval()
     return model
 

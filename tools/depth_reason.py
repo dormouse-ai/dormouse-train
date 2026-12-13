@@ -505,7 +505,7 @@ def train_one(
     curve: list[dict] = []
     ckpt = out / "ckpt.pt"
     if resume and ckpt.exists():
-        saved = torch.load(ckpt, map_location="cpu", weights_only=False)
+        saved = torch.load(ckpt, map_location="cpu", weights_only=True)
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         start = int(saved["step"])

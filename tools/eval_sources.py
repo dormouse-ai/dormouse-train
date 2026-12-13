@@ -40,7 +40,7 @@ def main() -> None:
     counts = {name: manifest["sources"][name]["heldout"]["tokens"] for name in ORDER}
     stream = np.memmap(config.data.heldout, dtype=np.uint16, mode="r")
 
-    checkpoint = torch.load(args.ckpt, map_location=args.device, weights_only=False)
+    checkpoint = torch.load(args.ckpt, map_location=args.device, weights_only=True)
     model = DormouseModel(config.model).to(args.device)
     model.load_state_dict(checkpoint["model"])
     model.eval()

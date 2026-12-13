@@ -41,7 +41,7 @@ def build(config_path: Path, ckpt: Path, device: str) -> DormouseModel:
     #: comparison is the same arithmetic, not a different number of blocks.
     shaped = replace(config.model, loop_agree_stop=1.0)
     model = DormouseModel(shaped).to(device)
-    state = torch.load(ckpt, map_location=device, weights_only=False)
+    state = torch.load(ckpt, map_location=device, weights_only=True)
     model.load_state_dict(state["model"])
     model.eval()
     return model

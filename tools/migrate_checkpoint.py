@@ -4,8 +4,9 @@ Version 2 stores the config as plain data so `torch.load(weights_only=True)` can
 file, which means a shared checkpoint cannot execute code. A version-1 file keeps `Path`
 objects, and the safe loader refuses it.
 
-This reads the old file with the unsafe loader *because it is our own file*, converts the
-config, and writes the new payload beside it. The old file is left in place.
+This reads the old file with `weights_only=True` plus a `PosixPath` allowlist (the only
+non-primitive global a Linux v1 file carries), converts the config, and writes the new
+payload beside it. Any other global is refused; there is no unsafe fallback.
 
     python tools/migrate_checkpoint.py runs/flagship_100m_loop2/ckpt.pt
 """
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from pathlib import Path
+from pathlib import Path, PosixPath
 
 import torch
 
@@ -24,7 +25,8 @@ from dormouse_train.train.checkpoint import VERSION, _plain
 
 def migrate(path: Path, *, keep: bool = False) -> Path:
     """Rewrite one checkpoint in the version-2 layout and verify it loads safely."""
-    raw = torch.load(path, map_location="cpu", weights_only=False)
+    with torch.serialization.safe_globals([PosixPath]):
+        raw = torch.load(path, map_location="cpu", weights_only=True)
     payload = {
         "version": VERSION,
         "step": raw["step"],

@@ -106,7 +106,7 @@ def main() -> None:
     ckpt = args.ckpt
 
     for round_index in range(args.rounds):
-        checkpoint = torch.load(ckpt, map_location=device, weights_only=False)
+        checkpoint = torch.load(ckpt, map_location=device, weights_only=True)
         model = DormouseModel(config.model).to(device)
         model.load_state_dict(checkpoint["model"])
         model.eval()
