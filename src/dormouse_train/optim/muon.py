@@ -70,11 +70,15 @@ def spectral_bound(x: torch.Tensor, iters: int = NS_POWER_ITERS) -> torch.Tensor
 
 
 def polar(x: torch.Tensor, steps: int = NS_STEPS) -> torch.Tensor:
-    """Orthogonal factor of `x` on the short side, in fp32 (5 quintic iterations)."""
+    """Orthogonal factor of `x` on the short side, fp32 (fp64 downcast)."""
+    if steps < 1:
+        raise LoudError(f"polar ns steps={steps} runs no iteration", "5 is the recipe's")
     if x.ndim != 2:
         raise LoudError(
             f"polar takes a matrix, got shape {tuple(x.shape)}", "run one matrix at a time"
         )
+    # smax < NS_EPS: the clamp undershoots (scaled sigma < 1, NS stops partway, not 1);
+    # measured factor pinned by test_wave1b_m6, behaviour intentionally unchanged.
     work = x.to(torch.float32) / spectral_bound(x.to(torch.float32)).clamp_min(NS_EPS)
     transposed = work.shape[0] > work.shape[1]
     if transposed:
@@ -226,6 +230,7 @@ class Muon(Optimizer):
         return loss
 
     def _muon_step(self, group: dict[str, Any]) -> None:
+        group.setdefault("weight_decay", 0.0)  # same loaded-group default as the AdamW arm
         lr, mu, decay, steps = group["lr"], group["momentum"], group["weight_decay"], group["steps"]
         for param in group["params"]:
             if param.grad is None:

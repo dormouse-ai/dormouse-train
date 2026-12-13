@@ -40,14 +40,23 @@ EPS = 1e-8
 WD_WARMUP_FRACTION = 0.1
 
 
+_ADAMW_STATE_KEYS = ("step", "exp_avg", "exp_avg_sq")
+
+
 def _init_adamw_state(param: torch.Tensor, state: dict[str, Any]) -> None:
-    if "exp_avg" not in state:
+    if not state:
         state["step"] = 0
         state["exp_avg"] = torch.zeros_like(param)
         state["exp_avg_sq"] = torch.zeros_like(param)
+        return
+    missing = [key for key in _ADAMW_STATE_KEYS if key not in state]
+    if missing:
+        raise KeyError(f"partial AdamW state is missing {missing}: refusing to re-initialise")
 
 
 def _run_adamw_group(optimizer: Optimizer, group: dict[str, Any]) -> None:
+    # eb34394 Flip's setdefault, kept for groups a load_state_dict left without wd.
+    group.setdefault("weight_decay", 0.0)
     for param in group["params"]:
         if param.grad is not None:
             _adamw_update(param, optimizer.state[param], group)

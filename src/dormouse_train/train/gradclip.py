@@ -173,8 +173,16 @@ class PerParamClip:
             "worst": self.worst,
             "worst_bits": self.worst_bits,
         }
-        for name, table in self.tables.items():
-            state[str(name)] = {"ref": table.ref, "seeded": table.seeded}
+        seen: set[int] = set()
+        for index in range(len(self.parameters)):
+            got = self._table_row(index)
+            if got is None:
+                continue
+            table, _row = got
+            if id(table) in seen:
+                continue
+            seen.add(id(table))
+            state[str(table.dtype)] = {"ref": table.ref, "seeded": table.seeded}
         return state
 
     def state(self) -> dict[str, object]:

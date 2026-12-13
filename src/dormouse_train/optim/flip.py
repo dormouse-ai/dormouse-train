@@ -12,6 +12,7 @@ Per-step counters live on device: no host sync in `step` (only `take_stats`/`sta
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import torch
@@ -37,6 +38,22 @@ class FlipOpt(Optimizer):
         betas: tuple[float, float] = ADAMW_BETAS,
         eps: float = 1e-8,
     ) -> None:
+        for group in param_groups:
+            if group.get("flip", False) or "flip_tau" in group or "flip_gamma" in group:
+                tau = float(group.get("flip_tau", 1.0))
+                if not math.isfinite(tau) or tau <= 0.0:
+                    raise LoudError(
+                        f"flip_tau={tau} must be finite and > 0",
+                        "tau is in units of the first step's mean |gradient|; nan/inf never flips",
+                    )
+                # evidence = gamma*e + (1-gamma)*g (_flip_group): gamma=1 freezes it,
+                # gamma>1 makes (1-gamma) negative, gamma<0 oscillates the sign; [0, 1) only.
+                gamma = float(group.get("flip_gamma", 0.9))
+                if not 0.0 <= gamma < 1.0:
+                    raise LoudError(
+                        f"flip_gamma={gamma} is not in [0, 1)",
+                        "at 1 the evidence never takes a new gradient and no flip can happen",
+                    )
         super().__init__(param_groups, {"lr": lr, "betas": betas, "eps": eps, "weight_decay": 0.0})
         self._step_flips: torch.Tensor | None = None
         self._step_reversals: torch.Tensor | None = None
