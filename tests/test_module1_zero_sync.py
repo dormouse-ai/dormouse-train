@@ -102,6 +102,13 @@ def test_production_step_source_has_no_blocking_host_reads() -> None:
     prepare = eightbit[eightbit.index("def prepare") : eightbit.index("def _launch_fused")]
     assert "_k64.fill_" in prepare and "pin_memory" not in prepare
     assert ".copy_(self._host" not in prepare
+    # The fused Triton arm is the production CUDA path; the loop stays its fallback.
+    assert (SRC / "optim" / "eightbit_triton.py").exists()
+    assert "from .eightbit_triton import launch" in eightbit
+    assert 'mode = "triton"' in eightbit
+    step_src = eightbit[eightbit.index("def step(") : eightbit.index("def _ready")]
+    assert 'if self.mode == "triton":' in step_src
+    assert "self._step_fused()" in step_src and "self._step_per_parameter()" in step_src
 
 
 def test_cap_before_mask_order_pinned_in_both_arms() -> None:
