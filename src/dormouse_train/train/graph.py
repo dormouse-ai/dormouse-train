@@ -160,14 +160,18 @@ class GraphStep:
         lr = optimizer.param_groups[0]["lr"]
         if body_only:
             # The eager step after the replay reads a Python rate: a tensor
-            # rate would synchronise there, inside the zero-sync path.
-            if isinstance(lr, torch.Tensor):
-                raise LoudError(
-                    "cuda_graph body_only needs a Python-float learning rate, "
-                    f"got a tensor ({type(lr).__name__})",
-                    "build AdamW8Bit with a float lr for body_only, "
-                    "or drop body_only so the step stays captured",
-                )
+            # rate would synchronise there, inside the zero-sync path. Check
+            # every group (not just group 0); this refusal stays first,
+            # before the non-AdamW8Bit refusal below.
+            for group in optimizer.param_groups:
+                group_lr = group["lr"]
+                if isinstance(group_lr, torch.Tensor):
+                    raise LoudError(
+                        "cuda_graph body_only needs a Python-float learning rate, "
+                        f"got a tensor ({type(group_lr).__name__})",
+                        "build AdamW8Bit with a float lr for body_only, "
+                        "or drop body_only so the step stays captured",
+                    )
             if not isinstance(optimizer, AdamW8Bit):
                 raise LoudError(
                     f"cuda_graph body_only needs AdamW8Bit, got {type(optimizer).__name__}",

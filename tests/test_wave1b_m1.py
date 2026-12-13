@@ -27,7 +27,7 @@ from dormouse_core.errors import LoudError
 from dormouse_train.config import ModelConfig
 from dormouse_train.model import hbit
 from dormouse_train.model.model import DormouseModel
-from dormouse_train.optim.eightbit import _bnb, build_8bit
+from dormouse_train.optim.eightbit import AdamW8Bit, _bnb, build_8bit
 from dormouse_train.optim.muon import ADAMW_BETAS
 from dormouse_train.train.graph import FLOOR, GraphStep, _refuse
 from dormouse_train.train.step import train_step
@@ -249,4 +249,79 @@ def test_body_only_refuses_a_non_8bit_optimizer_at_load() -> None:
             clip=1.0,
             device=torch.device("cpu"),
             body_only=True,
+        )
+
+
+def test_body_only_refuses_a_tensor_lr_in_any_group() -> None:
+    """F8 microfix: the float-lr refusal scans every group, not just group 0."""
+    model = _model()
+    params = list(model.parameters())
+    for first, second in [
+        (1e-3, torch.tensor(1e-3)),
+        (torch.tensor(1e-3), 1e-3),
+    ]:
+        optimizer = AdamW8Bit(
+            [{"params": params[:1], "lr": first}, {"params": params[1:], "lr": second}]
+        )
+        with pytest.raises(LoudError, match="body_only needs a Python-float"):
+            GraphStep(
+                model,
+                optimizer,
+                batch=1,
+                seq_len=SMALL.seq_len,
+                clip=1.0,
+                device=torch.device("cpu"),
+                body_only=True,
+            )
+    # All-float passes both body_only refusals and stops at the CPU device check.
+    optimizer = AdamW8Bit([{"params": params[:1], "lr": 1e-3}, {"params": params[1:], "lr": 2e-3}])
+    with pytest.raises(LoudError, match="needs a CUDA device"):
+        GraphStep(
+            model,
+            optimizer,
+            batch=1,
+            seq_len=SMALL.seq_len,
+            clip=1.0,
+            device=torch.device("cpu"),
+            body_only=True,
+        )
+
+
+def test_non_body_only_tensor_lr_path_is_unchanged() -> None:
+    """F7: non-body_only still requires a tensor lr in every group (unchanged)."""
+    model = _model()
+    params = list(model.parameters())
+    # All-tensor passes the lr validation and stops at the CUDA device check.
+    optimizer = torch.optim.AdamW(
+        [
+            {"params": params[:1], "lr": torch.tensor(1e-3)},
+            {"params": params[1:], "lr": torch.tensor(2e-3)},
+        ],
+        capturable=True,
+    )
+    with pytest.raises(LoudError, match="needs a CUDA device"):
+        GraphStep(
+            model,
+            optimizer,
+            batch=1,
+            seq_len=SMALL.seq_len,
+            clip=1.0,
+            device=torch.device("cpu"),
+        )
+    # A float lr in any group is still refused by the per-group tensor rule.
+    optimizer = torch.optim.AdamW(
+        [
+            {"params": params[:1], "lr": 1e-3},
+            {"params": params[1:], "lr": torch.tensor(1e-3)},
+        ],
+        capturable=True,
+    )
+    with pytest.raises(LoudError, match="needs a tensor learning rate"):
+        GraphStep(
+            model,
+            optimizer,
+            batch=1,
+            seq_len=SMALL.seq_len,
+            clip=1.0,
+            device=torch.device("cpu"),
         )
