@@ -27,7 +27,7 @@ from torch import nn
 from torch.optim import Optimizer
 
 from ..config import Config
-from .muon import BETAS, WEIGHT_DECAY
+from .muon import ADAMW_BETAS, BETAS, WEIGHT_DECAY
 from .rowlr import GROWN_VOCAB, body_rate, checkpoint_rows, configure, scale_rows
 
 __all__ = [
@@ -301,6 +301,21 @@ class AdamW8Bit(Optimizer):
             self.row_median = float(row["row_median"])
             self.row_saved = True
         super().load_state_dict(state_dict)
+        #: Torch casts every state tensor to the parameter dtype on load, widening
+        #: the int8 codes and narrowing the fp32 scales under a bf16 shadow; restore
+        #: the written layout (codes keep their exact values, scales keep the
+        #: rounding super already applied) before the first post-load step.
+        layout = (
+            ("m", torch.int8),
+            ("v", torch.int8),
+            ("m_scale", torch.float32),
+            ("v_scale", torch.float32),
+        )
+        for state in self.state.values():
+            for key, dtype in layout:
+                value = state.get(key)
+                if torch.is_tensor(value) and value.dtype != dtype:
+                    state[key] = value.to(dtype)
 
     @torch.no_grad()
     def materialize(self) -> None:
@@ -653,7 +668,7 @@ def _bnb(params: list[nn.Parameter], lr: float) -> Optimizer | None:
     except (ImportError, OSError):
         return None
     try:
-        return bnb.AdamW8bit(params, lr=lr, betas=BETAS, weight_decay=WEIGHT_DECAY)  # type: ignore[no-any-return]
+        return bnb.AdamW8bit(params, lr=lr, betas=ADAMW_BETAS, weight_decay=WEIGHT_DECAY)  # type: ignore[no-any-return]
     except (RuntimeError, OSError):
         return None
 
@@ -666,7 +681,6 @@ def build_8bit(model: nn.Module, config: Config) -> Optimizer:
     comparison measure the recipe rather than the quantisation.
     """
     from .adana import decay_groups
-    from .muon import ADAMW_BETAS, WEIGHT_DECAY
 
     decay, no_decay = decay_groups(model)
     groups: list[dict[str, Any]] = [
