@@ -31,7 +31,6 @@ from torch.utils.checkpoint import checkpoint
 
 from . import fused
 from .block import INIT_STD
-from .tape import TapeState
 
 __all__ = ["GATE_CEIL", "GATE_FLOOR", "LoopGates", "StreamExchange"]
 
@@ -111,7 +110,7 @@ def pass_stream(
     run through `Block.run`, the KDA state crosses the pass, and every block is
     checkpointed so a slice keeps one input instead of every activation. When it is
     None the pass runs the loop's configured form. The *policy* of a pass (gate
-    blend, tape, halting, anchor) belongs to the caller; this is only what a pass
+    blend, halting, anchor) belongs to the caller; this is only what a pass
     does to the input it is handed, so the scan and the loop cannot drift apart.
     """
     start, end = model.loop_start, model.loop_end
@@ -169,9 +168,6 @@ def pass_stream(
                 )
             else:
                 out = block.run_pure(out, counters)[0]
-        elif model._is_mod_block[index]:
-            out, aux = cast(tuple[torch.Tensor, torch.Tensor], block(out, counters))
-            model._aux.append((aux, model.mod_aux_coef))
         elif checkpoint_blocks and torch.is_grad_enabled():
             out = cast(torch.Tensor, checkpoint(block, out, counters, use_reentrant=False))
         else:
@@ -299,7 +295,6 @@ def run_loop(
             model.grad_checkpoint
             and torch.is_grad_enabled()
             and mode in ("1", "full", "fp8", "fp4")
-            and not any(model._is_mod_block[model.loop_start : model.loop_end])
         )
         if loop_ckpt and mode == "fp8":
             stored = start.to(torch.float8_e4m3fn)
@@ -352,10 +347,6 @@ def run_loop(
             value = float(h.detach().abs().max())
             if value > model.state_absmax:
                 model.state_absmax = value
-        h = apply_tape(model, h, counters, pass_index)
-        #: Pass `pass_index` here is the first extra pass at zero; the initial traversal
-        #: wrote cell 0, so the overall index is one higher.
-        h = apply_scratchpad(model, h, counters, pass_index + 1)
         if exec_mask is not None:
             #: One means the pass is unchanged, exactly; the difference term is zero in
             #: the forward and carries the task gradient in the backward.
@@ -634,114 +625,3 @@ def distill(
         )
         tokens += t.shape[0]
     return total / tokens
-
-
-def project_vision(
-    model: Any,
-    h: torch.Tensor,
-    vision: torch.Tensor | None,
-    counters: Any,
-) -> torch.Tensor:
-    """Replace the leading placeholder embeddings with projected features."""
-    projector = model.projector
-    assert projector is not None
-    if vision is None:
-        raise LoudError(
-            f"model.vision is on with {model.vision_tokens} placeholders, "
-            "but no vision features were passed",
-            "pass vision [batch, vision_tokens, d_model], or set model.vision = false",
-        )
-    want = (h.shape[0], model.vision_tokens, model.config.d_model)
-    if tuple(vision.shape) != want:
-        raise LoudError(
-            f"vision features have shape {tuple(vision.shape)}, the placeholders want {want}",
-            "features are [batch, vision_tokens, d_model] in the model's d_model",
-        )
-    placeholders = h[:, : model.vision_tokens]
-    merged = projector(torch.cat((placeholders, vision.to(h.dtype)), dim=-1))
-    if counters is not None:
-        counters.count("vision_tokens", model.vision_tokens * h.shape[0])
-    return torch.cat((merged, h[:, model.vision_tokens :]), dim=1)
-
-
-def apply_tape(
-    model: Any, h: torch.Tensor, counters: Counters | None, pass_index: int = 0
-) -> torch.Tensor:
-    """One tape step between loop passes, addressed per position.
-
-    A token keeps its own cell across passes, so intermediate results live outside the
-    `d_model` numbers of the state itself.
-    """
-    if model.tape is None:
-        return h
-    shape = h.shape
-    flat = h.reshape(-1, shape[-1])
-    state = model.tape_state
-    if state is None:
-        state = model.tape.init(flat.shape[0], h.device, h.dtype)
-
-    def _step(
-        cells: torch.Tensor, head: torch.Tensor, value: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """One move/write/read on the cell bank; the state is an explicit input.
-
-        Keeping it explicit is what lets the step be checkpointed: a recompute during
-        backward gets the same incoming cells instead of the module's final state.
-        """
-        current = TapeState(cells=cells, head=head)
-        weights = model.tape.move(current, value)
-        written = model.tape.write(current, weights, value)
-        read = model.tape.read(written, weights)
-        alpha = 1.0
-        if model.tape_alpha is not None:
-            alpha = model.tape_alpha[pass_index].to(h.dtype)
-        read = model.tape.visible(value, read, mode=model.tape_read_mode, alpha=alpha)
-        return value + read, written.cells, written.head
-
-    if model.grad_checkpoint and torch.is_grad_enabled():
-        #: The tape saves four cells-sized intermediates per pass; retaining them for
-        #: seven passes is what takes a 16 GiB card out. Recompute is exact.
-        flat, cells, head = checkpoint(_step, state.cells, state.head, flat, use_reentrant=False)
-    else:
-        flat, cells, head = _step(state.cells, state.head, flat)
-    model.tape_state = TapeState(cells=cells, head=head)
-    if counters is not None:
-        counters.count("tape_write")
-        counters.count("tape_read")
-    out: torch.Tensor = flat.reshape(shape)
-    return out
-
-
-def apply_scratchpad(
-    model: Any, h: torch.Tensor, counters: Counters | None, pass_index: int
-) -> torch.Tensor:
-    """Write this pass's state to its cell and add the previous pass's entry back.
-
-    The write is the result the block just produced and the read is the entry pass
-    `pass_index - 1` wrote, so the two addresses differ by exactly one. Pass t is handed
-    the output of pass t-1 plus the output of pass t-2; it is never handed the tensor its
-    own block map was applied to, which is the fixed point the loop falls into.
-
-    The read is a tensor from the previous pass, so the backward crosses passes through
-    it as well: the extra depth is trainable, not a detached cache.
-    """
-    pad = model.scratch
-    if pad is None:
-        return h
-    state = model.scratch_state
-    if state is None:
-        state = pad.init()
-        model.scratch_state = state
-    shape = h.shape
-    flat = h.reshape(-1, shape[-1])
-    pad.write(state, pass_index, flat)
-    if counters is not None:
-        counters.count("scratch_write")
-    previous = pad.read(state, pass_index - 1)
-    if previous is None:
-        return h
-    flat = flat + previous
-    if counters is not None:
-        counters.count("scratch_read")
-    out: torch.Tensor = flat.reshape(shape)
-    return out

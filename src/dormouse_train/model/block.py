@@ -17,9 +17,7 @@ from torch import nn
 from ..config import ATTENTION_KINDS, FFN_ACTS, ModelConfig
 from . import fused, lowbit, quant, tsct
 from .gqa import GQA
-from .hybrid_ffn import HybridFFN
 from .kda import KDA
-from .memory_ffn import MemoryFFN
 from .moe import MoEFFN
 
 __all__ = ["Block", "RMSNorm", "SwiGLU"]
@@ -149,7 +147,7 @@ class Block(nn.Module):
                 parallax=kind == "parallax",
             )
         self.norm2 = RMSNorm(config.d_model)
-        self.mlp: SwiGLU | MemoryFFN | MoEFFN | HybridFFN
+        self.mlp: SwiGLU | MoEFFN
         base: SwiGLU | MoEFFN
         if config.moe_experts:
             base = MoEFFN(
@@ -172,35 +170,7 @@ class Block(nn.Module):
                 act=config.ffn_act,
                 write_std=write_std,
             )
-        if config.memory_ffn_rows and config.memory_ffn_hybrid:
-            #: The read sits beside the computed path, not instead of it: the gate
-            #: chooses per channel, and `base` is the whole dense or MoE FFN.
-            self.mlp = HybridFFN(
-                base,
-                MemoryFFN(
-                    config.d_model,
-                    config.d_ffn,
-                    rows=config.memory_ffn_rows,
-                    shards=config.memory_ffn_shards,
-                    act_before=config.memory_ffn_act_before,
-                    glu=True,
-                    write_std=write_std,
-                ),
-                config.d_model,
-            )
-        elif config.memory_ffn_rows:
-            #: The addressed read replaces gate and up; `down` stays, and the query
-            #: is the only learned map into the address space.
-            self.mlp = MemoryFFN(
-                config.d_model,
-                config.d_ffn,
-                rows=config.memory_ffn_rows,
-                shards=config.memory_ffn_shards,
-                act_before=config.memory_ffn_act_before,
-                write_std=write_std,
-            )
-        else:
-            self.mlp = base
+        self.mlp = base
         if config.weight_qat == "ternary_native":
             quant.native_ternarize(self)
             tsct.native_ternarize(self, bits=config.factor_bits)
@@ -264,7 +234,7 @@ class Block(nn.Module):
     def project_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """First-pass keys and values for recursive KV sharing (GQA only)."""
         return self._require_gqa(
-            "a KDA block keeps a recurrent state and Parallax adds a probe; run MoR on GQA"
+            "a KDA block keeps a recurrent state and Parallax adds a probe; run plain GQA"
         ).project_kv(self.norm1(x))
 
     def forward_with_kv(
@@ -277,7 +247,7 @@ class Block(nn.Module):
         """Run the block with queries `x` attending to first-pass `kv`."""
         attn = self._require_gqa(
             "a KDA block cannot attend to a cached K/V pair and Parallax adds a "
-            "probe; run MoR on GQA"
+            "probe; run plain GQA"
         )
         attn_out = attn.attend_from(self.norm1(x, counters), kv, positions, counters)
         x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)
