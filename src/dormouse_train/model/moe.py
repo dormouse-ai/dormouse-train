@@ -27,7 +27,7 @@ BALANCE_STEP = 0.001
 
 
 class MoEFFN(nn.Module):
-    """`shared + top-k experts`; every expert is a full SwiGLU at `d_ffn`."""
+    """`shared + top-k experts`; shared at `d_ffn`, routed at `expert_ffn` (0 => `d_ffn`)."""
 
     balance_bias: torch.Tensor
     expert_hits: torch.Tensor
@@ -46,6 +46,7 @@ class MoEFFN(nn.Module):
         write_std: float,
         dispatch: str = "eager",
         capacity: int = 0,
+        expert_ffn: int = 0,
     ) -> None:
         """Build the shared expert, the routed experts and the router."""
         super().__init__()
@@ -53,6 +54,8 @@ class MoEFFN(nn.Module):
             raise ValueError(f"moe_experts={experts} needs at least one expert")
         if not 1 <= top_k <= experts:
             raise ValueError(f"moe_topk={top_k} is outside [1, {experts}]")
+        if expert_ffn < 0:
+            raise ValueError(f"moe_expert_ffn={expert_ffn} must be >= 0 (0 means d_ffn={d_ffn})")
         #: Imported here because `block` imports this module at load time.
         from .block import SwiGLU
 
@@ -62,9 +65,10 @@ class MoEFFN(nn.Module):
             raise ValueError(f"dispatch={dispatch!r} is not eager or capacity")
         self.dispatch = dispatch
         self.capacity = int(capacity)
+        self.expert_ffn = int(expert_ffn) or int(d_ffn)
         self.shared = SwiGLU(d_model, d_ffn, act=act, write_std=write_std) if shared else None
         self.experts_list = nn.ModuleList(
-            [SwiGLU(d_model, d_ffn, act=act, write_std=write_std) for _ in range(experts)]
+            [SwiGLU(d_model, self.expert_ffn, act=act, write_std=write_std) for _ in range(experts)]
         )
         self.router = nn.Linear(d_model, experts, bias=False)
         nn.init.normal_(self.router.weight, std=0.02)

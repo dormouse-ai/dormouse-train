@@ -72,6 +72,7 @@ class ModelConfig:
     moe_capacity: int = 0
     moe_topk: int = 2
     moe_shared: int = 1
+    moe_expert_ffn: int = 0
     loop_passes: int = 1
     loop_streams: int = 1
     loop_start_frac: float = 0.25

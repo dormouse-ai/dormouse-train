@@ -151,6 +151,7 @@ class Block(nn.Module):
                 write_std=write_std,
                 dispatch=config.moe_dispatch,
                 capacity=config.moe_capacity,
+                expert_ffn=config.moe_expert_ffn,
             )
         else:
             base = SwiGLU(

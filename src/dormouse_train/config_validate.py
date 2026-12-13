@@ -717,6 +717,14 @@ def validate(config: Config) -> None:
         )
     if model.moe_shared not in (0, 1):
         raise ValueError(f"model.moe_shared must be 0 or 1, got {model.moe_shared}")
+    if model.moe_expert_ffn < 0:
+        raise ValueError(f"model.moe_expert_ffn must be >= 0, got {model.moe_expert_ffn}")
+    if model.moe_expert_ffn and not model.moe_experts:
+        raise LoudError(
+            f"model.moe_expert_ffn={model.moe_expert_ffn} needs moe_experts > 0: without "
+            "routed experts the dense FFN at d_ffn would silently ignore the split width",
+            "set moe_experts > 0 for a fine-grained MoE, or moe_expert_ffn=0",
+        )
     short = min(model.d_model, model.d_ffn)
     if model.ffn_tsct_rank > short:
         raise ValueError(
