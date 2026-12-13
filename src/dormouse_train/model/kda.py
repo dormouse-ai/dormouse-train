@@ -44,14 +44,16 @@ def representable_alpha_floor(chunk: int) -> float:
     """Smallest per-token decay whose `chunk`-long product stays representable."""
     if chunk < 1:
         raise ValueError(f"chunk must be >= 1, got {chunk}")
-    return max(ALPHA_FLOOR, (2.0 * torch.finfo(torch.float32).tiny) ** (1.0 / chunk))
+    decay = (2.0 * float(torch.finfo(torch.float32).tiny)) ** (1.0 / chunk)
+    return float(max(ALPHA_FLOOR, decay))
 
 
 def backward_alpha_floor(window: int) -> float:
     """Smallest per-token decay whose `window`-long product keeps `1/a^2` finite."""
     if window < 1:
         raise ValueError(f"window must be >= 1, got {window}")
-    return max(ALPHA_FLOOR, (2.0 / torch.finfo(torch.float32).max ** 0.5) ** (1.0 / window))
+    max_fp32 = float(torch.finfo(torch.float32).max)
+    return float(max(ALPHA_FLOOR, (2.0 / max_fp32**0.5) ** (1.0 / window)))
 
 
 class KDA(LatentProjections):
@@ -199,7 +201,10 @@ class KDA(LatentProjections):
             counters.count("kda_fwd", batch * seq)
             counters.count("kda_chunks", batch * (seq // self.chunk))
             if y.requires_grad:
-                y.register_hook(lambda _: counters.count("kda_bwd", batch * seq))
+                # Typed public API; `Tensor.register_hook` is unannotated in torch 2.15.
+                torch.autograd.graph.register_multi_grad_hook(
+                    [y], lambda _grad: counters.count("kda_bwd", batch * seq), mode="any"
+                )
         return y, state
 
     def recurrent(

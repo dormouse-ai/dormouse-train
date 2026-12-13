@@ -124,7 +124,9 @@ class GQA(nn.Module):
             self._rope[key] = tables
         return tables
 
-    def _slice(self, dtype: torch.dtype, seq: int, positions: torch.Tensor | None = None):
+    def _slice(
+        self, dtype: torch.dtype, seq: int, positions: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """cos/sin for `seq` steps, or gathered at `positions` with a head axis added."""
         cos, sin = self._tables(dtype)
         if positions is None:
