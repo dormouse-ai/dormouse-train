@@ -7,6 +7,7 @@ pipeline lands later behind `prefetch`/`window_starts`, identity unchanged.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 from pathlib import Path
@@ -73,6 +74,8 @@ class TokenBin:
         """
         if step < 0:
             raise _Refusal(f"step must be >= 0, got {step}", "pass a non-negative step")
+        if seed < 0:
+            raise _Refusal(f"seed must be >= 0, got {seed}", "pass a non-negative seed")
         need = _span(batch_size, seq_len)
         if len(self) < need:
             raise _Refusal(
@@ -96,25 +99,37 @@ class TokenBin:
         starts = self.window_starts(step, batch_size, seq_len, seed)  # validated: _Refusal if short
         try:
             fd = os.open(self.path, os.O_RDONLY)
-        except OSError:
-            return
+        except OSError as exc:
+            raise _Refusal(
+                f"cannot prefetch {self.path}: {exc}",
+                "check the token file is present and readable",
+            ) from exc
         itemsize = int(self.dtype.itemsize)
         span = (seq_len + 1) * itemsize
-        size = self.path.stat().st_size
+        try:
+            size = self.path.stat().st_size
 
-        def run() -> None:
-            try:
-                for start in starts.tolist():
-                    offset = int(start) * itemsize
-                    if offset < size:
-                        advise(fd, offset, min(span, size - offset), os.POSIX_FADV_WILLNEED)
-            finally:
+            def run() -> None:
+                try:
+                    for start in starts.tolist():
+                        offset = int(start) * itemsize
+                        if offset < size:
+                            advise(fd, offset, min(span, size - offset), os.POSIX_FADV_WILLNEED)
+                finally:
+                    os.close(fd)
+
+            thread = threading.Thread(target=run, daemon=True, name="tokenbin-prefetch")
+            self._prefetch_pool = [t for t in self._prefetch_pool if t.is_alive()]
+            self._prefetch_pool.append(thread)
+            thread.start()
+        except (OSError, RuntimeError) as exc:
+            with contextlib.suppress(OSError):
                 os.close(fd)
-
-        thread = threading.Thread(target=run, daemon=True, name="tokenbin-prefetch")
-        self._prefetch_pool = [t for t in self._prefetch_pool if t.is_alive()]
-        self._prefetch_pool.append(thread)
-        thread.start()
+            self._prefetch_pool = [t for t in self._prefetch_pool if t.is_alive()]
+            raise _Refusal(
+                f"cannot prefetch {self.path}: {exc}",
+                "check the token file is present and readable",
+            ) from exc
 
     def batch(
         self, step: int, batch_size: int, seq_len: int, seed: int

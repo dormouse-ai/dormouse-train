@@ -93,12 +93,27 @@ def _turn_spans(
     ids: np.ndarray, assistant_ids: Sequence[int], end_ids: Sequence[int]
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """`(marker_start, content_start, span_end)` per complete turn; outers in-array."""
-    a = np.asarray(assistant_ids, dtype=ids.dtype)
-    e = np.asarray(end_ids, dtype=ids.dtype)
-    if a.size == 0 or e.size == 0:
+    if len(assistant_ids) == 0 or len(end_ids) == 0:
         raise _Refusal(
             "the assistant and end marker sequences cannot be empty", "encode both markers"
         )
+    if ids.dtype.kind in "iu":
+        bounds = np.iinfo(ids.dtype)
+        bad = next(
+            (
+                int(marker)
+                for marker in (*assistant_ids, *end_ids)
+                if not bounds.min <= int(marker) <= bounds.max
+            ),
+            None,
+        )
+        if bad is not None:
+            raise _Refusal(
+                f"marker token id {bad} does not fit dtype {ids.dtype}",
+                "pick marker ids inside the stored token range",
+            )
+    a = np.asarray(assistant_ids, dtype=ids.dtype)
+    e = np.asarray(end_ids, dtype=ids.dtype)
     a_pat = a[1:] if a.size > 1 else a
     e_pat = e[:-1] if e.size > 1 else e
     a_starts = _find(ids, a_pat)
@@ -124,10 +139,10 @@ def _mask_from(size: int, content_starts: np.ndarray, span_ends: np.ndarray) -> 
     """Boolean mask over `[0, size)` from turn spans (`add.at`: shared stops must not leak)."""
     if content_starts.size == 0:
         return np.zeros(size, dtype=bool)
-    delta = np.zeros(size + 1, dtype=np.int16)
+    delta = np.zeros(size + 1, dtype=np.int32)
     np.add.at(delta, content_starts, 1)
     np.add.at(delta, span_ends, -1)
-    return np.cumsum(delta[:-1], dtype=np.int16) > 0
+    return np.cumsum(delta[:-1], dtype=np.int32) > 0
 
 
 def assistant_mask(
@@ -209,6 +224,12 @@ class SFTBin:
                 "use SFTBin.from_tokenizer to measure its supervised bytes",
                 "build via SFTBin.from_tokenizer",
             )
+        if batches <= 0:
+            raise _Refusal(
+                f"{self._bin.path}: the supervised mask selected 0 tokens over {batches} "
+                "held-out batch(es); bytes per token is undefined",
+                "pass batches > 0",
+            )
         chunks: list[np.ndarray] = []
         for i in range(batches):
             _, targets, mask = self.eval_batch(i, batch, seq_len)
@@ -220,7 +241,7 @@ class SFTBin:
                 "held-out batch(es); bytes per token is undefined",
                 "score a complete assistant turn",
             )
-        return token_bytes(self._tokenizer, tokens) / tokens.size
+        return token_bytes(self._tokenizer, tokens.tolist()) / tokens.size
 
     def __len__(self) -> int:
         """How many tokens the file holds."""
@@ -232,6 +253,8 @@ class SFTBin:
         """`(x, y, mask)` int64 `[batch_size, seq_len]`; empty-mask windows redrawn (<=REDRAWS)."""
         if step < 0:
             raise _Refusal(f"step must be >= 0, got {step}", "pass a non-negative step")
+        if seed < 0:
+            raise _Refusal(f"seed must be >= 0, got {seed}", "pass a non-negative seed")
         need = _span(batch_size, seq_len)
         if len(self) < need:
             raise _Refusal(
