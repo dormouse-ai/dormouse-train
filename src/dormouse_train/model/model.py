@@ -50,6 +50,9 @@ class DormouseModel(LossMixin, nn.Module):
         """Build the token table, the blocks, the final norm and the tied head."""
         super().__init__()
         self.config = config
+        #: Set by loaders after `load_state_dict`/`warm_start` (path or hash);
+        #: the prefix cache keys ownership by it. Plain attr: not in state dict.
+        self.checkpoint_id: str | None = None
         self.grad_checkpoint = grad_checkpoint
         #: The low-bit arithmetic is a process global the projections read. Setting
         #: it here makes a model mean the same function wherever it is built; a
@@ -214,10 +217,8 @@ class DormouseModel(LossMixin, nn.Module):
             else Block(wide if index < config.hi_precision_blocks else config, kind)
             for index, kind in enumerate(kinds)
         )
-        #: Per-block kinds, resolved once for the hot loop. The loop-end
-        #: sentinel is a property: `loop_passes` mutates after build.
-        self._is_mod_block = [isinstance(b, MoDBlock) for b in self.blocks]
-        self._is_plain_block = [isinstance(b, Block) for b in self.blocks]
+        #: Per-block kinds and the loop-end sentinel are properties below:
+        #: `loop_passes` mutates after build and blocks may be swapped.
         #: A cost-penalised loss needs its gates before the first forward; the
         #: beta=-1 sentinel keeps the mechanism out of every older checkpoint.
         self.selfcost: SelfCost | None = (
@@ -309,6 +310,16 @@ class DormouseModel(LossMixin, nn.Module):
     def _loop_end_at(self) -> int:
         """Last loop-window index while passes>1, else -1 (dynamic: passes mutate)."""
         return self.loop_end - 1 if self.loop_passes > 1 else -1
+
+    @property
+    def _is_mod_block(self) -> list[bool]:
+        """Live per-block MoD flags from the current block list."""
+        return [isinstance(b, MoDBlock) for b in self.blocks]
+
+    @property
+    def _is_plain_block(self) -> list[bool]:
+        """Live per-block plain-Block flags from the current block list."""
+        return [isinstance(b, Block) for b in self.blocks]
 
     def prepare_keystore(self, batch: int, tokens: int) -> None:
         """Preallocate the store's cells for one window (trainer / GraphStep)."""

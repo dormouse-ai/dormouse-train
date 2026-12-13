@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from typing import Any
@@ -28,24 +29,89 @@ class Reply:
         )
 
 
+def _loud(message: str, remedy: str) -> LoudError:
+    return LoudError(message, remedy)
+
+
+def _validate_prompt_ids(prompt: Any) -> list[int]:
+    if prompt is None:
+        raise _loud(
+            "prompt_ids is required; the harness renders the template",
+            "pass rendered token ids in `prompt_ids`",
+        )
+    if isinstance(prompt, str) or not isinstance(prompt, (list, tuple)):
+        raise _loud(
+            "prompt_ids must be a list of token ids",
+            "pass rendered token ids in `prompt_ids`",
+        )
+    if not prompt:
+        raise _loud(
+            "prompt_ids is empty; a prompt needs at least one token",
+            "pass rendered token ids in `prompt_ids`",
+        )
+    ids: list[int] = []
+    for token in prompt:
+        if isinstance(token, bool) or not isinstance(token, int):
+            raise _loud(
+                "prompt_ids must contain only integer token ids",
+                "pass rendered token ids in `prompt_ids`",
+            )
+        if token < 0:  # ints are finite by construction; floats/bools refused above
+            raise _loud(
+                "prompt_ids must be finite, non-negative token ids",
+                "pass rendered token ids in `prompt_ids`",
+            )
+        ids.append(token)
+    return ids
+
+
+def _validate_cap(cap: Any) -> int | None:
+    if cap is None:
+        return None
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
+        raise _loud(
+            "max_tokens must be a non-negative integer",
+            "pass a finite integer cap or omit it",
+        )
+    return cap
+
+
+def _validate_temperature(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _loud(
+            "temperature must be a finite number",
+            "pass a numeric temperature or omit it",
+        )
+    temperature = float(value)
+    if not math.isfinite(temperature):
+        raise _loud(
+            "temperature must be a finite number",
+            "pass a numeric temperature or omit it",
+        )
+    return temperature
+
+
 def chat_completion(
     request: dict[str, Any], reply: Reply, *, created: int | None = None
 ) -> dict[str, Any]:
     # Covered: prompt_ids (required), model, temperature, max_tokens /
     # max_completion_tokens (cap; truncation -> finish_reason=length), legacy
     # `decode` text passthrough. `stream` ignored (transport owns SSE).
-    prompt = request.get("prompt_ids")
-    if prompt is None:
-        raise LoudError(
-            "prompt_ids is required; the harness renders the template",
-            "pass rendered token ids in `prompt_ids`",
+    # Every request field is validated BEFORE generation runs: malformed
+    # input raises LoudError here, never a bare ValueError/TypeError downstream.
+    if not isinstance(request, dict):
+        raise _loud(
+            "request must be a JSON object",
+            "pass a chat-completion request dict",
         )
+    prompt_ids = _validate_prompt_ids(request.get("prompt_ids"))
+    cap = _validate_cap(request.get("max_completion_tokens", request.get("max_tokens")))
+    temperature = _validate_temperature(request.get("temperature", 0.0))
     started = int(created if created is not None else time.time())
-    ids = reply.complete([int(i) for i in prompt], float(request.get("temperature", 0.0)))
-    cap = request.get("max_completion_tokens", request.get("max_tokens"))
+    ids = reply.complete(prompt_ids, temperature)
     finish = "stop"
-    if cap is not None and len(ids) > int(cap):
-        ids = ids[: int(cap)]
+    if cap is not None and len(ids) > cap:
+        ids = ids[:cap]
         finish = "length"
     return {
         "id": f"chatcmpl-{started}",
@@ -64,8 +130,8 @@ def chat_completion(
             }
         ],
         "usage": {
-            "prompt_tokens": len(prompt),
+            "prompt_tokens": len(prompt_ids),
             "completion_tokens": len(ids),
-            "total_tokens": len(prompt) + len(ids),
+            "total_tokens": len(prompt_ids) + len(ids),
         },
     }

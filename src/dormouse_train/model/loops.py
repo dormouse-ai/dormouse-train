@@ -30,8 +30,7 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint
 
 from . import fused
-from .block import INIT_STD, Block
-from .mod import MoDBlock
+from .block import INIT_STD
 from .tape import TapeState
 
 __all__ = ["GATE_CEIL", "GATE_FLOOR", "LoopGates", "StreamExchange"]
@@ -155,7 +154,7 @@ def pass_stream(
                 #: The state crossed the seam: a scan whose carry was always None would
                 #: be a short-window model with extra steps.
                 counters.count("scan_carry")
-        elif model.config.loop_form == "pure" and isinstance(block, Block):
+        elif model.config.loop_form == "pure" and model._is_plain_block[index]:
             #: The extra passes must run the same skip-free map as the first one.
             #: `block(...)` is the residual stream, so one `x + ...` per pass would keep
             #: the identity term no matter what `loop_form` said.
@@ -170,7 +169,7 @@ def pass_stream(
                 )
             else:
                 out = block.run_pure(out, counters)[0]
-        elif isinstance(block, MoDBlock):
+        elif model._is_mod_block[index]:
             out, aux = cast(tuple[torch.Tensor, torch.Tensor], block(out, counters))
             model._aux.append((aux, model.mod_aux_coef))
         elif checkpoint_blocks and torch.is_grad_enabled():
@@ -300,10 +299,7 @@ def run_loop(
             model.grad_checkpoint
             and torch.is_grad_enabled()
             and mode in ("1", "full", "fp8", "fp4")
-            and not any(
-                isinstance(block, MoDBlock)
-                for block in model.blocks[model.loop_start : model.loop_end]
-            )
+            and not any(model._is_mod_block[model.loop_start : model.loop_end])
         )
         if loop_ckpt and mode == "fp8":
             stored = start.to(torch.float8_e4m3fn)
@@ -447,12 +443,12 @@ def run_dual(
 
         def _run_pass(state: torch.Tensor, pass_index: int = pass_index) -> torch.Tensor:
             out = state
-            for block in model.blocks[model.loop_start : model.loop_end]:
+            for offset, block in enumerate(model.blocks[model.loop_start : model.loop_end]):
                 if every > 1 and getattr(block, "is_gqa", False) and pass_index % every:
                     if counters is not None:
                         counters.count("gqa_skipped")
                     continue
-                if config.loop_form == "pure" and isinstance(block, Block):
+                if config.loop_form == "pure" and model._is_plain_block[model.loop_start + offset]:
                     out = block.run_pure(out, counters)[0]
                 else:
                     out = block(out, counters)

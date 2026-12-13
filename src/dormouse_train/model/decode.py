@@ -83,7 +83,9 @@ class PrefixCache:
     # reused address dereferences to the old object or None and clears entries.
     # An unweakrefable owner with no checkpoint_id is refused (store no-ops,
     # lookup always misses) rather than id-keyed. ponytail: one device/dtype
-    # per cache (another device misses in `_restore`); not thread-safe.
+    # per cache (another device misses in `_restore`); not thread-safe. The
+    # byte budget counts state tensors only; entry keys and token tensors are
+    # outside `_bytes` (accepted limitation).
     def __init__(self, max_bytes: int, block: int = 64) -> None:
         if int(max_bytes) < 1:
             raise LoudError(f"cache budget {max_bytes} holds nothing", "budget >= 1 snapshot")
@@ -127,6 +129,13 @@ class PrefixCache:
         # `hits` counts only successful restores (prefill_cached increments it);
         # a found-but-unrestorable snapshot is a miss there, never a hit here.
         length = ((seq - 1) // self.block) * self.block if seq > self.block else 0
+        if self._owner_ref is not None and self._owner_ref() is None:
+            # Owner freed without a rebind: entries are stale by definition.
+            # Same miss semantics as the refused-owner path below (misses+1,
+            # hits untouched; `lookup` never counts hits).
+            self.invalidate()
+            self.misses += 1
+            return 0, None
         if self._owner_bound and not self._owner_ok:
             self.misses += 1
             return 0, None
@@ -142,6 +151,9 @@ class PrefixCache:
     def store(self, key: bytes, snap: _PrefixSnapshot) -> None:
         if snap.nbytes > self.max_bytes or (self._owner_bound and not self._owner_ok):
             return  # refused owner (unweakrefable, no checkpoint_id): keep nothing
+        if self._owner_ref is not None and self._owner_ref() is None:
+            self.invalidate()  # dead owner: drop stale entries, store nothing
+            return
         if (old := self._entries.pop(key, None)) is not None:
             self._bytes -= old.nbytes
         self._entries[key] = snap
@@ -149,13 +161,26 @@ class PrefixCache:
         while self._bytes > self.max_bytes:
             self._bytes -= self._entries.popitem(last=False)[1].nbytes
 
+    def invalidate(self) -> None:
+        """Drop every entry; `hits`/`misses` counters are preserved.
+
+        Call after an in-place weight swap (`load_state_dict`, EMA, finetune)
+        that does not change `checkpoint_id`: `bind()` cannot see such a swap
+        and would serve stale KV for the old weights.
+        """
+        self._entries.clear()
+        self._bytes = 0
+
 
 class DecodeSession:
     # checkpoint_id names the weights actually loaded (path or hash). Loaders
     # outside M9 (M7 trainer, tools Engine/AgentSession) must pass it so the
     # prefix cache can key ownership by (checkpoint_id, weakref-or-None) and
     # detect an in-place weight swap on the same model object; without it the
-    # cache still works for weakrefable models but cannot see a swap.
+    # cache still works for weakrefable models but cannot see a swap. An
+    # in-place swap that leaves `checkpoint_id` unchanged (same-path reload,
+    # EMA) is likewise invisible to `bind()`: call `invalidate_cache(cache)`
+    # right after such a `load_state_dict`.
     def __init__(
         self,
         model: DormouseModel,
@@ -216,6 +241,20 @@ class DecodeSession:
             (max(int(b.attn.chunk), 1) for b in cast(Any, model.blocks) if isinstance(b.attn, KDA)),
             1,
         )
+
+    def _live_checkpoint_id(self) -> str | None:
+        # Loaders set `model.checkpoint_id` after the session exists (tools
+        # Engine/AgentSession do), so re-read it at bind time instead of
+        # trusting the id frozen in `__init__`.
+        return (
+            getattr(self.model, "checkpoint_id", None)
+            or getattr(self.model, "checkpoint_path", None)
+            or self.checkpoint_id
+        )
+
+    def invalidate_cache(self, cache: PrefixCache) -> None:
+        """Drop `cache` entries after an in-place weight swap; counters preserved."""
+        cache.invalidate()
 
     # ------------------------------------------------------------- one position
     def _kda_step(self, kda: KDA, x: torch.Tensor, st: _KDAState) -> torch.Tensor:
@@ -336,6 +375,11 @@ class DecodeSession:
 
     @torch.no_grad()
     def prefill(self, ids: torch.Tensor) -> torch.Tensor:
+        if self.passes > 1 and getattr(self.model, "scratch", None) is not None:
+            raise LoudError(
+                "incremental decode cannot carry scratchpad state over multiple passes",
+                "use loop_passes=1 or the full forward",
+            )
         seq = self._validate_prompt(ids)
         self._zero_states()
         head = (seq // self.tile) * self.tile
@@ -383,6 +427,13 @@ class DecodeSession:
         return _PrefixSnapshot(rows, self.token.clone())
 
     def _restore(self, snap: _PrefixSnapshot, length: int) -> bool:
+        tok = snap.token
+        if (
+            tok.shape != self.token.shape
+            or tok.dtype != self.token.dtype
+            or tok.device != self.token.device
+        ):
+            return False  # bad token: refuse before any state is copied
         if len(snap.states) != len(self.states) or any(
             len(a) != len(b) for a, b in zip(self.states, snap.states, strict=True)
         ):
@@ -414,7 +465,8 @@ class DecodeSession:
             if isinstance(st, _KDAState):
                 st.S.copy_(pair[0])
                 st.conv.copy_(pair[1])
-            else:  # tail beyond `length` keeps stale finite KV; `_gqa_step` masks keys > pos
+            else:  # tail beyond `length` keeps stale KV; `_gqa_step` masks keys
+                # > pos, but a NaN/Inf tail propagates (accepted limitation)
                 st.k[:, :, :length].copy_(pair[0]), st.v[:, :, :length].copy_(pair[1])
         self.pos.fill_(length)
         self.token.copy_(snap.token)
@@ -425,6 +477,7 @@ class DecodeSession:
         # One host copy per prefill keys the cache; the decode loop adds no
         # per-token host sync and the hit path copies state device-side only.
         # The suffix recomputes through the exact per-position recurrence.
+        # Return shape: a miss is full-sequence logits, a hit is suffix-only.
         if self.batch != 1 or ids.shape[0] != 1:
             raise LoudError("the prefix cache carries one sequence", "decode it at batch 1")
         if getattr(self.model, "scratch", None) is not None:
@@ -435,6 +488,7 @@ class DecodeSession:
                 "use a block multiple of the chunk",
             )
         seq = self._validate_prompt(ids)
+        self.checkpoint_id = self._live_checkpoint_id()
         cache.bind(self.model, self.checkpoint_id)
         id_bytes = ids.detach().cpu().contiguous().numpy().tobytes()
         hit, snap = cache.lookup(id_bytes, seq)

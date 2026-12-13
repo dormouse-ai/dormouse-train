@@ -39,14 +39,18 @@ def sweep(
         raise SystemExit(f"no held-out bin at {path}")
     tokens = TokenBin(path)
     results: dict[int, float] = {}
-    with torch.no_grad():
-        for count in passes:
-            model.loop_passes = count
-            total = 0.0
-            for window in range(windows):
-                x, y = tokens.batch(window, 1, config.model.seq_len, seed=11)
-                total += float(model.loss(x.to(device), y.to(device)))
-            results[count] = total / windows
+    was = int(model.loop_passes)
+    try:
+        with torch.no_grad():
+            for count in passes:
+                model.loop_passes = count
+                total = 0.0
+                for window in range(windows):
+                    x, y = tokens.batch(window, 1, config.model.seq_len, seed=11)
+                    total += float(model.loss(x.to(device), y.to(device)))
+                results[count] = total / windows
+    finally:
+        model.loop_passes = was
     return results
 
 
