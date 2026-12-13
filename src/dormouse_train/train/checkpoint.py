@@ -11,6 +11,7 @@ refused by name instead of being half-restored.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import fcntl
 import hashlib
@@ -215,9 +216,19 @@ def save(
     # Two saves run by two processes interleaved their renames and left `ckpt.step` at
     # 59 beside weights at step 999. The directory lock serialises them; the fsync order
     # makes one save durable before the other starts.
+    stamp = target.parent / "ckpt.step"
+    stamp_tmp = target.parent / f".{stamp.name}.tmp"
     lock = os.open(target.parent, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        #: Orphans of a SIGKILLed save (no exception path ran to clean them). Under
+        #: the lock no live save owns them. The fixed-name stamp tmp is exempt: it
+        #: is refreshed in place before publish, and until then its survival is the
+        #: stranded-publish evidence `load` reads (see `_stranded_by_kill`).
+        for pattern in (f".{target.name}.*.tmp", f".{target.name}.*.bak", f".{stamp.name}.*.bak"):
+            for orphan in target.parent.glob(pattern):
+                with contextlib.suppress(OSError):
+                    orphan.unlink(missing_ok=True)
         handle, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
         os.close(handle)
         temporary = Path(name)
@@ -228,25 +239,18 @@ def save(
             #: next boot has never heard of.
             with temporary.open("rb") as weights:
                 os.fsync(weights.fileno())
-            stamp = target.parent / "ckpt.step"
-            #: The weights and the marker are two names; a failure after the weights are
-            #: published but before the marker is would leave step 10 beside step 3, a
-            #: pair `load` refuses and the run cannot resume from. Keep the previous
-            #: pair as hard links so a failed publish can put both back.
+            #: Both tmps fsynced before publish: the weights rename is the one atomic
+            #: unit (payload carries its step), then the stamp rename health reads. A
+            #: kill between them leaves the complete stamp tmp as `load` evidence.
+            with stamp_tmp.open("w", encoding="utf-8") as marker:
+                marker.write(str(step))
+                marker.flush()
+                os.fsync(marker.fileno())
             weights_backup = _backup(target)
             stamp_backup = _backup(stamp)
             try:
                 os.replace(temporary, target)
                 _fsync_directory(target.parent)
-                #: A health check must not load 900 MB of weights to learn the step, so
-                #: the step is stamped beside the checkpoint. Written and flushed after
-                #: the weights are in place, so a crash can leave a stamp newer than the
-                #: weights but never a renamed sum of two saves.
-                stamp_tmp = target.parent / f".{stamp.name}.tmp"
-                with stamp_tmp.open("w", encoding="utf-8") as marker:
-                    marker.write(str(step))
-                    marker.flush()
-                    os.fsync(marker.fileno())
                 os.replace(stamp_tmp, stamp)
                 _fsync_directory(target.parent)
             except BaseException:
@@ -268,6 +272,22 @@ def save(
     finally:
         os.close(lock)
     return target
+
+
+def _stranded_by_kill(directory: Path, stamped: int, step: int) -> bool:
+    """True when a kill between the two renames stranded a lagging stamp.
+
+    The weights payload is one atomic rename, so it is always a whole save; a
+    complete stamp tmp still naming exactly its step proves the stamp lag is that
+    save's interrupted publish, not a second save's marker. Anything else (no tmp,
+    a partial tmp, a stamp ahead of the weights) is not evidence and stays refused.
+    """
+    if stamped >= step:
+        return False
+    try:
+        return (directory / ".ckpt.step.tmp").read_text(encoding="utf-8").strip() == str(step)
+    except OSError:
+        return False
 
 
 def _backup(path: Path) -> Path | None:
@@ -409,8 +429,9 @@ def _read_checkpoint(source: Path) -> Checkpoint:
     step = cast(int, raw["step"])
     #: `ckpt.step` and `ckpt.pt` must describe one save. Two concurrent saves once left
     #: the marker at 59 beside weights at 999, and the run resumed 940 steps into the
-    #: past. A save now writes both in one order; a pair that still disagrees by more
-    #: than a step is two different saves and neither can be trusted.
+    #: past. A save now writes both in one order under the directory lock; a pair that
+    #: still disagrees by more than a step is refused, except a stamp lagging a whole
+    #: payload whose complete stamp tmp survived the publish (see `_stranded_by_kill`).
     marker = source.parent / "ckpt.step"
     if marker.exists():
         try:
@@ -421,7 +442,7 @@ def _read_checkpoint(source: Path) -> Checkpoint:
                 "restore both files from a copy; a checkpoint whose step is unknown "
                 "cannot be resumed",
             ) from exc
-        if abs(stamped - step) > 1:
+        if abs(stamped - step) > 1 and not _stranded_by_kill(source.parent, stamped, step):
             raise LoudError(
                 f"checkpoint {source} holds step {step} but {marker.name} says {stamped}",
                 "the weights and the step marker disagree by more than one step: they "
