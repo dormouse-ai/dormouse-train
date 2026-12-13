@@ -327,14 +327,19 @@ def stash_dscale(module: nn.Module, slot: str, scale: torch.Tensor, value: torch
     """Accumulate a dense-identity scale grad on the module for scale_grads() to consume.
 
     fp4 dw backward: `sum(dt*code)` on quantised dt amplifies error by cancellation,
-    so the caller passes `sum(g*(x@code^T))` instead. Buffer per (module, slot),
-    deleted on consumption by scale_grads: spans uses since the last consumption.
+    so the caller passes `sum(g*(x@code^T))` instead. Keyed by `scale.data_ptr()`
+    (the held tensor keeps the ptr alive, so no ABA reuse): slot names disagree
+    across callers (`weight` in _code_slots vs `w` in lowbit_mm) and must not
+    split one scale's accumulation or let a same-slot/different-ptr stash
+    overwrite another. `slot` is retained for caller compatibility only.
+    Contributions to one scale ptr merge; deleted on consumption by
+    scale_grads: spans uses since the last consumption.
     """
-    stash = cast(dict[str, list[Any]], module.__dict__.setdefault("_dscale_stash", {}))
-    held = stash.get(slot)
-    if held is None or held[0].data_ptr() != scale.data_ptr():
+    stash = cast(dict[int, list[Any]], module.__dict__.setdefault("_dscale_stash", {}))
+    held = stash.get(scale.data_ptr())
+    if held is None:
         held = [scale, torch.zeros_like(scale, dtype=torch.float32)]
-        stash[slot] = held
+        stash[scale.data_ptr()] = held
     held[1].add_(value.to(torch.float32))
 
 
@@ -346,24 +351,24 @@ def scale_grads(model: nn.Module) -> int:
     retained and still accumulating, scale.grad untouched. First call with
     grad present consumes the stash (entry deleted, never re-read); a repeat
     call with grad None leaves the consumed scale.grad in place; with grad
-    present and no stash it recomputes from grad*code."""
+    present and no stash it recomputes from grad*code. Stash lookup is by
+    scale.data_ptr() (see stash_dscale); slots tied to one scale ptr consume
+    it once (first grad-present slot wins, later tied slots skip) so a tied
+    second slot cannot overwrite the merged grad with a recompute."""
     count = 0
     with torch.no_grad():
         for module in model.modules():
+            seen_ptrs: set[int] = set()
             for slot, (shadow, scale) in getattr(module, "_code_slots", {}).items():
                 if shadow.grad is None:
                     continue
+                ptr = scale.data_ptr()
+                if ptr in seen_ptrs:
+                    continue
+                seen_ptrs.add(ptr)
                 stash_map = module.__dict__.get("_dscale_stash", {})
-                stash_key = next(
-                    (
-                        key
-                        for key, held in stash_map.items()
-                        if held[0] is scale or held[0].data_ptr() == scale.data_ptr()
-                    ),
-                    None,
-                )
-                if stash_key is not None:
-                    held = stash_map.pop(stash_key)
+                held = stash_map.pop(ptr, None)
+                if held is not None:
                     scale.grad = held[1].clone().to(scale.dtype)
                 else:
                     entry = module.__dict__.get("_codes", {}).get(slot)

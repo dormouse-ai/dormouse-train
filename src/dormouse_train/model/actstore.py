@@ -120,6 +120,11 @@ def store_fp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     _check_width(x)
     shape = x.shape
     width = shape[-1]
+    if x.numel() == 0:  # grid would be 0 on CUDA; empty round-trips as empty
+        return (
+            torch.empty((*shape[:-1], width // 2), dtype=torch.uint8, device=x.device),
+            torch.empty((*shape[:-1], width // GROUP), dtype=torch.bfloat16, device=x.device),
+        )
     if x.is_cuda and _triton_ok():
         flat = x.detach().contiguous().reshape(-1)
         n = flat.numel()
@@ -154,6 +159,8 @@ def load_fp4(
     packed: torch.Tensor, scales: torch.Tensor, shape: tuple[int, ...], dtype: torch.dtype
 ) -> torch.Tensor:
     """Upcast packed E2M1 codes to `dtype` at `shape`."""
+    if packed.numel() == 0:  # reshape(-1, 0) is ambiguous for (..., 0) widths
+        return torch.empty(shape, dtype=dtype, device=packed.device)
     width = shape[-1]
     flat = packed.reshape(-1, width // 2)
     code = torch.stack((flat & 0x0F, (flat >> 4) & 0x0F), dim=-1).reshape(-1, width)

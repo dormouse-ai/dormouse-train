@@ -26,7 +26,7 @@ from collections.abc import Iterator
 import pytest
 import torch
 
-from dormouse_train.model import fp4_bwd, lowbit_mm
+from dormouse_train.model import actstore, fp4_bwd, lowbit_mm
 
 #: The kernel tests need a card; the shape refusal is pure Python and runs anywhere.
 needs_cuda = pytest.mark.skipif(
@@ -143,7 +143,7 @@ def _input_grad(
 
 
 @needs_cuda
-def test_the_backward_takes_the_quantiser_pack() -> None:
+def test_the_backward_takes_the_quantiser_pack(monkeypatch: pytest.MonkeyPatch) -> None:
     m, k, n = 128, 768, 128
     lowbit_mm.set_mode("fp4")
     lowbit_mm.set_backward("dw")
@@ -159,15 +159,16 @@ def test_the_backward_takes_the_quantiser_pack() -> None:
     assert stats.get("quantise_pair", 0) == 1, stats
 
     #: Arm 2: same weights, same input, the fused quantiser disabled: the backward
-    #: packs the activation itself, and must land on the same gradient.
+    #: packs the activation itself, and must land on the same gradient. Disabled at
+    #: the real seam `fp4_bwd.quantise_pair` (lowbit_mm._quantised calls it there;
+    #: there is no `lowbit_mm.quantise_pair`), plus clear_tpacks/clear_quantised so
+    #: neither the published dw pack nor the forward codes cache can leak Arm 1 in.
     fp4_bwd.clear_tpacks()
+    lowbit_mm.clear_quantised()
     module.__dict__.pop("_fp4_shift", None)
     shadow.grad = None
-    lowbit_mm.quantise_pair = lambda *a, **kw: None  # type: ignore[assignment]
-    try:
-        separate = _weight_grad(module, x, shadow)
-    finally:
-        del lowbit_mm.quantise_pair
+    monkeypatch.setattr(fp4_bwd, "quantise_pair", lambda *a, **kw: None)
+    separate = _weight_grad(module, x, shadow)
     stats = lowbit_mm.take_stats()
     assert stats.get("bwd_dw_pack", 0) == 1, stats
     assert stats.get("bwd_dw_fused", 0) == 0, stats
@@ -239,3 +240,61 @@ def test_a_64_aligned_window_keeps_the_whole_fp4_backward() -> None:
     assert stats.get("bwd_dw_fp4") == 1, stats
     assert stats.get("bwd_dw_dense", 0) == 0, stats
     assert shadow.grad is not None and shadow.grad.shape == (n, k)
+
+
+def test_empty_fp4_store_round_trips() -> None:
+    """numel==0 shapes pass _check_width and must not launch a grid-0 kernel."""
+    for shape in ((0, 768), (2, 0)):
+        x = torch.zeros(shape, dtype=torch.bfloat16)
+        packed, scales = actstore.store_fp4(x)
+        assert packed.shape == (*shape[:-1], shape[-1] // 2)
+        assert scales.shape == (*shape[:-1], shape[-1] // actstore.GROUP)
+        assert packed.dtype == torch.uint8
+        assert scales.dtype == torch.bfloat16
+        decoded = actstore.load_fp4(packed, scales, shape, x.dtype)
+        assert decoded.shape == shape and decoded.numel() == 0
+
+
+@needs_cuda
+def test_empty_fp4_store_round_trips_on_cuda() -> None:
+    for shape in ((0, 768), (2, 0)):
+        x = torch.zeros(shape, device="cuda", dtype=torch.bfloat16)
+        packed, scales = actstore.store_fp4(x)
+        assert packed.shape == (*shape[:-1], shape[-1] // 2)
+        assert scales.shape == (*shape[:-1], shape[-1] // actstore.GROUP)
+        decoded = actstore.load_fp4(packed, scales, shape, x.dtype)
+        assert decoded.shape == shape and decoded.numel() == 0
+
+
+def test_stash_two_slots_keyed_by_scale_ptr() -> None:
+    """Distinct u/v scales stay separate; same-ptr alias slots merge, tied consumes once."""
+    from dormouse_train.model import quant
+    from dormouse_train.model.tsct import NativeFactorLinear
+
+    torch.manual_seed(0)
+    mod = NativeFactorLinear(8, 6, rank=2, std=0.1)
+    quant.stash_dscale(mod, "u", mod.scale_u, torch.tensor(1.5))
+    quant.stash_dscale(mod, "v", mod.scale_v, torch.tensor(-2.5))
+    quant.stash_dscale(mod, "w", mod.scale_u, torch.tensor(0.5))  # alias merges into u
+    mod.u.grad = torch.randn_like(mod.u)
+    mod.v.grad = torch.randn_like(mod.v)
+    assert quant.scale_grads(mod) == 2
+    assert float(mod.scale_u.grad) == pytest.approx(2.0)
+    assert float(mod.scale_v.grad) == pytest.approx(-2.5)
+
+    class Tied(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.a = torch.nn.Parameter(torch.ones(2, 2))
+            self.b = torch.nn.Parameter(torch.ones(2, 2))
+            self.scale = torch.nn.Parameter(torch.tensor(1.0))
+            quant._register(self, "a", self.a, self.scale)
+            quant._register(self, "b", self.b, self.scale)
+
+    tied = Tied()
+    quant.stash_dscale(tied, "a", tied.scale, torch.tensor(1.0))
+    quant.stash_dscale(tied, "w", tied.scale, torch.tensor(2.0))  # weight-vs-w alias
+    tied.a.grad = torch.ones_like(tied.a)
+    tied.b.grad = torch.ones_like(tied.b)
+    assert quant.scale_grads(tied) == 1
+    assert float(tied.scale.grad) == pytest.approx(3.0)
