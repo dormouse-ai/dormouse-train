@@ -118,7 +118,10 @@ class Trainer:
         from .gpulock import claim as _claim
 
         #: `device=None` means "pick one", which is CUDA on this box, so the claim must
-        #: be decided after the default rather than on the raw argument.
+        #: be decided after the default rather than on the raw argument. An empty
+        #: string is the same "pick one" the CLI parser normalizes to None.
+        if device == "":
+            device = None
         resolved = str(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         if resolved.startswith("cuda"):
             _claim(config.train.out)

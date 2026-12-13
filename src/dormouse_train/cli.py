@@ -6,13 +6,7 @@ import argparse
 import dataclasses
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    import torch
-
-    from dormouse_train.data.bin import TokenBin
-    from dormouse_train.data.sft import SFTBin
+from typing import Any
 
 from dormouse_core.errors import LoudError
 
@@ -60,6 +54,16 @@ def _default_device() -> str:
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
+#: Optional heavy dependencies a handler may need; a missing one is a
+#: refusal with a way out, not a raw import traceback.
+_KNOWN_OPTIONAL = frozenset({"torch", "fla", "bitsandbytes", "triton", "dormouse_kernels"})
+
+
+def _device_or_none(value: str) -> str | None:
+    """An empty `--device ''` means "pick one", same as omitting it."""
+    return value or None
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="dormouse-train")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -85,7 +89,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="resume the weights but start AdamW moments fresh; costs about 1000 steps",
     )
-    train.add_argument("--device", default=None)
+    train.add_argument("--device", type=_device_or_none, default=None)
     train.add_argument("--init-from", type=Path, default=None, help="warm start from ckpt.pt")
     train.add_argument(
         "--allow-code-drift",
@@ -98,7 +102,7 @@ def _parser() -> argparse.ArgumentParser:
     evaluate = commands.add_parser("eval")
     evaluate.add_argument("--config", type=Path, required=True)
     evaluate.add_argument("--checkpoint", type=Path, default=None)
-    evaluate.add_argument("--device", default=None)
+    evaluate.add_argument("--device", type=_device_or_none, default=None)
     evaluate.add_argument(
         "--allow-code-drift",
         action="store_true",
@@ -107,7 +111,9 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def heldout_loader(config: Config) -> TokenBin | SFTBin:
+# Return annotated Any, not TokenBin | SFTBin: those names are lazy imports,
+# and `get_type_hints` would raise NameError until a lazy access caches them.
+def heldout_loader(config: Config) -> Any:
     """Return the held-out loader that matches the run's training denominator.
 
     The trainer scores an SFT run by its assistant-only loss (`model.loss(..., mask=)`),
@@ -150,8 +156,10 @@ def _doctor(config: Config) -> int:
     return 1 if failures else 0
 
 
+# `device` annotated Any, not torch.device: torch is lazy, so annotating it
+# makes `get_type_hints` raise NameError until a lazy access caches it.
 def _evaluate(
-    config: Config, checkpoint: Path, device: torch.device, *, allow_code_drift: bool = False
+    config: Config, checkpoint: Path, device: Any, *, allow_code_drift: bool = False
 ) -> float:
     """Load one checkpoint, score the held-out stream, print and return BPB."""
     from dormouse_train.data.sft import SFTBin
@@ -192,9 +200,7 @@ def _evaluate(
     return value
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Run one command and return its exit code."""
-    args = _parser().parse_args(argv)
+def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "health":
         from .train.health import check_health
 
@@ -250,6 +256,22 @@ def main(argv: list[str] | None = None) -> int:
         allow_code_drift=args.allow_code_drift,
     )
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run one command and return its exit code."""
+    args = _parser().parse_args(argv)
+    try:
+        return _dispatch(args)
+    except ModuleNotFoundError as exc:
+        root = (exc.name or "").split(".")[0]
+        if root in _KNOWN_OPTIONAL:
+            raise LoudError(
+                f"optional dependency {root} is required for this command",
+                "install the extras that provide it, or use the eager fallback "
+                "where one exists (e.g. no kernels extra / CPU device)",
+            ) from exc
+        raise
 
 
 if __name__ == "__main__":
