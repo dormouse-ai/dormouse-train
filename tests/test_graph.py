@@ -492,11 +492,6 @@ def _records(config: Config) -> list[dict[str, object]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def _losses(config: Config) -> list[float]:
-    """The loss of every `step` event, in order."""
-    return [float(r["loss"]) for r in _records(config) if r["kind"] == "step"]
-
-
 @needs_cuda
 @pytest.mark.gpu
 def test_a_graph_step_reports_gradient_checkpointing_and_the_loop(tmp_path: Path) -> None:
@@ -511,7 +506,12 @@ def test_a_graph_step_reports_gradient_checkpointing_and_the_loop(tmp_path: Path
 
     steps = [r for r in _records(config) if r["kind"] == "step"]
     assert [r["step"] for r in steps] == [0, 1]
-    assert all(math.isfinite(float(r["loss"])) for r in steps)
+    #: Loss reaches the host on an eval boundary only: `done = step + 1` is a
+    #: boundary when `done % eval_every == 0` or `done == total`. With eval_every=99
+    #: and total=2, step 0 is off-boundary and step 1 closes the run.
+    assert steps[0]["loss"] is None
+    assert isinstance(steps[1]["loss"], float)
+    assert math.isfinite(steps[1]["loss"])
     start = next(r for r in _records(config) if r["kind"] == "start")
     assert start["cuda_graph"] is True
 
@@ -534,7 +534,17 @@ def test_a_resumed_graph_run_keeps_the_trajectory(tmp_path: Path) -> None:
     Trainer(split, steps=2, device="cuda").run()
     Trainer(split, steps=4, device="cuda", resume=True).run()
 
-    assert _losses(split) == pytest.approx(_losses(full), abs=1e-6)
+    full_steps = [r for r in _records(full) if r["kind"] == "step"]
+    split_steps = [r for r in _records(split) if r["kind"] == "step"]
+    #: Loss reaches the journal on an eval boundary only: `done % eval_every == 0`
+    #: or `done == total`. eval_every=99 leaves one boundary at the last step of
+    #: each run; the split run's first process also closed a boundary at its own
+    #: end, step 1, where the uninterrupted run has none.
+    assert [r["loss"] is None for r in full_steps] == [True, True, True, False]
+    assert [r["loss"] is None for r in split_steps] == [True, False, True, False]
+    full_final, split_final = full_steps[3]["loss"], split_steps[3]["loss"]
+    assert isinstance(full_final, float) and isinstance(split_final, float)
+    assert split_final == pytest.approx(full_final, abs=1e-6)
     assert [r["step"] for r in _records(split) if r["kind"] == "step"] == [0, 1, 2, 3]
 
 
