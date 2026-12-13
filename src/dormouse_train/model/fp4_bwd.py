@@ -18,6 +18,8 @@ from typing import Any
 
 import torch
 
+from .lowbit_mm import _pow2
+
 __all__ = [
     "clear_tpacks",
     "dw_armed",
@@ -33,10 +35,6 @@ __all__ = [
 FLOOR = 0.001953125
 CEIL = 6.0
 _TPACKS: dict[tuple[int, int], tuple[int, torch.Tensor, torch.Tensor]] = {}
-
-
-def _pow2(k: int) -> int:
-    return 1 << max(0, (k - 1).bit_length())
 
 
 if True:  # kernels decorated at import; Triton is a hard dependency here

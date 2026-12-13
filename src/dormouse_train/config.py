@@ -169,10 +169,6 @@ class ModelConfig:
     keystore_search: str = "exact"
     keystore_ivf_clusters: int = 1024
     keystore_ivf_probes: int = 16
-    step_jepa_weight: float = 0.0
-    step_jepa_var_weight: float = 0.01
-    step_jepa_cov_weight: float = 0.02
-    step_jepa_contrast_weight: float = 0.0
     token_merge_ratio: float = 0.0
     token_merge_window: int = 64
 
@@ -264,7 +260,6 @@ class TrainConfig:
     optimizer: str = "adamw"
     row_lr: float = 0.0
     shadow_dtype: str = "fp32"
-    research: bool = False
     lr_muon: float = 2.5e-4
     lr_adamw: float = 2e-4
     flip_gamma: float = 0.9
@@ -288,8 +283,6 @@ class AntiHallucConfig:
     """Anti-hallucination switches; every mechanism is off unless asked for."""
 
     eval: bool = False
-    eval_set: Path | None = None
-    sft_grounding: bool = False
     verifier: bool = False
     hallucination_steering: bool = False
     steering_strength: float = 1.0

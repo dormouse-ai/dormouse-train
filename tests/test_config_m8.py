@@ -39,9 +39,6 @@ CLASSES = {
 #: Read only by `config_validate` (a refusal gate), by design.
 VALIDATOR_ONLY = {
     "model.loop_scan_incompatible",
-    "train.research",
-    "antihalluc.eval_set",
-    "antihalluc.sft_grounding",
 }
 
 #: Phase1 fields (dirty main tree): parsed and validated here, no consumer in
@@ -57,10 +54,6 @@ CONSUMER_ABSENT = {
     "model.keystore_search",
     "model.keystore_ivf_clusters",
     "model.keystore_ivf_probes",
-    "model.step_jepa_weight",
-    "model.step_jepa_var_weight",
-    "model.step_jepa_cov_weight",
-    "model.step_jepa_contrast_weight",
 }
 
 
@@ -189,7 +182,6 @@ def test_omitted_keys_keep_the_old_loader_defaults(tmp_path: Path, monkeypatch) 
     assert config.train.gate_every == 0
     assert config.model.tape_address_mode == "shift"
     assert config.model.keystore_search == "exact"
-    assert config.model.step_jepa_weight == 0.0
     assert config.model.vision_encoder is False
 
 

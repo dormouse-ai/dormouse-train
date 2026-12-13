@@ -22,7 +22,6 @@ __all__ = [
     "NativeInt4Linear",
     "binarize",
     "int4_quantized",
-    "native_binarize",
     "native_int4ize",
 ]
 
@@ -69,17 +68,6 @@ class NativeBinaryLinear(nn.Linear):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return functional.linear(x, binarize(self.weight, self.scale), self.bias)
-
-
-def native_binarize(model: nn.Module) -> int:
-    swapped = 0
-    for module in model.modules():
-        if type(module) is nn.Linear:
-            module.__class__ = NativeBinaryLinear
-            with torch.no_grad():
-                module.scale = nn.Parameter(scale_for_rms(module.weight))
-            swapped += 1
-    return swapped
 
 
 class _Int4STE(torch.autograd.Function):

@@ -119,7 +119,7 @@ def main() -> None:
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=6)
     parser.add_argument("--parity", type=int, default=0)
-    parser.add_argument("--arms", default="loop,batched,triton")
+    parser.add_argument("--arms", default="loop,triton")
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
     config = load_config(args.config)

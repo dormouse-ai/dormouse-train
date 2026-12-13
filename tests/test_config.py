@@ -287,12 +287,10 @@ def test_the_quantisation_slots_default_to_the_product_arm(tmp_path: Path) -> No
     assert config.model.ffn_tsct_rank == 0
 
 
-def test_a_dense_model_is_refused_outside_a_research_run(tmp_path: Path) -> None:
-    """`none` exists only for a measurement arm, and the arm must say so in the journal."""
-    with pytest.raises((ValueError, LoudError), match=r"research"):
+def test_a_dense_model_is_refused(tmp_path: Path) -> None:
+    """`none` is not a product arm: the product is ternary_native or int4_native."""
+    with pytest.raises((ValueError, LoudError), match=r"not a product mode"):
         load_config(write_config(tmp_path, weight_qat="none"))
-    config = load_config(write_config(tmp_path, weight_qat="none", train={"research": True}))
-    assert config.model.weight_qat == "none"
 
 
 def test_the_quantisation_slots_are_parsed(tmp_path: Path) -> None:
@@ -593,8 +591,6 @@ def add_antihalluc(path: Path, **fields: object) -> Path:
 def test_the_antihalluc_switches_default_to_off(tmp_path: Path) -> None:
     anti = load_config(write_config(tmp_path)).antihalluc
     assert anti.eval is False
-    assert anti.eval_set is None
-    assert anti.sft_grounding is False
     assert anti.verifier is False
     assert anti.hallucination_steering is False
     assert anti.steering_strength == 1.0
@@ -604,13 +600,10 @@ def test_the_antihalluc_switches_default_to_off(tmp_path: Path) -> None:
 
 def test_the_antihalluc_switches_are_parsed(tmp_path: Path) -> None:
     path = write_config(tmp_path)
-    eval_set = tmp_path / "eval.jsonl"
-    eval_set.write_text("{}\n", encoding="utf-8")
     calibration = tmp_path / "calibration.npz"
     calibration.write_bytes(b"")
     add_antihalluc(
         path,
-        eval_set=str(eval_set),
         hallucination_steering=True,
         steering_strength=0.25,
         steering_layer=0,
@@ -618,8 +611,6 @@ def test_the_antihalluc_switches_are_parsed(tmp_path: Path) -> None:
     )
     anti = load_config(path).antihalluc
     assert anti.eval is False
-    assert anti.eval_set == eval_set
-    assert anti.sft_grounding is False
     assert anti.verifier is False
     assert anti.hallucination_steering is True
     assert anti.steering_strength == 0.25
@@ -627,14 +618,10 @@ def test_the_antihalluc_switches_are_parsed(tmp_path: Path) -> None:
     assert anti.calibration == calibration
 
 
-@pytest.mark.parametrize("flag", ["eval", "sft_grounding", "verifier"])
+@pytest.mark.parametrize("flag", ["eval", "verifier"])
 def test_an_unwired_antihalluc_switch_is_refused(tmp_path: Path, flag: str) -> None:
     """A parsed-but-unused switch would let a report claim a pipeline that never ran."""
     fields: dict[str, object] = {flag: True}
-    if flag == "eval":
-        eval_set = tmp_path / "eval.jsonl"
-        eval_set.write_text("{}\n", encoding="utf-8")
-        fields["eval_set"] = str(eval_set)
     path = add_antihalluc(write_config(tmp_path), **fields)
     with pytest.raises(LoudError, match=rf"antihalluc\.{flag} is true but it is not wired"):
         load_config(path)
@@ -653,17 +640,12 @@ def test_a_steering_layer_outside_the_stack_is_refused(tmp_path: Path) -> None:
             load_config(path)
 
 
-def test_eval_needs_a_set(tmp_path: Path) -> None:
-    path = add_antihalluc(write_config(tmp_path), eval=True)
-    with pytest.raises(ValueError, match="eval_set is missing"):
-        load_config(path)
-
-
-def test_a_missing_eval_set_is_refused(tmp_path: Path) -> None:
-    path = add_antihalluc(
-        write_config(tmp_path), eval=True, eval_set=str(tmp_path / "absent.jsonl")
-    )
-    with pytest.raises(ValueError, match="eval_set does not exist"):
+@pytest.mark.parametrize("key", ["eval_set", "sft_grounding"])
+def test_a_removed_antihalluc_key_is_refused_by_name(tmp_path: Path, key: str) -> None:
+    """An archive config naming a dropped field fails loudly, never silently ignores it."""
+    value = str(tmp_path / "eval.jsonl") if key == "eval_set" else True
+    path = add_antihalluc(write_config(tmp_path), **{key: value})
+    with pytest.raises(LoudError, match=rf"unknown key\(s\) in \[antihalluc\]: {key}"):
         load_config(path)
 
 

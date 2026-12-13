@@ -20,7 +20,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-__all__ = ["LocalDecoder", "LocalEncoder", "local_model"]
+__all__ = ["LocalDecoder", "LocalEncoder"]
 
 
 class LocalEncoder(nn.Module):
@@ -89,13 +89,3 @@ class LocalDecoder(nn.Module):
         flat_logits: torch.Tensor = self.head(hidden)
         batch, patches = targets.shape[0], targets.shape[1]
         return flat_logits.reshape(batch, patches, size, -1)
-
-
-def local_model(
-    alphabet: int, width: int, d_model: int, layers: int = 2
-) -> tuple[LocalEncoder, LocalDecoder]:
-    """Both halves, built together so an arm cannot ship with only one."""
-    return (
-        LocalEncoder(alphabet, width, d_model, layers),
-        LocalDecoder(alphabet, width, d_model, layers),
-    )

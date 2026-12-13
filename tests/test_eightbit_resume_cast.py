@@ -16,7 +16,7 @@ import torch
 from dormouse_train.optim.eightbit import AdamW8Bit
 
 SHAPES = [(37,), (8, 64), (2049,)]
-MODES = ("loop", "batched")
+MODES = ("loop",)
 
 
 def _params(dtype: torch.dtype, seed: int = 7) -> list[torch.nn.Parameter]:

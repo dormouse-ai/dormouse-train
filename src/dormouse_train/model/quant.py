@@ -33,7 +33,6 @@ __all__ = [
     "scale_for_rms",
     "scale_grads",
     "set_code_cache",
-    "set_step_code_cache",
     "set_width",
     "stash_dscale",
     "take_ste_backward",
@@ -193,11 +192,6 @@ def refresh_scales(model: nn.Module) -> int:
 def set_code_cache(enabled: bool) -> None:
     global _code_cache
     _code_cache = bool(enabled)
-
-
-def set_step_code_cache(enabled: bool) -> None:
-    global _step_cache
-    _step_cache = bool(enabled)
 
 
 def begin_step_code_cache() -> None:

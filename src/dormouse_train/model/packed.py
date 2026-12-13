@@ -17,6 +17,8 @@ import torch
 from dormouse_core.errors import LoudError
 from torch.nn import functional
 
+from .actstore import _triton_ok
+
 __all__ = [
     "dense_int4",
     "enabled_for",
@@ -193,14 +195,6 @@ def transposed_int4_codes(
             lambda: _int4_pack(shadow.T.contiguous()),
         ),
     )
-
-
-def _triton_ok() -> bool:
-    try:
-        import triton  # noqa: F401
-    except ImportError:
-        return False
-    return True
 
 
 if _triton_ok():  # pragma: no cover - kernel body runs only on CUDA

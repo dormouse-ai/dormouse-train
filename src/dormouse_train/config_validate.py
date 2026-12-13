@@ -610,14 +610,10 @@ def validate(config: Config) -> None:
         raise ValueError(f"model.loop_contract must be in (0, 1], got {model.loop_contract}")
     if model.hbit_bits not in (0, 4):
         raise ValueError(f"model.hbit_bits must be 0 or 4, got {model.hbit_bits}")
-    if model.weight_qat not in ("ternary_native", "int4_native") and not (
-        model.weight_qat == "none" and train.research
-    ):
+    if model.weight_qat not in ("ternary_native", "int4_native"):
         raise LoudError(
             f"model.weight_qat={model.weight_qat!r} is not a product mode",
-            "the product builds ternary_native (2-bit) or int4_native (4-bit) weights; "
-            "the dense arm is a research control only: set train.research=true, which "
-            "the run journal records, and never report its numbers as a product result",
+            "the product builds ternary_native (2-bit) or int4_native (4-bit) weights",
         )
     if model.weight_qat == "int4_native":
         if model.lowbit_mode != "off":
@@ -937,13 +933,8 @@ def validate(config: Config) -> None:
             f"antihalluc.steering_layer must be in [-{model.layers}, {model.layers}), "
             f"got {anti.steering_layer}"
         )
-    if anti.eval and anti.eval_set is None:
-        raise ValueError("antihalluc.eval is true but antihalluc.eval_set is missing")
-    if anti.eval_set is not None and not anti.eval_set.exists():
-        raise ValueError(f"antihalluc.eval_set does not exist: {anti.eval_set}")
     for name, enabled in (
         ("eval", anti.eval),
-        ("sft_grounding", anti.sft_grounding),
         ("verifier", anti.verifier),
     ):
         if enabled:
@@ -1024,46 +1015,6 @@ def validate(config: Config) -> None:
         raise ValueError(f"model.c_lat must be in [0, d_model], got {model.c_lat}")
     if model.kda_chunk < 1:
         raise ValueError(f"model.kda_chunk must be > 0, got {model.kda_chunk}")
-    if model.step_jepa_weight < 0.0:
-        raise ValueError(
-            f"model.step_jepa_weight={model.step_jepa_weight} would reward a bad "
-            "next-segment prediction; use 0.0 to turn the objective off"
-        )
-    if (
-        model.step_jepa_var_weight < 0.0
-        or model.step_jepa_cov_weight < 0.0
-        or model.step_jepa_contrast_weight < 0.0
-    ):
-        raise ValueError(
-            "model.step_jepa_var_weight/step_jepa_cov_weight/step_jepa_contrast_weight "
-            "must be >= 0: a negative anti-collapse/contrastive weight rewards "
-            "collapsing latents or repelling the true next segment"
-        )
-    if model.step_jepa_weight > 0.0 and model.patch_size > 1:
-        raise ValueError(
-            "model.step_jepa_weight > 0 with patch_size > 1: the patcher hands "
-            "vectors, not token rows, so there are no turn segments to encode"
-        )
-    if model.step_jepa_weight > 0.0:
-        refused = _refused(
-            [
-                ("data.kind != 'sft' (no SFT mask)", data.kind != "sft"),
-                ("train.cuda_graph", train.cuda_graph),
-                ("model.loop_scan", model.loop_scan),
-            ]
-        )
-        if refused:
-            raise ValueError(
-                f"model.step_jepa_weight={model.step_jepa_weight} > 0 does not run "
-                f"with {', '.join(refused)}: the JEPA loss needs an SFT mask, no "
-                "cuda_graph capture and no scan pass slices, so it could never "
-                "fire; set step_jepa_weight = 0 or drop the named setting"
-            )
-    if model.step_jepa_weight > 0.0 and model.sleep_chunks > 1:
-        raise ValueError(
-            "model.step_jepa_weight > 0 with sleep_chunks > 1: the sleep path "
-            "scores chunk by chunk and never holds the whole turn hidden stream"
-        )
     if "kda" in kinds and model.seq_len % model.kda_chunk:
         raise ValueError(
             f"model.seq_len={model.seq_len} does not tile model.kda_chunk="

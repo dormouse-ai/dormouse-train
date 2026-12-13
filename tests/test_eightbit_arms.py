@@ -1,10 +1,7 @@
-"""The three arms of AdamW8Bit must be one optimizer, not three.
+"""The two arms of AdamW8Bit must be one optimizer, not two.
 
-The reference arm is the per-parameter loop. `batched` is the chunked `_foreach`
-update and `triton` is the one-kernel-per-parameter update. In fp32 there is no
-stochastic rounding, so the arms must agree bit for bit. In bf16 the rounding stream
-differs by construction, so the test measures the band with a second reference run and
-requires the arm to sit inside it.
+The reference arm is the per-parameter loop; `triton` is the one-kernel-per-parameter
+update. The fused test checks that the kernel stays within one code LSB of the loop.
 """
 
 from __future__ import annotations
@@ -56,35 +53,6 @@ def _run(
     for _ in range(steps):
         optimizer.step()
     return [param.detach().double().flatten().cpu() for param in params]
-
-
-def _distance(a: list[torch.Tensor], b: list[torch.Tensor]) -> float:
-    total = 0.0
-    for x, y in zip(a, b, strict=False):
-        total += (x - y).pow(2).sum().item()
-    return total**0.5
-
-
-def test_the_batched_arm_is_bit_exact_in_fp32(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No rounding, so a different layout is allowed but a different number is not."""
-    from dormouse_train.optim import eightbit
-
-    device = torch.device("cpu")
-    reference = _run("loop", torch.float32, device, steps=3)
-    #: 4,096 elements a chunk crosses many chunk and block boundaries at these shapes.
-    monkeypatch.setattr(eightbit, "CHUNK_ELEMENTS", 4096)
-    batched = _run("batched", torch.float32, device, steps=3)
-    assert all(torch.equal(x, y) for x, y in zip(reference, batched, strict=False))
-
-
-def test_the_batched_arm_sits_inside_the_rounding_band() -> None:
-    """bf16 masters round stochastically; a different stream is the band, not a defect."""
-    device = torch.device("cpu")
-    reference = _run("loop", torch.bfloat16, device, steps=10, seed=0)
-    other = _run("loop", torch.bfloat16, device, steps=10, seed=999983)
-    batched = _run("batched", torch.bfloat16, device, steps=10, seed=0)
-    band = _distance(reference, other)
-    assert _distance(reference, batched) <= 1.25 * band
 
 
 def test_the_fused_arm_is_the_loop_arm_on_the_card() -> None:

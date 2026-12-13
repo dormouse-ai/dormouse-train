@@ -19,7 +19,7 @@ The decode is `code * absmax / 127`, the same symmetric range bitsandbytes uses.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, MutableMapping
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import torch
@@ -44,13 +44,6 @@ BLOCK_SIZE = 2048
 
 #: Symmetric int8 range.
 QMAX = 127
-
-#: Elements per batched update chunk. `_step_batched` holds six fp32 buffers of this
-#: size at once (m, v, grad, denom, the new weight and one quantise row), so 16M
-#: elements is 384 MB of transient against a card whose training peak is 9.76 GiB. The
-#: cost is per chunk, not per element: 100 chunks put the whole step near 5,000 ATen
-#: calls against the per-parameter loop's 122,082.
-CHUNK_ELEMENTS = 16 << 20
 
 #: AdamW8Bit steps since the last read; zeroed by `take_8bit_steps` and by
 #: `reset_8bit_steps`, which the trainer calls when a run starts so a second run in one
@@ -115,82 +108,6 @@ def _init_state(state: dict[str, Any], param: nn.Parameter, block: int) -> None:
     state["v_scale"] = torch.zeros(blocks, dtype=torch.float32, device=param.device)
 
 
-def _chunked(params: list[nn.Parameter], block: int, budget: int) -> Iterable[list[nn.Parameter]]:
-    """Split `params` into runs whose padded moments fit `budget` elements each."""
-    chunk: list[nn.Parameter] = []
-    total = 0
-    for param in params:
-        padded = param.numel() + (-param.numel()) % block
-        if chunk and total + padded > budget:
-            yield chunk
-            chunk, total = [], 0
-        chunk.append(param)
-        total += padded
-    if chunk:
-        yield chunk
-
-
-def _by_dtype(params: list[nn.Parameter]) -> Iterable[list[nn.Parameter]]:
-    """Group `params` by dtype: the bf16 write-back rounds, the fp32 one does not."""
-    groups: dict[torch.dtype, list[nn.Parameter]] = {}
-    for param in params:
-        groups.setdefault(param.dtype, []).append(param)
-    yield from groups.values()
-
-
-def _padded_sizes(sizes: list[int], block: int) -> list[int]:
-    """Each size rounded up to a whole block."""
-    return [size + (-size) % block for size in sizes]
-
-
-def _slots(flat: torch.Tensor, sizes: list[int], padded: list[int]) -> list[torch.Tensor]:
-    """One narrow view per parameter, at its block-aligned offset in `flat`."""
-    out: list[torch.Tensor] = []
-    offset = 0
-    for size, pad in zip(sizes, padded, strict=False):
-        out.append(flat.narrow(0, offset, size))
-        offset += pad
-    return out
-
-
-def _lay_out(
-    params: list[nn.Parameter], block: int, dtype: torch.dtype, device: torch.device
-) -> tuple[torch.Tensor, list[torch.Tensor], list[int], list[int]]:
-    """A zeroed block-aligned buffer with one slice per parameter.
-
-    Every parameter owns a whole number of 2048-element blocks, and the unused tail is
-    zero. That is the layout `_padded` already writes per tensor, so a flat buffer can
-    be updated, quantised and split back without a per-parameter call. The slices are
-    only the real elements: a copy into them leaves the tail zero, and a zero gradient
-    tail leaves the moment tail at zero, which is the state a fresh `quantize` writes.
-    """
-    sizes = [p.numel() for p in params]
-    padded = _padded_sizes(sizes, block)
-    flat = torch.zeros(sum(padded), dtype=dtype, device=device)
-    return flat, _slots(flat, sizes, padded), sizes, padded
-
-
-def _quantise_into(
-    flat: torch.Tensor,
-    params: list[nn.Parameter],
-    state: MutableMapping[torch.Tensor, Any],
-    codes: str,
-    scales: str,
-    block: int,
-    padded: list[int],
-) -> None:
-    """Write `flat`'s new moments and block scales back into the int8 state in place."""
-    rows = flat.view(-1, block)
-    scale = rows.abs().amax(dim=1) / QMAX
-    scale.clamp_min_(torch.finfo(torch.float32).tiny)
-    rounded = torch.round(rows / scale[:, None]).clamp_(-QMAX, QMAX).to(torch.int8)
-    blocks = [pad // block for pad in padded]
-    torch._foreach_copy_(
-        [state[p][codes] for p in params], list(torch.split(rounded.reshape(-1), padded))
-    )
-    torch._foreach_copy_([state[p][scales] for p in params], list(torch.split(scale, blocks)))
-
-
 def quantize(x: torch.Tensor, block: int = BLOCK_SIZE) -> tuple[torch.Tensor, torch.Tensor]:
     """Return int8 codes and one fp32 absmax per block for `x`, flattened."""
     rows = _padded(x.detach().reshape(-1).to(torch.float32), block).reshape(-1, block)
@@ -231,7 +148,7 @@ class AdamW8Bit(Optimizer):
         eps: float = 1e-8,
         weight_decay: float = WEIGHT_DECAY,
         block_size: int = BLOCK_SIZE,
-        mode: str = "batched",
+        mode: str = "loop",
     ) -> None:
         """Bind the AdamW numbers and refuse ones that would divide by zero."""
         if lr < 0.0:
@@ -240,8 +157,8 @@ class AdamW8Bit(Optimizer):
             raise ValueError(f"betas={betas} must both be in [0, 1)")
         if block_size < 1:
             raise ValueError(f"block_size={block_size} is not a positive block")
-        if mode not in ("loop", "batched", "triton"):
-            raise ValueError(f"mode={mode!r} is not loop, batched or triton")
+        if mode not in ("loop", "triton"):
+            raise ValueError(f"mode={mode!r} is not loop or triton")
         defaults = {
             "lr": lr,
             "betas": betas,
@@ -250,8 +167,8 @@ class AdamW8Bit(Optimizer):
             "block_size": block_size,
         }
         super().__init__(params, defaults)
-        #: `loop` is the reference arm and the rollback, `batched` is the chunked
-        #: `_foreach` update, `triton` is the one-kernel-per-parameter update.
+        #: `loop` is the reference arm and the rollback, `triton` is the
+        #: one-kernel-per-parameter update.
         self.mode = mode
         #: The grown token-table rows move at their own absolute rate; `configure` sets
         #: these three, and they stay inert when the table was never grown.
@@ -351,8 +268,6 @@ class AdamW8Bit(Optimizer):
             before = checkpoint_rows(self.row_table, self.row_from)
         if self.mode == "triton":
             self._step_fused()
-        elif self.mode == "batched":
-            self._step_batched()
         else:
             self._step_per_parameter()
         if self.row_table is not None and self.row_lr:
@@ -424,97 +339,6 @@ class AdamW8Bit(Optimizer):
                     param.addcdiv_(m, denom, value=-lr / bias1)
                 state["m"], state["m_scale"] = quantize(m, block)
                 state["v"], state["v_scale"] = quantize(v, block)
-
-    @torch.no_grad()
-    def _step_batched(self) -> None:
-        """Apply the step to chunks of parameters, one `_foreach` call per operation.
-
-        The arithmetic is the per-parameter loop's: the same dequantise, the same
-        in-place moment update, the same bias correction, the same stochastic-rounding
-        write-back and the same `round(clamp(x / absmax))` encode. Only the number of
-        ATen calls changes, because a chunk of parameters is one call instead of a
-        thousand. `CHUNK_ELEMENTS` bounds the fp32 transients.
-        """
-        for group in self.param_groups:
-            lr = float(group["lr"])
-            beta1, beta2 = group["betas"]
-            eps = float(group["eps"])
-            decay = float(group["weight_decay"])
-            block = int(group["block_size"])
-            #: Bias correction is per parameter, so a parameter that missed a step keeps
-            #: its own count: bucket on the post-increment count and chunk inside a bucket.
-            by_step: dict[int, list[nn.Parameter]] = {}
-            for param in group["params"]:
-                grad = param.grad
-                if grad is None:
-                    continue
-                if grad.is_sparse:
-                    raise RuntimeError("AdamW8Bit does not support sparse gradients")
-                state = self._ready(param, block)
-                state["step"] = int(state["step"]) + 1
-                by_step.setdefault(int(state["step"]), []).append(param)
-            for k in sorted(by_step):
-                for same_dtype in _by_dtype(by_step[k]):
-                    for chunk in _chunked(same_dtype, block, CHUNK_ELEMENTS):
-                        self._update_chunk(chunk, k, lr, beta1, beta2, eps, decay, block)
-
-    @torch.no_grad()
-    def _update_chunk(
-        self,
-        params: list[nn.Parameter],
-        k: int,
-        lr: float,
-        beta1: float,
-        beta2: float,
-        eps: float,
-        decay: float,
-        block: int,
-    ) -> None:
-        """The whole update for one block-aligned chunk, in a fixed number of calls."""
-        state = self.state
-        device = params[0].device
-        codes_m = torch.cat([state[p]["m"] for p in params])
-        codes_v = torch.cat([state[p]["v"] for p in params])
-        scale_m = torch.cat([state[p]["m_scale"] for p in params])
-        scale_v = torch.cat([state[p]["v_scale"] for p in params])
-        m = (codes_m.view(-1, block).to(torch.float32) * scale_m[:, None]).reshape(-1)
-        v = (codes_v.view(-1, block).to(torch.float32) * scale_v[:, None]).reshape(-1)
-        grad, grad_slots, sizes, padded = _lay_out(params, block, torch.float32, device)
-        torch._foreach_copy_(grad_slots, [_flat(_grad(p)) for p in params])
-        m.mul_(beta1).add_(grad, alpha=1.0 - beta1)
-        v.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
-        denom = torch.sqrt(v)
-        denom.div_((1.0 - beta2**k) ** 0.5)
-        denom.add_(eps)
-        rate = -lr / (1.0 - beta1**k)
-        if params[0].dtype == torch.bfloat16:
-            #: The master weight is bf16, so the step has to land on its grid without
-            #: losing the sub-ulp part: decay and update in fp32, then stochastic
-            #: rounding back.
-            new, _, _, _ = _lay_out(params, block, torch.float32, device)
-            torch._foreach_copy_(_slots(new, sizes, padded), [p.view(-1) for p in params])
-            if decay:
-                new.mul_(1.0 - lr * decay)
-            new.addcdiv_(m, denom, value=rate)
-            bits = new.view(torch.int32)
-            low = bits & 0xFFFF
-            pick = torch.randint(0, 0x10000, low.shape, dtype=torch.int32, device=device) < low
-            #: `(bits - low)` truncates toward zero because the pattern is sign-magnitude;
-            #: `+ 0x10000` is the next magnitude away from zero. Writing that fp32 through
-            #: bf16 is exact: its low 16 bits are zero by construction.
-            rounded = (bits - low) + (pick.to(torch.int32) << 16)
-            torch._foreach_copy_(
-                [p.view(-1) for p in params], _slots(rounded.view(torch.float32), sizes, padded)
-            )
-        else:
-            flat_params = [p.view(-1) for p in params]
-            if decay:
-                torch._foreach_mul_(flat_params, 1.0 - lr * decay)
-            torch._foreach_addcdiv_(
-                flat_params, _slots(m, sizes, padded), _slots(denom, sizes, padded), value=rate
-            )
-        _quantise_into(m, params, state, "m", "m_scale", block, padded)
-        _quantise_into(v, params, state, "v", "v_scale", block, padded)
 
     @torch.no_grad()
     def _scalars(self) -> None:
@@ -622,7 +446,8 @@ class AdamW8Bit(Optimizer):
 
         A group's three coefficients are one buffer, so every parameter in the step must
         share a bias correction. A parameter that missed a step would need its own, and
-        the chunked arm handles that case; a normal step has one count for all of them.
+        the per-parameter arm handles that case; a normal step has one count for all of
+        them.
         """
         steps: set[int] = set()
         for group in self.param_groups:
@@ -634,7 +459,7 @@ class AdamW8Bit(Optimizer):
                 state = self.state[param]
                 steps.add(int(state["step"]) + 1 if state else 1)
         if len(steps) != 1:
-            self._step_batched()
+            self._step_per_parameter()
             return
         k = steps.pop()
         for group in self.param_groups:
@@ -713,7 +538,7 @@ def build_8bit(model: nn.Module, config: Config) -> Optimizer:
         try:
             import triton  # noqa: F401
         except ImportError:
-            mode = "batched"
+            mode = "loop"
         else:
             mode = "triton"
     optimizer = AdamW8Bit(groups, lr=config.train.lr, betas=ADAMW_BETAS, mode=mode)
