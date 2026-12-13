@@ -23,7 +23,8 @@ from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch.nn import functional as F
 
-from dormouse_train.model import fused
+from dormouse_train.model import fused, lowbit, quant
+from dormouse_train.model.block import SwiGLU
 
 FP32_ATOL = 1e-5
 FP32_RTOL = 1e-5
@@ -231,3 +232,106 @@ def test_packed_matches_reference_on_cuda() -> None:
     got = run_grads(x, gate_w, up_w, tile=16)
     want = reference_grads(x, gate_w, up_w)
     assert_grads_close(got, want, FP32_ATOL, FP32_RTOL)
+
+
+# --- Wiring: dense SwiGLU in block.py goes through the packed epilogue ---
+
+
+def dense_weights(ffn: SwiGLU) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The dense arm's gate/up/down tensors, asserted exact `nn.Linear` modules."""
+    assert type(ffn.gate) is torch.nn.Linear
+    assert type(ffn.up) is torch.nn.Linear
+    assert type(ffn.down) is torch.nn.Linear
+    return ffn.gate.weight, ffn.up.weight, ffn.down.weight  # type: ignore[return-value]
+
+
+def reference_swiglu_dense(ffn: SwiGLU, x: torch.Tensor) -> torch.Tensor:
+    """The pre-wiring formula on dense weights: two Linears, silu product, down."""
+    gate_w, up_w, down_w = dense_weights(ffn)
+    return F.linear(F.silu(F.linear(x, gate_w)) * F.linear(x, up_w), down_w)
+
+
+def test_swiglu_dense_matches_unfused_formula_forward_and_grads() -> None:
+    torch.manual_seed(20)
+    ffn = SwiGLU(16, 24)
+    x = torch.randn(3, 5, 16)
+    counters = Counters()
+    tx = x.clone().requires_grad_(True)
+    got = ffn(tx, counters)
+    got.square().sum().backward()
+
+    torch.manual_seed(20)
+    ref = SwiGLU(16, 24)
+    ref.load_state_dict(ffn.state_dict())
+    rx = x.clone().requires_grad_(True)
+    want = reference_swiglu_dense(ref, rx)
+    want.square().sum().backward()
+
+    assert torch.allclose(got.detach(), want.detach(), atol=FP32_ATOL, rtol=FP32_RTOL)
+    assert tx.grad is not None and rx.grad is not None
+    assert torch.allclose(tx.grad, rx.grad, atol=FP32_ATOL, rtol=FP32_RTOL)
+    for (name, got_p), (_, want_p) in zip(
+        ffn.named_parameters(), ref.named_parameters(), strict=True
+    ):
+        assert got_p.grad is not None and want_p.grad is not None, name
+        assert torch.allclose(got_p.grad, want_p.grad, atol=FP32_ATOL, rtol=FP32_RTOL), name
+    # The epilogue path ran, not the materialising chain: packed counters only.
+    assert counters.counts[fused.GLU_PACKED_FWD] == 3 * 5 * 24
+    assert counters.counts[fused.GLU_PACKED_BWD] == 3 * 5 * 24
+    assert counters.counts.get(fused.EAGER_COUNTER, 0) == 0
+
+
+def test_swiglu_dense_state_dict_keys_unchanged_and_loadable() -> None:
+    torch.manual_seed(21)
+    ffn = SwiGLU(16, 24)
+    want_keys = {"gate.weight", "up.weight", "down.weight"}
+    assert set(ffn.state_dict()) == want_keys
+    out = ffn(torch.randn(2, 4, 16))
+    out.square().sum().backward()
+    assert set(ffn.state_dict()) == want_keys
+
+    fresh = SwiGLU(16, 24)
+    fresh.load_state_dict(ffn.state_dict())
+    x = torch.randn(2, 16)
+    assert torch.allclose(fresh(x), ffn(x), atol=FP32_ATOL, rtol=FP32_RTOL)
+
+
+def test_swiglu_factorised_arm_keeps_materialising_path() -> None:
+    torch.manual_seed(22)
+    ffn = SwiGLU(16, 24, rank=4)
+    x = torch.randn(3, 5, 16, requires_grad=True)
+    counters = Counters()
+    got = ffn(x, counters)
+    want = ffn.down(F.silu(ffn.gate(x)) * ffn.up(x))
+    assert torch.allclose(got.detach(), want.detach(), atol=FP32_ATOL, rtol=FP32_RTOL)
+    assert fused.GLU_PACKED_FWD not in counters.counts
+    assert counters.counts[fused.EAGER_COUNTER] == 3 * 5 * 24
+    got.square().sum().backward()
+    assert ffn.gate.u.grad is not None and ffn.up.v.grad is not None  # type: ignore[attr-defined]
+
+
+def test_swiglu_situ_arm_keeps_materialising_path() -> None:
+    torch.manual_seed(23)
+    ffn = SwiGLU(16, 24, act="situ")
+    x = torch.randn(3, 5, 16)
+    counters = Counters()
+    got = ffn(x, counters)
+    want = ffn.down(fused.situ(ffn.gate(x)) * ffn.up(x))
+    assert torch.allclose(got.detach(), want.detach(), atol=FP32_ATOL, rtol=FP32_RTOL)
+    assert fused.GLU_PACKED_FWD not in counters.counts
+    assert counters.counts[fused.EAGER_COUNTER] == 3 * 5 * 24
+
+
+def test_swiglu_quantised_arms_keep_materialising_path() -> None:
+    """Class-swapped `Native*Linear` gate/up are not dense tensors: no epilogue."""
+    x = torch.randn(3, 5, 16)
+    for swap in (quant.native_ternarize, lowbit.native_int4ize):
+        torch.manual_seed(24)
+        ffn = SwiGLU(16, 24)
+        assert swap(ffn) == 3
+        counters = Counters()
+        got = ffn(x, counters)
+        want = ffn.down(F.silu(ffn.gate(x)) * ffn.up(x))
+        assert torch.allclose(got.detach(), want.detach(), atol=FP32_ATOL, rtol=FP32_RTOL)
+        assert fused.GLU_PACKED_FWD not in counters.counts
+        assert counters.counts[fused.EAGER_COUNTER] == 3 * 5 * 24

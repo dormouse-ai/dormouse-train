@@ -82,11 +82,22 @@ class SwiGLU(nn.Module):
 
     def forward(self, x: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
         """`x [batch, seq, d_model]` -> the FFN write, same shape."""
-        gate = self.gate(x)
-        return cast(
-            torch.Tensor,
-            self.down(fused.glu(gate, self.up(x), counters, act=self.act)),
-        )
+        # Dense arm only: the epilogue consumes separate dense weight tensors, so an
+        # exact `nn.Linear` gate/up pair (rank=0, bias-free) at act="swiglu" goes
+        # through it with no repacking. Factorised, quantised (the class-swapped
+        # `Native*Linear` arms) and `situ` keep the materialising chain.
+        if (
+            self.act == "swiglu"
+            and type(self.gate) is nn.Linear
+            and type(self.up) is nn.Linear
+            and self.gate.bias is None
+            and self.up.bias is None
+        ):
+            hidden = fused.glu_gate_up(x, self.gate.weight, self.up.weight, counters)
+        else:
+            gate = self.gate(x)
+            hidden = fused.glu(gate, self.up(x), counters, act=self.act)
+        return cast(torch.Tensor, self.down(hidden))
 
 
 class Block(nn.Module):
