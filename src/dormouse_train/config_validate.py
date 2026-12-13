@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -476,7 +477,7 @@ def validate(config: Config) -> None:
             f"train.flip_gamma={train.flip_gamma} is not in [0, 1): at 1 the evidence "
             "never takes a new gradient and no flip can happen"
         )
-    if train.flip_tau <= 0.0:
+    if not math.isfinite(train.flip_tau) or train.flip_tau <= 0.0:
         raise ValueError(
             f"train.flip_tau={train.flip_tau} must be > 0: the threshold is in units of "
             "the first step's mean |gradient|, and zero flips every element at once"
