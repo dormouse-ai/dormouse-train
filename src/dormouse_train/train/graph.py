@@ -315,8 +315,18 @@ class GraphStep:
             assert isinstance(self.optimizer, AdamW8Bit)
             self.optimizer.materialize()
         torch.cuda.empty_cache()
+        #: The eager warmups rebind every buffer a module assigns inside its
+        #: forward (KDA's `_alpha_floor_hit/_seen = ... | hit`), so the capture
+        #: reads the identities live NOW. After capture the module points at the
+        #: graph's own output and drops these; their blocks return to the
+        #: allocator, and `empty_cache` below can unmap a fully free segment while
+        #: the exec still reads it (measured: an illegal address on replay, the
+        #: read faulting in the KDA flag kernel). Hold one reference per buffer
+        #: until this GraphStep dies.
+        pinned = list(self.model.buffers())
         with torch.cuda.graph(self.graph):
             self._body()
+        self._pinned = pinned
         self.ste_per_replay = take_ste_backward()
         # Rotations are a Python-side counter, like ste: measured once here
         # per captured body (forward issuance, recompute included), then
