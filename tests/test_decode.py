@@ -392,3 +392,83 @@ def test_decode_freed_owner_rebind_misses_on_new_model() -> None:
     )
     assert hit_second == 0
     assert cache.hits == 1
+
+
+# --------------------------------------------------------------- quantised KV
+
+
+def _make_kv_model() -> DormouseModel:
+    """A tiny model whose head_dim (32) tiles the KV scale group."""
+    torch.manual_seed(0)
+    config = ModelConfig(
+        layers=2,
+        d_model=64,
+        n_heads=2,
+        n_kv_heads=1,
+        head_dim=32,
+        d_ffn=64,
+        vocab=VOCAB,
+        seq_len=SEQ,
+        attn_pattern=("kda", "gqa"),
+        kda_chunk=64,
+    )
+    built = DormouseModel(config)
+    built.eval()
+    return built
+
+
+def _decode_tail(session: DecodeSession, steps: int) -> torch.Tensor:
+    return torch.cat([session.step() for _ in range(steps)], dim=1)
+
+
+@pytest.mark.parametrize(("mode", "bound"), [("int8", 1e-4), ("fp4", 2e-3)])
+def test_quantised_kv_matches_bf16_logits(mode: str, bound: float) -> None:
+    """KV at int8/fp4 is a storage change: logits stay inside the codec bound.
+
+    Measured on this fixture: int8 6.3e-5, fp4 9.7e-4 relative L2 (both far under
+    the accepted nvfp4 activation bound 0.085-0.101); the greedy continuation
+    agrees for 20 steps.
+    """
+    model = _make_kv_model()
+    base = DecodeSession(model, max_seq=SEQ)
+    quant = DecodeSession(model, max_seq=SEQ, kv_mode=mode)
+    prompt = _ids(128)
+    base.prefill(prompt)
+    quant.prefill(prompt)
+    want = _decode_tail(base, 20)
+    got = _decode_tail(quant, 20)
+    assert float((got - want).norm() / want.norm()) <= bound
+    assert torch.equal(got.argmax(-1), want.argmax(-1))
+
+
+def test_quantised_kv_refuses_a_head_dim_the_group_does_not_tile() -> None:
+    """head_dim=8 has no group of 32; bf16 is the only KV mode there."""
+    model = _make_model(0)
+    with pytest.raises(LoudError, match="not tiled by 32"):
+        DecodeSession(model, max_seq=SEQ, kv_mode="int8")
+    with pytest.raises(LoudError, match="has no codec"):
+        DecodeSession(model, max_seq=SEQ, kv_mode="int2")
+
+
+def test_quantised_kv_prefix_cache_hit_recomputes_the_same_suffix() -> None:
+    """A restored int8/fp4 snapshot is byte-identical state, so the suffix is exact."""
+    model = _make_kv_model()
+    prompt = _ids(128)
+    for mode in ("int8", "fp4"):
+        cache = PrefixCache(max_bytes=BIG_BUDGET)
+        cold, _ = DecodeSession(model, max_seq=SEQ, kv_mode=mode).prefill_cached(prompt, cache)
+        warm, hit = DecodeSession(model, max_seq=SEQ, kv_mode=mode).prefill_cached(prompt, cache)
+        assert hit == TILE
+        assert torch.equal(warm[0, -1], cold[0, -1])
+
+
+def test_quantised_kv_snapshot_is_smaller() -> None:
+    """The stored KV shrinks: bf16 > int8 > fp4 snapshot bytes (scales included)."""
+    model = _make_kv_model()
+    sizes: dict[str, int] = {}
+    for mode in ("bf16", "int8", "fp4"):
+        session = DecodeSession(model, max_seq=SEQ, kv_mode=mode)
+        session.prefill(_ids(64))
+        sizes[mode] = session._snapshot(64).nbytes
+    assert sizes["int8"] < sizes["bf16"]
+    assert sizes["fp4"] < sizes["int8"]

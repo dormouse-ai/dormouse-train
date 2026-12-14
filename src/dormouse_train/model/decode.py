@@ -19,7 +19,7 @@ import torch
 import torch.nn.functional as F
 from dormouse_core.errors import LoudError
 
-from dormouse_train.model import fused
+from dormouse_train.model import actstore, fused
 from dormouse_train.model.gqa import GQA
 from dormouse_train.model.kda import KDA
 from dormouse_train.model.loops import GATE_FLOOR
@@ -27,7 +27,38 @@ from dormouse_train.model.loops import GATE_FLOOR
 if TYPE_CHECKING:
     from dormouse_train.model.model import DormouseModel
 
-__all__ = ["DecodeSession", "PrefixCache"]
+__all__ = ["KV_MODES", "DecodeSession", "PrefixCache"]
+
+#: Stored width of the decode KV pool: bf16 as projected, int8 codes + fp32
+#: group scale, or fp4 E2M1 codes + bf16 group scale (actstore's format).
+KV_MODES = ("bf16", "int8", "fp4")
+#: Elements per KV scale. 32 is actstore's fp4 group, so fp4 reuses its codec.
+KV_GROUP = actstore.GROUP
+
+
+def _kv_groups(width: int) -> int:
+    if width % KV_GROUP:
+        raise LoudError(
+            f"KV head_dim={width} is not tiled by {KV_GROUP}",
+            "the quantised KV pool keeps one scale per group of 32; use bf16 KV "
+            "or a head_dim that is a multiple of 32",
+        )
+    return width // KV_GROUP
+
+
+def _quant_int8(value: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """[..., hd] -> int8 codes and one fp32 amax/127 scale per 32 along hd."""
+    rows = value.detach().float().reshape(-1, KV_GROUP)
+    scale = (rows.abs().amax(dim=1, keepdim=True) / 127.0).clamp_min(1e-30)
+    code = torch.round(rows / scale).clamp(-127, 127).to(torch.int8)
+    return code.reshape(value.shape), scale.reshape(*value.shape[:-1], value.shape[-1] // KV_GROUP)
+
+
+def _load_int8(code: torch.Tensor, scale: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """int8 codes + per-32 scale -> `dtype`, group by group."""
+    width = code.shape[-1]
+    out = code.float().reshape(-1, KV_GROUP) * scale.reshape(-1, 1).float()
+    return out.reshape(*code.shape[:-1], width).to(dtype)
 
 
 class _KDAState:
@@ -49,9 +80,27 @@ class _KDAState:
             batch, kda.conv.kernel_size[0] - 1, kda.packed, device=device, dtype=dtype
         )
 
+    def parts(self) -> tuple[torch.Tensor, ...]:
+        return (self.S, self.conv)
+
+    def snap(self, length: int) -> tuple[torch.Tensor, ...]:
+        return tuple(part.clone() for part in self.parts())
+
+    def can_restore(self, parts: tuple[torch.Tensor, ...], length: int) -> bool:
+        return len(parts) == 2 and all(
+            p.device == s.device and p.dtype == s.dtype and p.shape == s.shape
+            for p, s in zip(parts, self.parts(), strict=True)
+        )
+
+    def restore(self, parts: tuple[torch.Tensor, ...], length: int) -> None:
+        self.S.copy_(parts[0])
+        self.conv.copy_(parts[1])
+
 
 class _GQAState:
-    __slots__ = ("k", "v")
+    """KV pool; `mode` picks the stored width, `read` is always the model dtype."""
+
+    __slots__ = ("dtype", "k", "ks", "mode", "shape", "v", "vs")
 
     def __init__(
         self,
@@ -60,18 +109,114 @@ class _GQAState:
         device: torch.device | str,
         batch: int = 1,
         dtype: torch.dtype = torch.float32,
+        mode: str = "bf16",
     ) -> None:
-        shape = (batch, gqa.n_kv_heads, max_seq, gqa.head_dim)
-        self.k = torch.zeros(shape, device=device, dtype=dtype)
-        self.v = torch.zeros(shape, device=device, dtype=dtype)
+        if mode not in KV_MODES:
+            raise LoudError(
+                f"KV mode={mode!r} has no codec",
+                f"use one of: {', '.join(KV_MODES)}",
+            )
+        self.mode, self.dtype = mode, dtype
+        self.shape = (batch, gqa.n_kv_heads, max_seq, gqa.head_dim)
+        lead = self.shape[:-1]
+        if mode == "bf16":
+            self.k = torch.zeros(self.shape, device=device, dtype=dtype)
+            self.v = torch.zeros(self.shape, device=device, dtype=dtype)
+            self.ks = self.vs = None
+            return
+        groups = _kv_groups(gqa.head_dim)
+        if mode == "int8":
+            self.k = torch.zeros(self.shape, device=device, dtype=torch.int8)
+            self.v = torch.zeros(self.shape, device=device, dtype=torch.int8)
+            self.ks = torch.ones(*lead, groups, device=device, dtype=torch.float32)
+            self.vs = torch.ones(*lead, groups, device=device, dtype=torch.float32)
+        else:
+            packed = (*self.shape[:-1], gqa.head_dim // 2)
+            self.k = torch.zeros(packed, device=device, dtype=torch.uint8)
+            self.v = torch.zeros(packed, device=device, dtype=torch.uint8)
+            self.ks = torch.zeros(*lead, groups, device=device, dtype=torch.bfloat16)
+            self.vs = torch.zeros(*lead, groups, device=device, dtype=torch.bfloat16)
+
+    def write(self, at: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> None:
+        """Store one projected key/value row at position `at` (index_copy, no sync)."""
+        if self.mode == "bf16":
+            self.k.index_copy_(2, at, k)
+            self.v.index_copy_(2, at, v)
+            return
+        kc, ks, vc, vs = self._encode(k, v)
+        self.k.index_copy_(2, at, kc)
+        self.v.index_copy_(2, at, vc)
+        assert self.ks is not None and self.vs is not None
+        self.ks.index_copy_(2, at, ks)
+        self.vs.index_copy_(2, at, vs)
+
+    def write_range(self, length: int, k: torch.Tensor, v: torch.Tensor) -> None:
+        """Store a whole projected window [batch, h, length, hd] (prefill)."""
+        if self.mode == "bf16":
+            self.k[:, :, :length].copy_(k)
+            self.v[:, :, :length].copy_(v)
+            return
+        kc, ks, vc, vs = self._encode(k, v)
+        self.k[:, :, :length].copy_(kc)
+        self.v[:, :, :length].copy_(vc)
+        assert self.ks is not None and self.vs is not None
+        self.ks[:, :, :length].copy_(ks)
+        self.vs[:, :, :length].copy_(vs)
+
+    def _encode(
+        self, k: torch.Tensor, v: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        if self.mode == "int8":
+            kc, ks = _quant_int8(k)
+            vc, vs = _quant_int8(v)
+        else:
+            kc, ks = actstore.store_fp4(k)
+            vc, vs = actstore.store_fp4(v)
+        return kc, ks, vc, vs
+
+    def read(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """The whole pool decoded to the model dtype (attention upcasts per matmul)."""
+        if self.mode == "bf16":
+            return self.k, self.v
+        assert self.ks is not None and self.vs is not None
+        if self.mode == "int8":
+            return (
+                _load_int8(self.k, self.ks, self.dtype),
+                _load_int8(self.v, self.vs, self.dtype),
+            )
+        return (
+            actstore.load_fp4(self.k, self.ks, self.shape, self.dtype),
+            actstore.load_fp4(self.v, self.vs, self.shape, self.dtype),
+        )
+
+    def parts(self) -> tuple[torch.Tensor, ...]:
+        return tuple(p for p in (self.k, self.v, self.ks, self.vs) if p is not None)
+
+    def snap(self, length: int) -> tuple[torch.Tensor, ...]:
+        return tuple(part[:, :, :length].clone() for part in self.parts())
+
+    def can_restore(self, parts: tuple[torch.Tensor, ...], length: int) -> bool:
+        live = self.parts()
+        if len(parts) != len(live):
+            return False
+        for p, s in zip(parts, live, strict=True):
+            if p.device != s.device or p.dtype != s.dtype or p.shape[:2] != s.shape[:2]:
+                return False
+            if p.shape[3:] != s.shape[3:] or p.shape[2] not in (s.shape[2], length):
+                return False
+        return True
+
+    def restore(self, parts: tuple[torch.Tensor, ...], length: int) -> None:
+        #: The tail beyond `length` keeps stale KV; `_gqa_step` masks keys > pos,
+        #: but a NaN/Inf tail propagates (accepted limitation).
+        for p, s in zip(parts, self.parts(), strict=True):
+            s[:, :, :length].copy_(p)
 
 
 class _PrefixSnapshot:
     __slots__ = ("nbytes", "states", "token")
 
-    def __init__(
-        self, states: list[list[tuple[torch.Tensor, torch.Tensor]]], token: torch.Tensor
-    ) -> None:
+    def __init__(self, states: list[list[tuple[torch.Tensor, ...]]], token: torch.Tensor) -> None:
         self.states, self.token = states, token
         self.nbytes = sum(p.numel() * p.element_size() for r in states for q in r for p in q)
 
@@ -188,8 +333,14 @@ class DecodeSession:
         max_seq: int | None = None,
         batch: int = 1,
         checkpoint_id: str | None = None,
+        kv_mode: str = "bf16",
     ) -> None:
+        if kv_mode not in KV_MODES:
+            raise LoudError(
+                f"KV mode={kv_mode!r} has no codec", f"use one of: {', '.join(KV_MODES)}"
+            )
         self.model = model
+        self.kv_mode = kv_mode
         config = model.config
         self.checkpoint_id = (
             checkpoint_id
@@ -208,7 +359,7 @@ class DecodeSession:
                 row.append(
                     _KDAState(b.attn, device, self.batch, dtype)
                     if isinstance(b.attn, KDA)
-                    else _GQAState(b.attn, self.max_seq, device, self.batch, dtype)
+                    else _GQAState(b.attn, self.max_seq, device, self.batch, dtype, kv_mode)
                 )
             self.states.append(row)
         self.token = torch.zeros(self.batch, 1, dtype=torch.long, device=device)
@@ -275,15 +426,15 @@ class DecodeSession:
         cos = torch.index_select(gqa.cos, 0, at).view(1, 1, 1, -1)
         sin = torch.index_select(gqa.sin, 0, at).view(1, 1, 1, -1)
         q, k = gqa._rotate(q, cos, sin), gqa._rotate(k, cos, sin)
-        st.k.index_copy_(2, at, k)
-        st.v.index_copy_(2, at, v)
+        st.write(at, k, v)
+        k_all, v_all = st.read()
         heads = q.view(batch, gqa.n_kv_heads, gqa.n_heads // gqa.n_kv_heads, gqa.head_dim)
-        scores = torch.matmul(heads.float() * gqa.scale, st.k.float().transpose(-2, -1))
+        scores = torch.matmul(heads.float() * gqa.scale, k_all.float().transpose(-2, -1))
         scores = scores.reshape(batch, gqa.n_heads, 1, self.max_seq)
         self.mask.fill_(-1e30)  # finite additive mask: never NaN
         self.mask.masked_fill_(self.keys <= self.pos, 0.0)
         probs = torch.softmax(scores + self.mask, dim=-1)
-        out = torch.matmul(probs.view(batch, gqa.n_kv_heads, -1, self.max_seq), st.v.float())
+        out = torch.matmul(probs.view(batch, gqa.n_kv_heads, -1, self.max_seq), v_all.float())
         out = out.to(q.dtype).reshape(batch, gqa.n_heads, 1, gqa.head_dim)
         return cast(torch.Tensor, gqa.o_proj(out.transpose(1, 2).reshape(batch, 1, gqa.d_kv)))
 
@@ -341,8 +492,8 @@ class DecodeSession:
     # ------------------------------------------------------------------ prefill
     def _zero_states(self) -> None:
         for st in (s for row in self.states for s in row):
-            pair = (st.k, st.v) if isinstance(st, _GQAState) else (st.S, st.conv)
-            pair[0].zero_(), pair[1].zero_()
+            for part in st.parts():
+                part.zero_()
         self.pos.zero_()
 
     def _validate_prompt(self, ids: torch.Tensor) -> int:
@@ -380,7 +531,7 @@ class DecodeSession:
         else:
             attn = block.attn(normed)
             k, v = block.attn.project_kv(normed)
-            st.k[:, :, :seq].copy_(k), st.v[:, :, :seq].copy_(v)
+            st.write_range(seq, k, v)
         x, normed = fused.residual_norm(x, attn, block.norm2.weight, block.norm2.eps)
         return cast(torch.Tensor, x + block.mlp(normed))
 
@@ -389,15 +540,7 @@ class DecodeSession:
 
     # ------------------------------------------------------------ prefix cache
     def _snapshot(self, length: int) -> _PrefixSnapshot:
-        rows = [
-            [
-                (st.S.clone(), st.conv.clone())
-                if isinstance(st, _KDAState)
-                else (st.k[:, :, :length].clone(), st.v[:, :, :length].clone())
-                for st in row
-            ]
-            for row in self.states
-        ]
+        rows = [[st.snap(length) for st in row] for row in self.states]
         return _PrefixSnapshot(rows, self.token.clone())
 
     def _restore(self, snap: _PrefixSnapshot, length: int) -> bool:
@@ -418,30 +561,13 @@ class DecodeSession:
             for st, pair in zip(row, srow, strict=True)
         ]
 
-        def ok(st: Any, pair: tuple[torch.Tensor, torch.Tensor]) -> bool:
-            parts = (st.S, st.conv) if isinstance(st, _KDAState) else (st.k, st.v)
-            for p, s in zip(pair, parts, strict=True):
-                if p.device != s.device or p.dtype != s.dtype:
-                    return False
-                sliced = (
-                    not isinstance(st, _KDAState)
-                    and p.ndim == 4
-                    and p.shape[:2] == s.shape[:2]
-                    and p.shape[3:] == s.shape[3:]
-                )
-                if p.shape != s.shape and not (sliced and p.shape[2] == length):
-                    return False
-            return True
+        def ok(st: Any, pair: tuple[torch.Tensor, ...]) -> bool:
+            return bool(st.can_restore(pair, length))
 
         if not all(ok(st, pair) for st, pair in flat):
             return False
         for st, pair in flat:  # validate-all-then-copy: a miss never half-restores
-            if isinstance(st, _KDAState):
-                st.S.copy_(pair[0])
-                st.conv.copy_(pair[1])
-            else:  # tail beyond `length` keeps stale KV; `_gqa_step` masks keys
-                # > pos, but a NaN/Inf tail propagates (accepted limitation)
-                st.k[:, :, :length].copy_(pair[0]), st.v[:, :, :length].copy_(pair[1])
+            st.restore(pair, length)
         self.pos.fill_(length)
         self.token.copy_(snap.token)
         return True

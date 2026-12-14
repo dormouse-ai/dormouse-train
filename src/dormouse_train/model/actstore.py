@@ -112,6 +112,19 @@ if _triton_ok():  # pragma: no cover - kernel body runs only on CUDA
         gids = pid * GROUPS + tl.arange(0, GROUPS)
         tl.store(SC + gids, step.to(tl.bfloat16), mask=gids < NG)
 
+    @triton.jit
+    def _load_fp4_kernel(PACKED, SCALES, LEVELS, OUT, N, BLOCK: tl.constexpr, GB: tl.constexpr):
+        """BLOCK output elements: nibble -> E2M1 level -> x group scale, one pass."""
+        pid = tl.program_id(0)
+        offs = pid * BLOCK + tl.arange(0, BLOCK)
+        mask = offs < N
+        byte = tl.load(PACKED + offs // 2, mask=mask, other=0).to(tl.int32)
+        code = tl.where(offs % 2 == 0, byte & 0x0F, (byte >> 4) & 0x0F)
+        magnitude = tl.load(LEVELS + (code & 0x07))
+        signed = tl.where((code & 0x08) != 0, -magnitude, magnitude)
+        scale = tl.load(SCALES + offs // GB, mask=mask, other=1.0).to(tl.float32)
+        tl.store(OUT + offs, signed * scale, mask=mask)
+
 
 def store_fp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Pack x: two E2M1 codes/byte (low first) + bf16 scale per 32."""
@@ -160,6 +173,23 @@ def load_fp4(
     if packed.numel() == 0:  # reshape(-1, 0) is ambiguous for (..., 0) widths
         return torch.empty(shape, dtype=dtype, device=packed.device)
     width = shape[-1]
+    if packed.is_cuda and _triton_ok():
+        # One pass: the eager chain (stack/and/gather/where/mul) writes six full-size
+        # fp32 temporaries per load; this writes only the output.
+        n = packed.numel() * 2
+        out = torch.empty(n, dtype=dtype, device=packed.device)
+        block = 1024
+        _load_fp4_kernel[((n + block - 1) // block,)](
+            packed.reshape(-1),
+            scales.reshape(-1),
+            _levels(packed.device, torch.float32),
+            out,
+            n,
+            BLOCK=block,
+            GB=GROUP,
+            num_warps=4,
+        )
+        return out.reshape(shape)
     flat = packed.reshape(-1, width // 2)
     code = torch.stack((flat & 0x0F, (flat >> 4) & 0x0F), dim=-1).reshape(-1, width)
     magnitude = _levels(packed.device, torch.float32)[(code & 0x07).long()]

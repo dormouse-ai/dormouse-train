@@ -65,3 +65,35 @@ def test_the_checkpoint_passes_the_gradient_through_the_store() -> None:
 def test_a_width_that_does_not_tile_the_group_is_refused() -> None:
     with pytest.raises(LoudError, match="not tiled by 32"):
         actstore.store_fp4(torch.randn(2, 40))
+
+
+needs_cuda = pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="fused decode is a Triton kernel"
+)
+
+
+@needs_cuda
+def test_the_cuda_decode_is_the_torch_decode() -> None:
+    """Same codes, same bf16 rounding: the fused load is bitwise the eager chain."""
+    torch.manual_seed(0)
+    x = torch.randn(4096, 64, device="cuda", dtype=torch.bfloat16)
+    packed, scales = actstore.store_fp4(x)
+    want = actstore.load_fp4(packed.cpu(), scales.cpu(), tuple(x.shape), torch.bfloat16).cuda()
+    got = actstore.load_fp4(packed, scales, tuple(x.shape), torch.bfloat16)
+    assert torch.equal(got, want)
+
+
+@needs_cuda
+def test_the_cuda_decode_does_not_materialise_the_eager_chain() -> None:
+    """Peak allocation is about the output, not the eager fp32 [n] temporaries."""
+    torch.manual_seed(0)
+    x = torch.randn(8192, 768, device="cuda", dtype=torch.bfloat16)
+    packed, scales = actstore.store_fp4(x)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    out = actstore.load_fp4(packed, scales, tuple(x.shape), torch.bfloat16)
+    peak = torch.cuda.max_memory_allocated() - base
+    assert out.dtype == torch.bfloat16
+    assert peak <= out.nbytes * 2, f"decode peaked at {peak} bytes for {out.nbytes} out"
