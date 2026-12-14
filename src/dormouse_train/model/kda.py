@@ -340,17 +340,29 @@ class KDA(LatentProjections):
         width = q.shape[-1]
         state = q.new_zeros(*q.shape[:2], width, width) if state0 is None else state0.to(work)
         out: list[torch.Tensor] = []
+        #: One view per chunk, hoisted: `t[..., i, :, :]` inside the loop is a
+        #: SelectBackward per chunk whose backward scatters into a zero-filled
+        #: full-size tensor (Memset + add per select, thousands per step).
+        #: `unbind` backward is one stack per tensor instead.
+        betas = beta.unbind(-2)
+        grams = gram.unbind(-3)
+        keyeds = keyed.unbind(-3)
+        values = v.unbind(-3)
+        queries = qk.unbind(-3)
+        as_queries = as_query.unbind(-3)
+        carries = carried.unbind(-3)
+        lasts = last.unbind(-2)
         for i in range(q.shape[-3]):
-            step = beta[..., i, :, None]
+            step = betas[i][..., None]
             pseudo = torch.linalg.solve_triangular(
-                step * gram[..., i, :, :],
-                step * (v[..., i, :, :] - keyed[..., i, :, :] @ state),
+                step * grams[i],
+                step * (values[i] - keyeds[i] @ state),
                 upper=False,
                 unitriangular=True,
             )
-            out.append(as_query[..., i, :, :] @ state + qk[..., i, :, :] @ pseudo)
-            state = last[..., i, :].unsqueeze(-1) * state + torch.einsum(
-                "bhtd,bhtv->bhdv", carried[..., i, :, :], pseudo
+            out.append(as_queries[i] @ state + queries[i] @ pseudo)
+            state = lasts[i].unsqueeze(-1) * state + torch.einsum(
+                "bhtd,bhtv->bhdv", carries[i], pseudo
             )
         written = torch.stack(out, dim=-3)
         return (

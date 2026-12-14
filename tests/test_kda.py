@@ -635,3 +635,39 @@ def test_a_clamp_survives_the_next_eager_forward() -> None:
     assert bool(alpha_clamped(type("M", (), {"modules": lambda self: iter([layer])})()))
     reset_alpha_clamped(type("M", (), {"modules": lambda self: iter([layer])})())
     assert not bool(alpha_clamped(type("M", (), {"modules": lambda self: iter([layer])})()))
+
+
+def _backward_nodes(root: torch.Tensor) -> list[str]:
+    """Every autograd node reachable from `root`, by class name."""
+    names: list[str] = []
+    seen: set[int] = set()
+    stack = [root.grad_fn]
+    while stack:
+        node = stack.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        names.append(type(node).__name__)
+        stack.extend(fn for fn, _ in node.next_functions)
+    return names
+
+
+def test_the_chunk_loop_does_not_select_per_chunk() -> None:
+    """`t[..., i, :, :]` per chunk is a SelectBackward each: backward zero-fills the
+    full tensor and scatters the chunk into it, thousands of launches per eager
+    step. The loop reads every chunk exactly once, so the slices are hoisted to
+    `unbind`: one stack per tensor, and the node count stops scaling with chunks.
+    """
+    layer = kda_layer()
+    q, k, v, alpha, beta = kernel_inputs(seed=11)
+    leaves = [t.clone().requires_grad_(True) for t in (q, k, v, alpha, beta)]
+    out, state = layer._chunks(
+        split_chunks(leaves[0]),
+        split_chunks(leaves[1]),
+        split_chunks(leaves[2]),
+        split_chunks(leaves[3]),
+        leaves[4].reshape(2, HEADS, SEQ // CHUNK, CHUNK),
+    )
+    names = _backward_nodes(out.sum() + state.sum())
+    #: Only `a[..., -1, :]` outside the loop is a select; the loop contributes none.
+    assert names.count("SelectBackward0") <= 1
