@@ -25,9 +25,15 @@ def _span(batch_size: int, seq_len: int) -> int:
 
 
 def _shifted(buf: np.ndarray, starts: np.ndarray, need: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Copy windows at `starts`; return int64 `(x, y)` with `y` shifted one left."""
-    out = np.stack([buf[start : start + need] for start in starts.tolist()]).astype(np.int64)
-    window = torch.from_numpy(out)
+    """Copy windows at `starts`; return int64 `(x, y)` with `y` shifted one left.
+
+    Slice-copy (M2): one preallocated int64 block, each row widened straight from the
+    uint16 stream, so no uint16 stack temporary and no full-block astype temporary.
+    """
+    rows = np.empty((starts.size, need), dtype=np.int64)
+    for row, start in enumerate(starts.tolist()):
+        rows[row] = buf[start : start + need]
+    window = torch.from_numpy(rows)
     return window[:, :-1], window[:, 1:]
 
 
@@ -41,6 +47,7 @@ class TokenBin:
         self.dtype = np.dtype(dtype)
         self._buf = np.memmap(self.path, dtype=self.dtype, mode="r")
         self._prefetch_pool: list[threading.Thread] = []
+        self._memo: tuple[tuple[int, int, int, int, int], np.ndarray] | None = None
 
     @property
     def tokens(self) -> np.ndarray:
@@ -50,8 +57,19 @@ class TokenBin:
         return int(self._buf.size)
 
     def _starts(self, step: int, batch_size: int, seq_len: int, seed: int) -> np.ndarray:
-        """Raw `default_rng([seed, step])` starts; callers validate bounds first."""
-        return np.random.default_rng([seed, step]).integers(0, len(self) - seq_len, size=batch_size)
+        """Raw `default_rng([seed, step])` starts; callers validate bounds first.
+
+        One-entry memo (M2), key `(seed, step, batch, seq, len)`: a step is drawn by
+        prefetch and again by batch, and the draw measured ~37 us.
+        """
+        key = (seed, step, batch_size, seq_len, len(self))
+        if self._memo is not None and self._memo[0] == key:
+            return self._memo[1].copy()
+        starts = np.random.default_rng([seed, step]).integers(
+            0, len(self) - seq_len, size=batch_size
+        )
+        self._memo = (key, starts)
+        return starts.copy()
 
     def window_starts(self, step: int, batch_size: int, seq_len: int, seed: int) -> np.ndarray:
         """Validated starts for `(seed, step)` - the prebuilt-index hook (R4 DESIGN)."""
