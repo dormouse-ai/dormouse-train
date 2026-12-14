@@ -10,7 +10,10 @@ token merging, byte patching with its local encoder/decoder, the coded-facts tab
 key store with its two-level pyramid index, Parallax attention, multi-token prediction,
 per-pass signals, the loop arms beyond the
 plain pass loop (pass attention, dual streams, self-distillation, cascade, stagger,
-halting, spectral bound, and the frozen full pre-variant loop), and the abstention eval.
+halting, spectral bound, and the frozen full pre-variant loop), the abstention eval,
+the codes-only ternary master with its flip accumulator (98.71% code agreement vs a
+bf16 master, gate 99%), and GaLore projected moments with basis rotation
+(+0.257..+0.319 loss delta at rank 128, gate +0.02).
 
 Config fields these mechanisms owned were removed from the engine schema. A config that
 still sets one is refused by name from `config_validate.MOVED_TO_SANDBOX`:

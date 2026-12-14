@@ -116,3 +116,44 @@ def test_resume_step_parity_with_uninterrupted_twin() -> None:
                     mode,
                     key,
                 )
+
+
+def test_resume_restores_int8_master_and_factored_v_layouts() -> None:
+    """The narrower state tensors come back at their stored dtypes after a resume."""
+    params = _params(torch.bfloat16)
+    grad_sequence = _grads(params)
+    optimizer = AdamW8Bit(params, lr=1e-3, master="int8", v_mode="factored8")
+    _step_n(optimizer, params, grad_sequence, 0, 2)
+    saved = copy.deepcopy(optimizer.state_dict())
+    expected = [copy.deepcopy(optimizer.state[param]) for param in params]
+
+    fresh = _params(torch.bfloat16)
+    resumed = AdamW8Bit(fresh, lr=1e-3, master="int8", v_mode="factored8")
+    resumed.load_state_dict(saved)
+
+    for index, param in enumerate(fresh):
+        state = resumed.state[param]
+        want = expected[index]
+        keys = [
+            ("wm", torch.int8),
+            ("w_scale", torch.float32),
+        ]
+        if param.ndim == 2:
+            keys += [
+                ("vr", torch.int8),
+                ("vc", torch.int8),
+                ("vr_scale", torch.float32),
+                ("vc_scale", torch.float32),
+                ("vr_err", torch.float32),
+                ("vc_err", torch.float32),
+            ]
+        for key, dtype in keys:
+            assert state[key].dtype == dtype, key
+            if dtype == torch.int8:
+                assert torch.equal(state[key], want[key]), key
+            else:
+                # super().load_state_dict narrowed fp32 to bf16 first; the layout
+                # cast restores the dtype but not the bits rounded away.
+                assert torch.allclose(
+                    state[key], want[key].to(torch.bfloat16).to(torch.float32)
+                ), key
