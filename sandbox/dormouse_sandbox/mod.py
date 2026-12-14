@@ -45,8 +45,8 @@ from dormouse_core.errors import LoudError
 from torch import nn
 from torch.nn import functional as F
 
-from ..config import ModelConfig
-from .block import Block
+from dormouse_train.config import ModelConfig
+from dormouse_train.model.block import Block
 
 __all__ = ["MoDBlock", "MoDRouter"]
 
@@ -106,11 +106,11 @@ class MoDRouter(nn.Module):
 class MoDBlock(nn.Module):
     """A dense block behind a top-k router; the skipped tokens are the residual."""
 
-    def __init__(self, config: ModelConfig, kind: str = "gqa") -> None:
+    def __init__(self, config: ModelConfig, kind: str = "gqa", *, capacity: float = 0.5) -> None:
         """Build the routed block; KDA needs its capacity rounded to a chunk."""
         super().__init__()
         multiple = config.kda_chunk if kind == "kda" else 1
-        self.router = MoDRouter(config.d_model, config.mod_capacity, multiple=multiple)
+        self.router = MoDRouter(config.d_model, capacity, multiple=multiple)
         self.block = Block(config, kind)
 
     def forward(

@@ -1,8 +1,8 @@
 """CLI: python -m dormouse_train.conveyor run|status|resume|plan|worker.
 
-run/resume share semantics (resume is the default: sha-valid .done stages
-skip). --dry-run prints the plan and writes nothing. No shell anywhere:
-stages spawn as [sys.executable, -m, dormouse_train.conveyor, worker, ...].
+run/resume share semantics (resume is the default: sha-valid .done stages skip).
+--dry-run prints the plan and writes nothing. No shell anywhere: stages spawn as
+[sys.executable, -m, dormouse_train.conveyor, worker, ...].
 """
 
 from __future__ import annotations
@@ -66,8 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     if rest and rest[0] == "worker":  # worker flags parsed fully by worker_main
         return worker_main(rest[1:])
     args = parser.parse_args(argv)
-    # F1: chosen --out form is absolute-resolved at startup (default
-    # "runs/conveyor" -> <cwd>/runs/conveyor); manifests store run-relative paths.
+    # F1: --out is absolute-resolved at startup; manifests store run-relative paths.
     if hasattr(args, "out"):
         args.out = str(Path(args.out).resolve())
     stages = _stages(getattr(args, "stages", None))
@@ -78,26 +77,25 @@ def main(argv: list[str] | None = None) -> int:
         run_dir = Path(args.out)
         lines = [f"{name}\t{stage_state(run_dir, name)}" for name in STAGE_NAMES]
         sys.stdout.write("\n".join(lines) + "\n")
-        if args.config:
-            errors = validate_run(run_dir, _load(args.config))
-            for err in errors:
-                print(err, file=sys.stderr)
-            return 1 if errors else 0
-        return 0
+        if not args.config:
+            return 0
+        errors = validate_run(run_dir, _load(args.config))
+        for err in errors:
+            print(err, file=sys.stderr)
+        return 1 if errors else 0
     config = _load(args.config)
     if args.timeout is not None:
         config["stage_timeouts"] = {s.name: args.timeout for s in stages}
     if args.dry_run:
         sys.stdout.write(plan_text(config, stages))
         return 0
-    deadline = deadline_epoch(args.deadline) if args.deadline else None
     result = run_conveyor(
         config,
         Path(args.out),
         stages=stages,
         stub=args.stub,
         fail_stages=args.fail,
-        deadline=deadline,
+        deadline=deadline_epoch(args.deadline) if args.deadline else None,
     )
     summary = {"exit_code": result.exit_code, "stopped": result.stopped, "states": result.states}
     print(json.dumps(summary, sort_keys=True))

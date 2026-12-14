@@ -1,17 +1,11 @@
 """The code a run actually executed, not the commit someone believed it was.
 
-On 2026-12-10 `runs/cont_v2/run.jsonl` recorded the corpus and the config knobs but not
-the source: the live tree was one commit's `src/` on another commit's tree, with an
-untracked `rowlr.py`, a vendored `_deps/` on `PYTHONPATH`, and a mapped extension whose
-file was already `(deleted)`. The checkpoint could not be rebuilt from the repository
-and nothing in the artifact said so.
-
-This module takes one measurement at the start of a run: the commit and branch, the
-working blob of every tracked file (so a dirty tree is named, not hidden), the untracked
-modules that were actually imported, a digest over the sorted `path:blob` list, the
-config file and its parsed dataclass, the import roots, and the hash of every project
-compiled extension. The record is cheap: the checkout's tracked files are ~20 MB, and
-one pass over them is a few tens of milliseconds.
+A run once recorded its corpus and config knobs but not its source, while the live
+tree was a hybrid the repository could not rebuild. This module takes one cheap
+measurement at start: commit and branch, the working blob of every tracked file,
+the untracked modules actually imported, a digest over the sorted `path:blob`
+list, the config file and parsed dataclass, the import roots, and the hash of every
+project compiled extension.
 """
 
 from __future__ import annotations
@@ -106,6 +100,11 @@ def _imported_files(root: Path, tracked: set[str]) -> list[dict[str, str]]:
         try:
             relative = path.relative_to(root)
         except ValueError:
+            continue
+        #: A virtualenv inside the checkout is not the project's code; its modules
+        #: load lazily (sympy, mpmath, torch.onnx), so counting them made the tree
+        #: digest depend on import timing rather than on the tree.
+        if ".venv" in relative.parts or "site-packages" in relative.parts:
             continue
         key = str(relative)
         if key not in tracked:

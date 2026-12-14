@@ -40,7 +40,5 @@ def sft_heldout_loss(
                 total += float(model.loss(x, y, mask=mask)) * supervised
                 seen += supervised
     finally:
-        # Scoring is not a mode switch for the caller: the trainer evaluates in the
-        # middle of a run and resumes training with whatever mode it had.
-        model.train(was_training)
+        model.train(was_training)  # scoring is not a mode switch for the caller
     return total / seen

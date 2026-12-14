@@ -1,16 +1,15 @@
-"""Low-bit GEMM dispatch: nvfp4 forward (default), int8/fp8 tiers, dw/dx backward.
+"""Low-bit GEMM dispatch: nvfp4 forward (default) and the dw/dx backward.
 
-Contract (dx/dw vs CUDA graph lives in trainer/validate, NOT here): this module
-only dispatches. `set_backward("dx"|"both")` arms fp4 dx via scaled_mm;
-config/graph must refuse dx+graph at load (cuGraphLaunch segfault class).
-dw-only under graph is the measured-safe arm. Dense bf16 backward is default.
+Contract (dx/dw vs CUDA graph lives in trainer/validate, NOT here): this module only
+dispatches. `set_backward("dx"|"both")` arms fp4 dx via scaled_mm; config/graph must
+refuse dx+graph at load (cuGraphLaunch segfault class). dw-only under graph is the
+measured-safe arm; dense bf16 backward is default.
 
-NVFP4 semantics (NVIDIA blog, Jun 2025): E2M1 elements x E4M3 block scale,
-x = x_q * s, fp32 accumulation in the GEMM. Here scale_a is the per-row E4M3
-scale in _scaled_mm's 128-tile layout (codes divided by the ROUNDED, floored,
-ceilinged scale actually stored); the module's learnable scale rides scale_b
-(the second-level scalar). Ternary weights are exact on the E2M1 grid
-(+1->2, 0->0, -1->10), so only activations quantise in the forward.
+NVFP4 semantics (NVIDIA blog, Jun 2025): E2M1 elements x E4M3 block scale, fp32
+accumulation in the GEMM. `scale_a` is the per-row E4M3 scale in _scaled_mm's 128-tile
+layout (codes divided by the ROUNDED, floored, ceilinged scale stored); the module's
+learnable scale rides `scale_b`. Ternary weights are exact on the E2M1 grid, so only
+activations quantise in the forward.
 """
 
 # mypy: disable-error-code="untyped-decorator,no-untyped-def,misc"
@@ -37,7 +36,7 @@ __all__ = [
 _MODE = "off"
 _BWD = "off"
 _STATS: dict[str, int] = {}
-_PACKS: dict[int, tuple[Any, int, str, torch.Tensor, torch.Tensor]] = {}
+_PACKS: dict[int, tuple[Any, int, torch.Tensor, torch.Tensor]] = {}
 _BOUNDS = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0)
 _FLOOR = 0.001953125
 _CEIL = 448.0
@@ -47,8 +46,11 @@ def set_mode(value: str) -> None:
     global _MODE
     if value == "nvfp4":
         value = "fp4"
-    if value not in ("off", "int8", "fp8", "fp4"):
-        raise ValueError(f"low-bit mm mode {value!r} is not off/nvfp4/int8/fp8")
+    if value not in ("off", "fp4"):
+        raise ValueError(
+            f"low-bit mm mode {value!r} is not off/nvfp4; the int8/fp8 arms live in "
+            "sandbox/dormouse_sandbox/quant_variants.py"
+        )
     _MODE = value
 
 
@@ -141,14 +143,6 @@ def _quantise_cpu(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tenso
         ).reshape(-1)
         scale.index_put_((idx,), sf.repeat_interleave(kb4 * 4).to(torch.float8_e4m3fn))
         return out.view(torch.float4_e2m1fn_x2), scale
-    if kind == "int8":
-        s = (xf.abs().amax(dim=1) / 127.0).clamp_min(1e-12)
-        v = xf / s.unsqueeze(1)
-        q = (torch.sign(v) * torch.floor(v.abs() + 0.5)).clamp(-127.0, 127.0)
-        return q.to(torch.int8), s
-    if kind == "fp8":
-        s = (xf.abs().amax(dim=1) / 448.0).clamp_min(1e-12)
-        return (xf / s.unsqueeze(1)).to(torch.float8_e4m3fn), s
     raise ValueError(f"no quantiser for {kind!r}")
 
 
@@ -198,31 +192,6 @@ if True:  # kernels decorated at import; Triton is a hard dependency here
         )
 
     @triton.jit
-    def _quant_i8_kernel(X, OUT, SC, K: tl.constexpr, BLOCK: tl.constexpr):
-        """Per-row int8 codes (round-half-away, clamp +-127) and fp32 scale."""
-        row = tl.program_id(0)
-        cols = tl.arange(0, BLOCK)
-        keep = cols < K
-        x = tl.load(X + row * K + cols, mask=keep, other=0.0).to(tl.float32)
-        s = tl.maximum(tl.max(tl.abs(x)) * (1.0 / 127.0), 1e-12)
-        v = x / s
-        q = tl.where(v >= 0.0, tl.floor(v + 0.5), -tl.floor(-v + 0.5))
-        q = tl.maximum(tl.minimum(q, 127.0), -127.0)
-        tl.store(OUT + row * K + cols, q.to(tl.int8), mask=keep)
-        tl.store(SC + row, s)
-
-    @triton.jit
-    def _quant_fp8_kernel(X, OUT, SC, K: tl.constexpr, BLOCK: tl.constexpr):
-        """Per-row e4m3 codes and fp32 scale (amax/448)."""
-        row = tl.program_id(0)
-        cols = tl.arange(0, BLOCK)
-        keep = cols < K
-        x = tl.load(X + row * K + cols, mask=keep, other=0.0).to(tl.float32)
-        s = tl.maximum(tl.max(tl.abs(x)) * (1.0 / 448.0), 1e-12)
-        tl.store(OUT + row * K + cols, (x / s).to(tl.float8e4nv), mask=keep)
-        tl.store(SC + row, s)
-
-    @triton.jit
     def _fill_scale_kernel(OUT, W, N, BLOCK: tl.constexpr):
         """Fill scale_b tile with the device scalar (floored): no host read in a capture."""
         offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -234,30 +203,26 @@ def clear_quantised() -> None:
     _PACKS.clear()
 
 
-def _quantised(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
+def _quantised(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """quantise once per live activation (weakref key); dw-armed fp4 also writes the dw pack."""
     key = id(x)
     entry = _PACKS.get(key)
-    if entry is not None and entry[0]() is x and entry[1] == x._version and entry[2] == kind:
-        return entry[3], entry[4]
+    if entry is not None and entry[0]() is x and entry[1] == x._version:
+        return entry[2], entry[3]
     from . import fp4_bwd
 
     flat = x.reshape(-1, x.shape[-1])
-    pair = None
-    if kind == "fp4" and x.requires_grad and fp4_bwd.dw_armed():
-        pair = fp4_bwd.quantise_pair(flat)
+    pair = fp4_bwd.quantise_pair(flat) if x.requires_grad and fp4_bwd.dw_armed() else None
     if pair is None:
-        codes, scales = quantise(flat, kind)
+        codes, scales = quantise(flat, "fp4")
+        _bump("quantise_fp4")
     else:
         codes, scales, tcodes, tscales = pair
         fp4_bwd.put_tpack(x, tcodes, tscales)
         _bump("quantise_pair")
-    if pair is None:
-        _bump(f"quantise_{kind}")
     _PACKS[key] = (
         weakref.ref(x, lambda _ref, k=key: _PACKS.pop(k, None)),
         x._version,
-        kind,
         codes,
         scales,
     )
@@ -311,16 +276,6 @@ def quantise(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
             xc, out, scale, k, block, kb4, _pow2(kb4), num_warps=max(4, block // 256)
         )
         return out.view(torch.float4_e2m1fn_x2), scale
-    if kind == "int8":
-        out = torch.empty((m, k), dtype=torch.int8, device=x.device)
-        scale = torch.empty((m,), dtype=torch.float32, device=x.device)
-        _quant_i8_kernel[(m,)](xc, out, scale, k, block, num_warps=max(4, block // 256))
-        return out, scale
-    if kind == "fp8":
-        out = torch.empty((m, k), dtype=torch.float8_e4m3fn, device=x.device)
-        scale = torch.empty((m,), dtype=torch.float32, device=x.device)
-        _quant_fp8_kernel[(m,)](xc, out, scale, k, block, num_warps=max(4, block // 256))
-        return out, scale
     raise ValueError(f"no quantiser for {kind!r}")
 
 
@@ -329,8 +284,6 @@ def weight_codes(t: torch.Tensor, kind: str) -> torch.Tensor:
     if kind == "fp4":
         nib = ((t != 0).to(torch.uint8) << 1) | ((t < 0).to(torch.uint8) << 3)
         return (nib[:, 0::2] | (nib[:, 1::2] << 4)).to(torch.uint8).view(torch.float4_e2m1fn_x2)
-    if kind == "fp8":
-        return t.to(torch.float8_e4m3fn)
     return t.contiguous()
 
 
@@ -383,7 +336,7 @@ class _LowBitLinear(torch.autograd.Function):
         module: Any | None = None,
         slot: str = "w",
     ) -> torch.Tensor:
-        out = _matmul(x, packed, scale, weight_scale, kind, code.shape[0])
+        out = _matmul(x, packed, scale, weight_scale, code.shape[0])
         _bump("calls")
         _STATS["flops"] = _STATS.get("flops", 0) + 2 * x.numel() * code.shape[0]
         ctx.save_for_backward(x, code, scale)
@@ -488,26 +441,12 @@ def _matmul(
     packed: torch.Tensor,
     scale: torch.Tensor,
     weight_scale: torch.Tensor,
-    kind: str,
     n: int,
 ) -> torch.Tensor:
-    if kind == "int8":
-        codes, s = _quantised(x, "int8")
-        acc = torch._int_mm(codes, packed)
-        out = acc.to(x.dtype) * s.to(x.dtype).unsqueeze(-1)
-        out = out * scale.to(x.dtype)
-    elif kind == "fp8":
-        codes, s = _quantised(x, "fp8")
-        sb = torch.full((1, n), 1.0, dtype=torch.float32, device=x.device)
-        sb.mul_(scale.float())
-        out = torch._scaled_mm(
-            codes, packed.t(), scale_a=s.unsqueeze(-1), scale_b=sb, out_dtype=x.dtype
-        )
-    else:
-        codes, blocked = _quantised(x, "fp4")
-        out = torch._scaled_mm(
-            codes, packed.t(), scale_a=blocked, scale_b=weight_scale, out_dtype=x.dtype
-        )
+    codes, blocked = _quantised(x)
+    out = torch._scaled_mm(
+        codes, packed.t(), scale_a=blocked, scale_b=weight_scale, out_dtype=x.dtype
+    )
     return out.reshape(*x.shape[:-1], n)
 
 
@@ -544,8 +483,7 @@ def _packed(
     from . import quant
 
     def build() -> torch.Tensor:
-        w = weight_codes(t, kind)
-        return w.t().contiguous() if kind == "int8" else w
+        return weight_codes(t, kind)
 
     return quant.cached_read(module, f"lowbit/w/{kind}/{slot}", (shadow,), build, force)
 

@@ -26,8 +26,6 @@ moe_dispatch = "capacity"
 loop_passes = 1
 loop_start_frac = 0.0
 loop_end_frac = 1.0
-loop_form = "residual"
-loop_spectral = 0.0
 activation_store = "bf16"
 
 [data]

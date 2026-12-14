@@ -1,18 +1,8 @@
-"""Learning-rate schedules: warmup-stable-decay, and constant.
+"""Learning-rate and weight-width schedules.
 
-WSD (Hägele et al. 2024, "Scaling Laws and Compute-Optimal Training Beyond Fixed
-Training Durations") vs the usual cosine: a linear warmup over the first `warmup`
-fraction of the run, a flat stable phase, then a decay over the last
-`1 - stable` fraction. A run can be extended at the end of the stable phase and lose
-nothing but the decay, which is why the recipe uses it.
-
-The fraction is of *total steps*, and `step` is 0-based:
-
-    step <  warmup·total   base · step / (warmup·total)      (0 at the first step)
-    step <  stable·total   base
-    else                   base · (1 - (1-min_ratio)·progress)
-
-`constant` keeps the same warmup and then holds `base` to the last step.
+WSD: linear warmup over the first `warmup` fraction, a flat stable phase, then a
+decay over the last `1 - stable` fraction. `step` is 0-based and fractions are of
+total steps. `constant` keeps the warmup and holds `base`; `cosine` decays by cosine.
 """
 
 from __future__ import annotations
@@ -37,11 +27,9 @@ ANNEAL_WIDTHS = (4, 3, 2)
 def parse_bits_schedule(text: str) -> tuple[tuple[int, float], ...]:
     """Read `"4:0.8,3:0.9,2:1.0"` into `((4, 0.8), (3, 0.9), (2, 1.0))`.
 
-    Each entry is `width:fraction`: the width runs until that fraction of the budget,
-    and the last fraction must be 1.0. A schedule that does not anneal is refused here,
-    at config load, because every rule below is a way to train a width the run never
-    declares: widths that rise or repeat, a run that ends above ternary, or a ternary
-    tail too short to train.
+    `width:fraction`: the width runs until that fraction of the budget. Refused at
+    config load unless widths fall, fractions rise, the run ends at ternary with a
+    tail of at least `MIN_TERNARY_TAIL`, and the last fraction is 1.0.
     """
     entries: list[tuple[int, float]] = []
     for item in text.split(","):
@@ -109,9 +97,9 @@ def parse_bits_schedule(text: str) -> tuple[tuple[int, float], ...]:
 def bits_at(schedule: tuple[tuple[int, float], ...], step: int, total: int) -> int:
     """Return the weight width `step` of a `total`-step run reads.
 
-    `step` is 0-based and the boundary is where a fraction is reached: with
-    `4:0.8,3:0.9,2:1.0` over 300 steps, step 240 is the first three-bit step and step
-    270 the first ternary one.
+    `step` is 0-based; the boundary is where a fraction is reached. With
+    `4:0.8,3:0.9,2:1.0` over 300 steps, step 240 is the first three-bit step and 270
+    the first ternary one.
     """
     if total <= 0:
         raise ValueError(f"total must be > 0, got {total}")
@@ -135,8 +123,8 @@ def lr_at(
 ) -> float:
     """Return the learning rate at `step` of a `total`-step run starting from `base`.
 
-    `warmup` and `stable` are fractions of `total`; `stable` is where the flat phase
-    ends. `min_ratio` is the fraction of `base` the decay lands on at the last step.
+    `warmup` and `stable` are fractions of `total`; `min_ratio` is the fraction of
+    `base` the decay lands on at the last step.
     """
     if schedule not in SCHEDULES:
         raise ValueError(f"schedule must be one of {SCHEDULES}, got {schedule!r}")

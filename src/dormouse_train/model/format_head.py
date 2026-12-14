@@ -1,19 +1,14 @@
 """A zero-initialised residual output head: a new format without moving the table.
 
-The tied head has no parameter of its own: `logits = (h @ b.T) @ a.T`, and `a`/`b`
-are also the input table. Teaching it a stop token therefore has to move the
-embedding, and the measured run did exactly that: SFT loss 2.385 → 22.547 in 60
-steps and a model that lost its language. This head is a separate correction:
+The tied head has no parameter of its own, so teaching it a stop token moves the
+embedding: the measured run went from SFT loss 2.385 to 22.547 in 60 steps and lost its
+language. This head is a separate correction:
 
     logits = base(h) + sigmoid(gate) · up(down(h))
 
-`up.weight` is zero at build time, so the correction is exactly zero at step 0 and
-the base logits are untouched. The gate is a learned scalar initialised at
-`sigmoid(gate) = 0.5`: not 0, because a zero gate would multiply the gradient into
-`up` by zero and the head would never start; `up` is zero, so even a half gate leaves
-the step-0 logits exact. The 0.02 start could not move the synthetic arm off a base
-rank of three thousand, which is why the measured value is a half. The head reads the
-same hidden state the base head reads, after the final norm.
+`up.weight` is zero at build time, so the correction is exactly zero at step 0. The gate
+starts at sigmoid(gate)=0.5, not 0: a zero gate would zero the gradient into `up` and the
+head would never start. It reads the same final-norm hidden state the base head reads.
 """
 
 from __future__ import annotations

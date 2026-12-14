@@ -1,9 +1,9 @@
 """Is a long run still alive, still moving, and still writing checkpoints?
 
-A training process can die while systemd still reports `active` if the wrapper sleeps, and
-a journal can stop growing while the process holds the GPU. This checks the three facts a
-watcher actually needs: the newest journal step, its age, and the newest checkpoint. Exit
-1 when the run is stale, so a cron job or a human can act on it.
+A process can die while systemd reports `active`, and a journal can stop growing
+while the process holds the GPU. This checks the three facts a watcher needs: the
+newest journal step, its age, and the newest checkpoint. Exit 1 when the run is
+stale, so a cron job or a human can act on it.
 
     python -m dormouse_train.cli health --dir runs/tsct_scratch --max-age 900
 """

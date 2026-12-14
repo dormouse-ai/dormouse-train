@@ -1,16 +1,10 @@
 """Conveyor driver (V3 M10): 10-stage chain, manifests, markers, resume.
 
-Fresh write from ECOSYSTEM.md sec.3 + NO-SHELL.md sec.0/9 Phase-0 semantics, NOT a copy of
-dirty-tree tools/_orchestrate.py. Debugger fixes (NOSHELL-P0-DEBUGGER-A/B.md) built in:
-F1 spawn OSError -> rc127 failed marker, chain continues (never aborts).
-F2 markers atomic (tmp+os.replace), disk-derived state, stages.tsv best-effort derived;
-   resume also requires a sha-valid manifest (markers authoritative).
-F3 child env always = os.environ updated by stage env (never absent).
-F4 timeout: terminate -> kill_after grace -> kill, rc124; signals 128+n.
-F5 GPU-free reading: strict int parse, None/garbage = not usable (wait).
-F6 deadline = min(stage, wall-left); at wall pending -> stopped, exit 1 iff any earlier
-   stage failed (pure pre-start stop exits 0). No >=1s clamp past wall (F6 honours it).
-Stdlib only. Children are argv lists via sys.executable -m; never a shell.
+F1-F6: spawn OSError is rc127 with a failed marker and the chain continues; markers are
+atomic and disk-derived (stages.tsv is best-effort); child env is os.environ + stage env;
+a timeout terminates, waits kill_after, kills, rc124; deadline is min(stage, wall-left)
+and pending stages at the wall stop. Stdlib only: children are argv lists via
+sys.executable -m, never a shell.
 """
 
 from __future__ import annotations
@@ -115,19 +109,20 @@ def _write_marker(
 ) -> None:
     markers = run_dir / "markers"
     markers.mkdir(parents=True, exist_ok=True)
-    ended = time.time()
-    body = f"stage {stage}\nstate {kind}\nended {_iso(ended)}\nrc={rc} wall={round(wall)}s\n"
-    body += f"reason: {reason}\n" if reason else ""
+    body = (
+        f"stage {stage}\nstate {kind}\nended {_iso(time.time())}\nrc={rc} wall={round(wall)}s\n"
+        + (f"reason: {reason}\n" if reason else "")
+    )
     _atomic_write(markers / f"{stage}.{kind}", body)
     for other in _MARKERS:
         if other != kind:
             (markers / f"{stage}.{other}").unlink(missing_ok=True)
-    try:  # stages.tsv is derived/best-effort (F2); marker above is truth
+    try:  # stages.tsv is derived/best-effort (F2); the marker above is truth
         tsv = run_dir / "stages.tsv"
         if not tsv.exists():
             tsv.write_text("stage\tstate\trc\twall_s\tended\n", encoding="utf-8")
         with tsv.open("a", encoding="utf-8") as fh:
-            fh.write(f"{stage}\t{kind}\t{rc}\t{round(wall)}\t{_iso(ended)}\n")
+            fh.write(f"{stage}\t{kind}\t{rc}\t{round(wall)}\t{_iso(time.time())}\n")
     except OSError:
         pass
 
@@ -139,9 +134,11 @@ def plan_text(config: Mapping[str, Any], stages: Sequence[StageSpec] = STAGES) -
             f"  {spec.name} resource={spec.resource} timeout={spec.timeout_s}s "
             f"argv={shlex.join(worker_argv(spec.name, Path('<stage-dir>'), 0, ''))}"
         )
-    lines.append("failure policy: write .failed, CONTINUE, final exit 1 iff any failed")
-    lines.append("resume: .done stages with sha-valid manifests are skipped")
-    lines.append("deadline: pending stages are marked .stopped")
+    lines += [
+        "failure policy: write .failed, CONTINUE, final exit 1 iff any failed",
+        "resume: .done stages with sha-valid manifests are skipped",
+        "deadline: pending stages are marked .stopped",
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -207,23 +204,19 @@ def _run_logged(
         return 128 - rc if rc < 0 else rc
 
 
+_GATES = {
+    "rlvr": ("rlvr-entry", "stub dry-run; real gate pass@8-pass@1>=10pts AND pass@1>=20%"),
+    "eval": ("promotion", "stub dry-run; real rule BPB delta<=+0.01 AND +>=1.0pt, no domain >2"),
+}
+
+
 def _gates_for(stage: str, rc: int, evidence: str) -> list[dict[str, Any]]:
     if rc != 0:
         return [
             {"name": "stage-exit", "result": "fail", "threshold": "rc==0", "evidence": evidence}
         ]
-    text = {
-        "rlvr": (
-            "rlvr-entry",
-            "stub dry-run; real gate pass@8-pass@1>=10pts AND pass@1>=20% (ECOSYSTEM sec.3.2 #7)",
-        ),
-        "eval": (
-            "promotion",
-            "stub dry-run; real rule BPB delta<=+0.01 AND compositional "
-            "+>=1.0pt AND no domain regresses >2.0pts (TRAIN-UNDERSTANDING sec.3)",
-        ),
-    }.get(stage, ("stage-exit", "rc==0"))
-    return [{"name": text[0], "result": "pass", "threshold": text[1], "evidence": evidence}]
+    name, threshold = _GATES.get(stage, ("stage-exit", "rc==0"))
+    return [{"name": name, "result": "pass", "threshold": threshold, "evidence": evidence}]
 
 
 def _stub_worker(
@@ -253,17 +246,13 @@ def run_conveyor(
     fail_stages: Sequence[str] = (),
     stub: bool = False,
     deadline: float | None = None,
-    poll_fn: Callable[[StageSpec], bool] | None = None,
-    poll_seconds: float = 0.05,
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     kill_after: float = 30.0,
     sleep_stage: tuple[str, float] | None = None,
 ) -> RunResult:
     """Run the linear chain. See module docstring for F1-F6 semantics."""
-    # F1: out is absolute-resolved at startup so a relative --out validates and
-    # resumes identically regardless of later cwd changes.
-    run_dir = Path(out_dir).resolve()
+    run_dir = Path(out_dir).resolve()  # F1: absolute at startup, cwd-proof resume
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "markers").mkdir(parents=True, exist_ok=True)
     (run_dir / "logs").mkdir(parents=True, exist_ok=True)
@@ -283,7 +272,7 @@ def run_conveyor(
             raise FileNotFoundError(f"config input missing: {path}")
     if deadline is not None:
         deadline = _finite_nonnegative(deadline, "deadline")
-    if deadline is None and config.get("deadline_seconds") is not None:
+    elif config.get("deadline_seconds") is not None:
         deadline = clock() + _finite_nonnegative(config["deadline_seconds"], "deadline_seconds")
     config_sha = canonical_sha(dict(config))
     producer = _producer_identity(config_sha)
@@ -297,11 +286,9 @@ def run_conveyor(
         _write_marker(run_dir, stage, "stopped", rc="-", wall=0.0, reason=reason)
         states[stage] = "stopped"
 
-    def effective_timeout(spec: StageSpec, now: float) -> float | None:
+    def effective_timeout(spec: StageSpec, now: float) -> float:
         stage_t = stage_timeouts[spec.name]
-        if deadline is None:
-            return stage_t
-        return max(0.0, min(stage_t, deadline - now))  # F6: honours the wall
+        return stage_t if deadline is None else max(0.0, min(stage_t, deadline - now))  # F6
 
     prev_outputs: list[Path] = []
     prev_manifest_shas: list[str] = []
@@ -309,10 +296,11 @@ def run_conveyor(
         stage_dir = run_dir / spec.name
         manifest = stage_dir / "manifest.json"
         if stopped:
-            if stage_state(run_dir, spec.name) == "pending":
+            state = stage_state(run_dir, spec.name)
+            if state == "pending":
                 mark_stopped(spec.name, "deadline reached; earlier stage stopped at the wall")
             else:
-                states[spec.name] = stage_state(run_dir, spec.name)
+                states[spec.name] = state
             continue
         resumable = stage_state(run_dir, spec.name) == "done" and manifest.is_file()
         if resumable:
@@ -330,19 +318,10 @@ def run_conveyor(
             stopped = True
             mark_stopped(spec.name, "deadline reached before this stage")
             continue
-        if spec.resource != "cpu" and not stub and poll_fn is not None:
-            while not poll_fn(spec):
-                if deadline is not None and clock() >= deadline:
-                    stopped = True
-                    break
-                sleep(poll_seconds)
-            if stopped:
-                mark_stopped(spec.name, "deadline reached while waiting for GPU window")
-                continue
         stage_inputs = [*inputs, *prev_outputs]
         input_sha = mix_sha256(stage_inputs)
         eff = effective_timeout(spec, clock())
-        if eff is not None and eff <= 0:
+        if eff <= 0:
             stopped = True
             mark_stopped(spec.name, "deadline reached before this stage")
             continue
@@ -359,11 +338,7 @@ def run_conveyor(
                 spec.name, stage_dir, seed, input_sha, fail=spec.name in fail_set, sleep_s=sleep_for
             )
             rc = _run_logged(
-                argv,
-                timeout=eff if eff is not None else 600.0,
-                log_path=log_path,
-                kill_after=kill_after,
-                env_extra=None,
+                argv, timeout=eff, log_path=log_path, kill_after=kill_after, env_extra=None
             )
             log_text = log_path.read_text(encoding="utf-8", errors="replace")
             for line in reversed(log_text.splitlines()):
@@ -376,11 +351,11 @@ def run_conveyor(
                     break
         wall = clock() - t0
         out_file = stage_dir / f"{spec.name}.out"
-        journal = stage_dir / "journal.jsonl"
-        outputs = [_entry(run_dir, p) for p in (out_file, journal) if p.is_file()]
+        outputs = [
+            _entry(run_dir, p) for p in (out_file, stage_dir / "journal.jsonl") if p.is_file()
+        ]
         evidence = outputs[0]["path"] if outputs else log_rel
-        # WAVE1B M10 #4: rc0 without expected output is a failed commit, not done
-        # (prev_outputs would point at a missing file, aborting the next mix_sha256).
+        # WAVE1B M10 #4: rc0 without expected output is a failed commit, not done.
         no_output = rc == 0 and not out_file.is_file()
         kind = "done" if rc == 0 and not no_output else "failed"
         any_failed = any_failed or kind == "failed"
@@ -416,9 +391,8 @@ def run_conveyor(
             _atomic_write(manifest, json.dumps(doc, indent=2, sort_keys=True) + "\n")
             _write_marker(run_dir, spec.name, kind, rc=rc, wall=wall, reason=fail_reason)
         except OSError as exc:
-            # WAVE1B M10 #5: commit fsync failure fails this stage only; failed marker is
-            # best-effort in its own try, chain continues. Disk markers win on resume (a
-            # replace committed before a dir-fsync error still counts there).
+            # WAVE1B M10 #5: commit failure fails this stage only; the failed marker is
+            # best-effort in its own try, and the chain continues. Disk markers win on resume.
             kind = "failed"
             any_failed = True
             with suppress(OSError):
@@ -436,12 +410,13 @@ def run_conveyor(
             prev_manifest_shas.append(file_sha256(manifest))
     with suppress(OSError, ValueError):  # merge derived; markers authoritative (F2)
         merge_journals(run_dir, [s.name for s in stages])
-    exit_code = EXIT_ANY_FAILED if any_failed else EXIT_OK
-    return RunResult(states=states, exit_code=exit_code, stopped=stopped)
+    return RunResult(
+        states=states, exit_code=EXIT_ANY_FAILED if any_failed else EXIT_OK, stopped=stopped
+    )
 
 
 def worker_main(argv: Sequence[str] | None = None) -> int:
-    """Stub stage worker: `worker <stage> --out DIR --seed N --input-sha S [--fail] [--sleep S]`."""
+    """Stub worker: `worker <stage> --out DIR --seed N --input-sha S [--fail] [--sleep S]`."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="conveyor worker")

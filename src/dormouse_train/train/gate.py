@@ -1,16 +1,11 @@
 """The base-forgetting gate: a run aborts before its language is gone.
 
-The measured failure: fine-tuning the 138M base at lr 5e-5 with the tied table trainable
-moved held-out loss 2.385 -> 22.547 in 60 steps. Nothing in the loop noticed, because the
-run only journaled the SFT loss it was optimising. This gate measures the pretraining
-held-out split every `train.gate_every` steps and stops the run on three signals:
-
-* loss above the starting baseline by more than 2% (2.385 -> 2.435 on the 138M base),
-* one measurement more than 1.5x the previous one,
-* the tied table's norm moving more than 1% relative to its starting value.
-
-Each measurement is journaled as a `gate` event, so a run that survives leaves its trace
-and a run that aborts leaves the number that stopped it.
+Fine-tuning a base too hard moved held-out loss 2.385 -> 22.547 in 60 steps and
+nothing noticed. The gate measures the pretraining held-out split every
+`train.gate_every` steps and stops on three signals: loss above the starting
+baseline by more than 2%, one measurement more than 1.5x the previous one, or the
+tied table's norm moving more than 1% from its start. Every measurement is a
+journal `gate` event.
 """
 
 from __future__ import annotations

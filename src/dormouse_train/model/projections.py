@@ -1,27 +1,19 @@
 """The projection block KDA shares with the dense stack: GQA through a latent bottleneck.
 
-THE SHAPE. `q` is `n_heads x head_dim` wide and `k`/`v` are `n_kv_heads x head_dim`.
-Both are read through a bottleneck of `c_lat`:
+`q` is `n_heads x head_dim` wide, `k`/`v` are `n_kv_heads x head_dim`, both read through
+a `c_lat` bottleneck:
 
     q  = W_q_up · W_q_lat · x        W_q_lat  [c_lat, d_model]
     kv = W_kv_up · W_kv_lat · x      W_kv_up  [2·n_kv_heads·head_dim, c_lat]
 
-WHY A BOTTLENECK ON TOP OF GQA. The projection block is the attention layer's cost —
-`d_model·d_kv` per stream, three streams, against O(head_dim) for the kernel itself.
-One `[c_lat, d_model]` matrix shared by both reads plus one `[·, c_lat]` write per
-stream replaces `[·, d_model]` with `[·, c_lat] + [c_lat, d_model]`: the write side
-drops by `1 - c_lat/d_model` and the read side pays one matrix the two streams share.
-
-THE COMPRESSION OFF IS THE PRE-CHANGE LAYER, NOT A SECOND ONE. `n_kv_heads=n_heads`
-and `c_lat=d_model` build ONE packed `[3·d_kv, d_model]` matrix, and no latent
-projections at all. That is the degeneracy gate: the two settings are one layer with
-the compression turned off, so a checkpoint from the dense recipe loads and runs
-bit-identically.
-
-WHY IT IS A BASE CLASS AND NOT A WRAPPER. `q_lat`/`q_up`/... have to live on the
-layer so the names stay the ones a checkpoint and the optimizer see; delegating to a
-submodule would rename every matrix it holds. The names match the app reference, so a
-weight file crosses over without a mapping table.
+The projection block is the attention layer's cost (`d_model·d_kv` per stream against
+O(head_dim) for the kernel), so one shared `[c_lat, d_model]` read plus a `[·, c_lat]`
+write per stream replaces `[·, d_model]`. The compression off is the pre-change layer,
+not a second one: `n_kv_heads=n_heads` and `c_lat=d_model` build ONE packed
+`[3·d_kv, d_model]` matrix and no latent projections, so a dense checkpoint loads and
+runs bit-identically. It is a base class so `q_lat`/`q_up`/... keep the names a
+checkpoint and the optimizer see; the names match the app reference, so a weight file
+crosses over without a mapping table.
 """
 
 from __future__ import annotations

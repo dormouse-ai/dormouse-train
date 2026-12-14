@@ -1,9 +1,8 @@
 """0-dim constants worth keeping: one tensor per (value, dtype, device), reused.
 
-A Python float in a binary op is materialised as a 0-dim tensor and then cast to the
-operand's dtype by ATen, which costs a `to`, a `_to_copy`, an allocation and a copy.
-A 0-dim tensor of the right dtype is the same arithmetic without the cast, so the
-norms that run on every block keep theirs instead of rebuilding it every step.
+A Python float in a binary op is materialised as a 0-dim tensor and cast by ATen (a
+`to`, a `_to_copy`, an allocation, a copy). A 0-dim tensor of the right dtype is the
+same arithmetic without the cast, so per-block norms keep theirs instead of rebuilding.
 """
 
 from __future__ import annotations

@@ -1,24 +1,12 @@
 """One card, one run.
 
-Every time a second training process shared the card this session it cost the first one
-about twenty percent of its throughput, and twice it cost a measurement that then could
-not be trusted. Prompt text did not hold, so the rule is enforced where it is cheap to
-check: a claim file next to the home directory names the process that owns the card, and
-a second *different* run refuses to start until that process is gone.
-
-The claim file's bytes are for humans and for the refusal message. Ownership itself is a
-`flock(LOCK_EX)` held open for the lifetime of the process: `O_EXCL` plus an unlink
-takeover let two processes that both read a stale claim delete each other's file and both
-win (a barrier test showed 2-3 of 8), and an empty file read during the write window was
-treated as stale. A kernel lock has no read-then-write window: exactly one process holds
-it, a dead process releases it, and no unlink can detach it.
-
-Tests and short CPU arms set `DORMOUSE_ALLOW_SHARED=1`; a run that shares on purpose says
-so.
-
-One card, one file: a multi-rank launch has one card per rank, so `claim` takes the
-probed device key and claims `~/.dormouse-gpu-holder.<key>` for that rank. Without a
-key (world=1, tests, tools) the base file is used, exactly as before.
+A second training process on the same card cost the first about twenty percent of
+its throughput, and prompt text did not hold. The claim file's bytes are for humans;
+ownership is a `flock(LOCK_EX)` held open for the process lifetime, because a kernel
+lock has no read-then-write window: exactly one process holds it, a dead process
+releases it, and no unlink can detach it. Tests and short CPU arms set
+`DORMOUSE_ALLOW_SHARED=1`. A multi-rank launch claims one file per card, keyed by the
+probed device; without a key the base file is used.
 """
 
 from __future__ import annotations
@@ -70,11 +58,7 @@ def _cmdline(pid: int) -> str:
 
 
 def _is_trainer(pid: int) -> bool:
-    """Whether the live `pid` is a dormouse trainer, not a reused pid.
-
-    A claim left by a crash names a pid that the kernel has since handed to some other
-    process. Reading the command line is the only way to tell that from a real holder.
-    """
+    """Whether the live `pid` is a dormouse trainer, not a reused pid."""
     words = _cmdline(pid).split()
     return any(
         Path(word).name in {"dorm", "dorm-train", "dormouse_train"} or "dormouse_train" in word
@@ -129,13 +113,10 @@ def _refusal(record: str, path: Path) -> str:
 def claim(out_dir: str | Path, device_key: str | None = None) -> None:
     """Record this process as the card's owner, or refuse.
 
-    `device_key` names the card (a driver UUID, or the hostname fallback). Each
-    rank of a multi-rank launch claims its own card's file; omitting the key keeps
-    the single base file that world=1 runs, tests and tools use. A claim from a
-    dead process is taken over silently: the kernel drops its lock when the
-    process exits, so a crash must not wedge the next run. A live lock is a
-    refusal with the owner's pid, so the message says who to stop rather than
-    "busy".
+    A claim from a dead process is taken over silently (the kernel dropped its lock);
+    a live lock is a refusal naming the owner's pid. `device_key` selects the card's
+    file; omitting it keeps the base file world=1 runs and tools use. Holding one key
+    and asking for another is a bug and is refused.
     """
     global _HELD, _HELD_KEY
     if os.environ.get("DORMOUSE_ALLOW_SHARED") == "1":
@@ -184,9 +165,8 @@ def claim(out_dir: str | Path, device_key: str | None = None) -> None:
 def release() -> None:
     """Drop this process's claim; a no-op when it owns nothing.
 
-    The file stays on disk, emptied rather than unlinked: unlinking while a waiter holds
-    the old inode lets the waiter and a third process each own a different file at the
-    same path.
+    The file is emptied, not unlinked: unlinking while a waiter holds the old inode
+    lets the waiter and a third process own different files at the same path.
     """
     global _HELD, _HELD_KEY
     if _HELD is None:

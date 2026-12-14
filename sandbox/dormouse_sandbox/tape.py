@@ -11,16 +11,18 @@ erase/add vectors, and moves by a shift, all borrowed from the Neural Turing Mac
 cosine key, plus a hard one-hot option for inference, because a soft read of 512 cells
 costs a matmul per step and a hard read costs a gather.
 
-    python -m dormouse_train.model.tape     # runs the copy-task smoke test on CPU
+    python -m dormouse_sandbox.tape     # runs the copy-task smoke test on CPU
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import torch
+from dormouse_core.counters import Counters
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 __all__ = ["Tape", "TapeState"]
 
@@ -178,3 +180,52 @@ def _smoke(device: torch.device) -> None:
 
 if __name__ == "__main__":
     _smoke(torch.device("cpu"))
+
+
+def apply_tape(
+    model: Any, h: torch.Tensor, counters: Counters | None, pass_index: int = 0
+) -> torch.Tensor:
+    """One tape step between loop passes, addressed per position.
+
+    A token keeps its own cell across passes, so intermediate results live outside the
+    `d_model` numbers of the state itself. `model` is the engine stack; only the tape
+    attributes are read, so a sandbox harness can hand in any object with them.
+    """
+    if model.tape is None:
+        return h
+    shape = h.shape
+    flat = h.reshape(-1, shape[-1])
+    state = model.tape_state
+    if state is None:
+        state = model.tape.init(flat.shape[0], h.device, h.dtype)
+
+    def _step(
+        cells: torch.Tensor, head: torch.Tensor, value: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """One move/write/read on the cell bank; the state is an explicit input.
+
+        Keeping it explicit is what lets the step be checkpointed: a recompute during
+        backward gets the same incoming cells instead of the module's final state.
+        """
+        current = TapeState(cells=cells, head=head)
+        weights = model.tape.move(current, value)
+        written = model.tape.write(current, weights, value)
+        read = model.tape.read(written, weights)
+        alpha = 1.0
+        if model.tape_alpha is not None:
+            alpha = model.tape_alpha[pass_index].to(h.dtype)
+        read = model.tape.visible(value, read, mode=model.tape_read_mode, alpha=alpha)
+        return value + read, written.cells, written.head
+
+    if model.grad_checkpoint and torch.is_grad_enabled():
+        #: The tape saves four cells-sized intermediates per pass; retaining them for
+        #: seven passes is what takes a 16 GiB card out. Recompute is exact.
+        flat, cells, head = checkpoint(_step, state.cells, state.head, flat, use_reentrant=False)
+    else:
+        flat, cells, head = _step(state.cells, state.head, flat)
+    model.tape_state = TapeState(cells=cells, head=head)
+    if counters is not None:
+        counters.count("tape_write")
+        counters.count("tape_read")
+    out: torch.Tensor = flat.reshape(shape)
+    return out

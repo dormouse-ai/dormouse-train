@@ -26,7 +26,6 @@ from torch.nn import functional as F
 
 from dormouse_train.config import ModelConfig
 from dormouse_train.model import DormouseModel, lowbit
-from dormouse_train.model.hbit import quantize_int4
 from dormouse_train.model.quant import (
     NativeTernaryLinear,
     cached_ternarized,
@@ -42,6 +41,7 @@ from dormouse_train.model.tsct import (
     NativeFactorLinear,
     factor_std,
     project,
+    quantize_int4,
 )
 
 SMALL = ModelConfig(
@@ -139,15 +139,15 @@ def test_prepare_builds_every_code_once_before_the_forward() -> None:
     module = nn.Sequential(NativeTernaryLinear(8, 4), NativeTernaryLinear(4, 4))
     set_code_cache(True)
     assert prepare(module) == 2
-    first = module[0].__dict__["_codes"]["weight"][3]
+    first = module[0].__dict__["_codes"]["weight"][2]
     assert torch.equal(first, ternary_codes(module[0].weight))
     #: A second prepare is the next replay's rebuild, not a no-op: the graph records it.
     assert prepare(module) == 2
-    second = module[0].__dict__["_codes"]["weight"][3]
+    second = module[0].__dict__["_codes"]["weight"][2]
     assert second is not first
     #: A use between prepares must hand back the prepared tensor, not build another.
     cached_ternarized(module[0], "weight", module[0].weight, module[0].scale)
-    assert module[0].__dict__["_codes"]["weight"][3] is second
+    assert module[0].__dict__["_codes"]["weight"][2] is second
     set_code_cache(False)
     assert prepare(module) == 0
     set_code_cache(True)
@@ -162,14 +162,14 @@ def test_the_cached_code_is_one_per_weight_and_recodes_after_a_step() -> None:
     set_code_cache(True)
     out = cached_ternarized(layer, "weight", layer.weight, layer.scale)
     cache = layer.__dict__.setdefault("_codes", {})
-    code = cache["weight"][3]
+    code = cache["weight"][2]
     cached_ternarized(layer, "weight", layer.weight, layer.scale)
-    assert layer.__dict__["_codes"]["weight"][3] is code
+    assert layer.__dict__["_codes"]["weight"][2] is code
     assert torch.equal(out, layer.scale.detach() * ternary_codes(layer.weight))
     with torch.no_grad():
         layer.weight.mul_(1.7)
     cached_ternarized(layer, "weight", layer.weight, layer.scale)
-    rebuilt = layer.__dict__["_codes"]["weight"][3]
+    rebuilt = layer.__dict__["_codes"]["weight"][2]
     assert rebuilt is not code, "an in-place weight update must rebuild the code"
     assert torch.equal(rebuilt, ternary_codes(layer.weight))
     assert torch.equal(rebuilt, code)
@@ -392,61 +392,6 @@ def test_the_binary_read_is_half_the_ternary_file() -> None:
     ternary = bits_per_parameter(design, weight_bits=2, factor_bits=2, embed_bits=2)
     assert binary < ternary
     assert binary <= 1.05
-
-
-def test_the_binary_read_keeps_the_shadow_rms() -> None:
-    import torch
-
-    from dormouse_train.model.lowbit import binarize
-    from dormouse_train.model.quant import scale_for_rms
-
-    torch.manual_seed(0)
-    shadow = torch.randn(64, 128)
-    scale = scale_for_rms(shadow)
-    read = binarize(shadow, scale)
-    assert set(read.unique().tolist()) <= {-1.0 * float(scale), float(scale)}
-    assert abs(float(read.pow(2).mean().sqrt()) - float(shadow.pow(2).mean().sqrt())) < 0.35
-
-
-def test_the_binary_backward_moves_the_shadow_and_the_scale() -> None:
-    import torch
-
-    from dormouse_train.model.lowbit import binarize
-
-    shadow = torch.randn(16, 32, requires_grad=True)
-    scale = torch.tensor(0.1, requires_grad=True)
-    binarize(shadow, scale).sum().backward()
-    assert shadow.grad is not None and torch.count_nonzero(shadow.grad) > 0
-    assert scale.grad is not None
-
-
-def test_the_optimal_ternary_boundary_beats_bitnet_on_a_gaussian() -> None:
-    """The whole point of the gaussian mode: 0.612 sigma spends the alphabet better."""
-    import torch
-
-    from dormouse_train.model import quant
-
-    torch.manual_seed(0)
-    w = torch.randn(4096, 256)
-    quant.set_threshold_mode("absmean")
-    scale_a = quant.scale_for_rms(w)
-    a = quant.ternarized(w, scale_a)
-    quant.set_threshold_mode("gaussian")
-    try:
-        scale_g = quant.scale_for_rms(w)
-        g = quant.ternarized(w, scale_g)
-    finally:
-        quant.set_threshold_mode("absmean")
-
-    def mse(x: torch.Tensor, y: torch.Tensor) -> float:
-        """Mean squared error."""
-        return float((x - y).pow(2).mean())
-
-    assert mse(w, g) < mse(w, a) * 0.90
-    #: The optimal three-level rule zeroes *more* weights than BitNet's: the boundary is
-    #: 0.612 sigma against BitNet's effective 0.399 sigma. Sparsity is not the objective;
-    #: squared error is.
-    assert (g == 0).float().mean() > (a == 0).float().mean()
 
 
 def test_fp4_beats_uniform_int4_at_the_same_bits() -> None:

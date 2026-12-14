@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from dormouse_train.config import AntiHallucConfig, DataConfig, ModelConfig, TrainConfig
+from dormouse_train.config import DataConfig, ModelConfig, TrainConfig
 from dormouse_train.config_load import EXTRA_REQUIRED, LOADER_DEFAULTS, load_config
 
 #: Every table the loader fills, keyed by its TOML name.
@@ -25,14 +25,12 @@ _TABLES: dict[str, type] = {
     "model": ModelConfig,
     "data": DataConfig,
     "train": TrainConfig,
-    "antihalluc": AntiHallucConfig,
 }
 
 #: The pin: M8 legacy file shape. Keep in step with `config_load.LOADER_DEFAULTS`.
 _PINNED_LOADER_DEFAULTS = {
     ("model", "weight_qat"): "ternary_native",
     ("model", "activation_store"): "bf16",
-    ("model", "loop_spectral"): 1.0,
     ("train", "cuda_graph"): False,
     ("train", "pack_docs"): 1,
 }

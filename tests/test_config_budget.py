@@ -41,7 +41,7 @@ BUDGETED = [
 #: A config that refuses at load cannot be sized, so its budget is a recorded gap, never a
 #: silent skip. Every entry names the refusal; a new one without an entry fails the suite.
 UNBUDGETED: dict[str, str] = {
-    "archive/model19b.toml": "cuda_graph needs moe_dispatch='capacity'",
+    "archive/model19b.toml": "the int4 block arm was moved to sandbox",
 }
 
 #: Only these mean "an external artifact is absent from this checkout".

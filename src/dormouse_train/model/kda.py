@@ -11,10 +11,9 @@ Chunk form (`a_t = prod_{i<=t} alpha_i` in a chunk; A strictly lower, unit diag)
     o_t = (a_t.q_t) S_0 + sum_{i<=t} <a_t.q_t, k_i/a_i> y_i
     S_C = Diag(a_C) S_0 + sum_i Diag(a_C/a_i) k_i y_i^T
 
-Ratios are exps of log-decays in one tile of at most `GAMMA_WINDOW` (32), so `1/a` and `1/a^2` stay
-representable; `alpha` clamps at a floor keeping both (device buffers, read at boundaries).
-The window caps arithmetic, not the model (64 = two 32 carries, exact). Backends: eager + fused FLA.
-FLA KDA: log-decay `g`/channel, q scaled; Kimi alpha here. (Kimi-Linear/FLA, both MIT.)
+Ratios are exps of log-decays in one tile of at most `GAMMA_WINDOW` (32), so `1/a` and
+`1/a^2` stay representable; `alpha` clamps at a floor keeping both. The window caps
+arithmetic, not the model (64 = two 32 carries, exact). Backends: eager + fused FLA.
 """
 
 from __future__ import annotations

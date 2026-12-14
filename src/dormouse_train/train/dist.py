@@ -1,35 +1,20 @@
-"""Topology probe (P0-P4) and manual flat grad sync for multi-rank launches (WAVE2-DDP T1).
+"""Topology probe and manual flat grad sync for multi-rank launches.
 
-World=1 is a no-op by construction: no torchrun env resolves to a singleton topology,
+World=1 is a no-op by construction: no torchrun env resolves to a singleton,
 `probe_topology` never calls `init_process_group`, and `GradSync(enabled=False)`
-allocates no flat buffer and injects no collectives.
+allocates no buffer and injects no collectives.
 
-Sync order at world>1 (flag first, cap after sync; consumed by T2, not wired here):
-the caller computes `local_ok` = all-finite(loss, grads) BEFORE scrub and BEFORE
-`param_clip` (the flag captures inf/NaN evidence the scrub destroys), `nan_to_num_`
-scrubs, `sync_()` averages, `param_clip()` runs post-sync, then `sync_min_flag()`
-MIN-reduces: inf/NaN on ANY rank zeroes the whole step everywhere. No per-parameter
-cap rescue at world>1 (bad rank contributes zeros, step zeroed), so single-rank
-seeded-cap rescue diverges from world>1 on inf steps, by decision.
-
-Stochastic-rounding seeding is NOT handled here: only the fused 8-bit Adam arm is
-`(k, salt)`-seeded; bitsandbytes/batched arms draw rank-locally (uniformity UNKNOWN).
-T3 must refuse unproven arms at world>1; T1 seeds no optimizer RNG.
-
-Dtype: the flat buffer is bf16, the dtype the production launch's grads already have
-(bf16 shadow), so a bf16 grad round-trips exactly and NCCL sums in the input dtype --
-the same bf16 allreduce torch DDP performs for bf16 parameters. An fp32 grad is
-rounded to bf16 once before the sum and the mean is divided in bf16: the standard
-gradient-compression trade, not exact for fp32 masters. Presence counts and the
-finite flag are int64 (exact in any world); the replica checksum accumulates in an
-fp64 scalar, because the 1e-4 replica gate would be masked by bf16/fp32 summation.
+Sync order at world>1 is flag first: `local_ok` is captured before the scrub and
+before `param_clip`, then scrub, `sync_()` mean, `param_clip()`, `sync_min_flag()`
+MIN-reduce (inf/NaN on ANY rank zeroes the step everywhere). The flat buffer is
+bf16, the dtype the production launch's grads have; an fp32 grad pays one bf16
+rounding, the standard gradient-compression trade.
 """
 
 from __future__ import annotations
 
 import os
 import socket
-import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
@@ -40,19 +25,13 @@ import torch.distributed as dist
 from dormouse_core.errors import LoudError
 
 __all__ = [
-    "PROBE_SIZES",
     "DeviceFact",
     "GradSync",
     "Topology",
-    "allreduce_bw_gbps",
-    "bw_verdict",
     "check_homogeneous",
     "device_inventory",
     "init_group",
-    "latency_verdict",
     "peer_access",
-    "probe_allreduce_bw",
-    "probe_pingpong",
     "probe_topology",
     "refuse_graph_distributed",
     "resolve_topology",
@@ -61,11 +40,6 @@ __all__ = [
 #: Three classes: probed device facts, the resolved launch shape, the sync engine.
 __concepts__ = ("DeviceFact", "Topology", "GradSync")
 
-PROBE_SIZES: tuple[int, ...] = (1 << 20, 16 << 20, 256 << 20)  # bf16 elements per P4 probe
-_BW_REFUSE_GBPS = 25.0
-_BW_WARN_GBPS = 100.0
-_LATENCY_WARN_US = 20.0
-_LATENCY_REFUSE_US = 100.0
 _INIT_TIMEOUT = timedelta(minutes=5)
 #: Communication dtype: model grads are bf16 in the production launch.
 _COMM_DTYPE = torch.bfloat16
@@ -83,7 +57,7 @@ class DeviceFact:
 
 @dataclass(frozen=True)
 class Topology:
-    """Resolved launch shape; `probe` holds JSON-able P1/P4 facts for the T5 journal."""
+    """Resolved launch shape; `probe` holds JSON-able P1/P4 facts for the journal."""
 
     world_size: int
     rank: int
@@ -185,79 +159,8 @@ def init_group(topo: Topology) -> None:
         ) from e
 
 
-def allreduce_bw_gbps(size_bytes: int, seconds: float, world: int) -> float:
-    """Bus-bandwidth formula for a ring allreduce: 2(N-1)/N * size / time."""
-    if seconds <= 0.0 or world <= 1:
-        return 0.0
-    return 2.0 * (world - 1) / world * size_bytes / seconds / 1e9
-
-
-def bw_verdict(gbps: float) -> str:
-    """P4 verdict (DESIGN thresholds until T8 measures): refuse <25, warn <100 GB/s."""
-    if gbps < _BW_REFUSE_GBPS:
-        return "refuse"
-    return "warn" if gbps < _BW_WARN_GBPS else "ok"
-
-
-def latency_verdict(microseconds: float) -> str:
-    """P4 verdict (DESIGN thresholds until T8 measures): warn >20, refuse >100 us."""
-    if microseconds > _LATENCY_REFUSE_US:
-        return "refuse"
-    return "warn" if microseconds > _LATENCY_WARN_US else "ok"
-
-
-def _sync_device(device: torch.device) -> None:
-    if device.type == "cuda" and torch.cuda.is_available():
-        torch.cuda.synchronize(device)
-
-
-def probe_allreduce_bw(topo: Topology, *, sizes: Sequence[int] = PROBE_SIZES) -> dict[str, float]:
-    """P4a: timed fp32 allreduce per size, keys are element counts. Skips cleanly uninitialised."""
-    if topo.world_size <= 1 or not dist.is_initialized():
-        return {}
-    out: dict[str, float] = {}
-    for size in sizes:
-        buf = torch.zeros(size, dtype=_COMM_DTYPE, device=topo.device)
-        dist.all_reduce(buf)
-        _sync_device(topo.device)
-        start = time.perf_counter()
-        for _ in range(3):
-            dist.all_reduce(buf)
-        _sync_device(topo.device)
-        elapsed = (time.perf_counter() - start) / 3
-        out[str(size)] = allreduce_bw_gbps(size * buf.element_size(), elapsed, topo.world_size)
-    return out
-
-
-def probe_pingpong(topo: Topology, *, size: int = 1024) -> dict[str, float]:
-    """P4b: ring ping-pong latency in us. Skips cleanly uninitialised."""
-    if topo.world_size <= 1 or not dist.is_initialized():
-        return {}
-    succ, pred = (topo.rank + 1) % topo.world_size, (topo.rank - 1) % topo.world_size
-    send_buf = torch.ones(size, dtype=_COMM_DTYPE, device=topo.device)
-    recv_buf = torch.empty(size, dtype=_COMM_DTYPE, device=topo.device)
-
-    def exchange() -> None:
-        recv = dist.irecv(recv_buf, src=pred)
-        send = dist.isend(send_buf, dst=succ)
-        assert recv is not None and send is not None
-        send.wait()
-        recv.wait()
-
-    exchange()
-    _sync_device(topo.device)
-    start = time.perf_counter()
-    for _ in range(10):
-        exchange()
-    _sync_device(topo.device)
-    return {
-        "latency_us": (time.perf_counter() - start) / 10 * 1e6,
-        "size_bytes": float(size * send_buf.element_size()),
-    }
-
-
 def refuse_graph_distributed(world_size: int, *, cuda_graph: bool) -> None:
-    """Pure refusal helper (T3 wires it): collectives cannot live in a captured replay."""
+    """Pure refusal helper: collectives cannot live in a captured replay."""
     if cuda_graph and world_size > 1:
         raise LoudError(
             "collectives cannot live inside a captured replay; run eager at world>1",
@@ -289,14 +192,6 @@ def probe_topology(topo: Topology) -> Topology:
     if topo.world_size > 1:
         peer_access(topo.world_size)
         init_group(topo)
-        bw = probe_allreduce_bw(topo)
-        probe["allreduce_bw_gbps"] = bw
-        if bw and bw_verdict(min(bw.values())) == "refuse":
-            raise LoudError(
-                f"allreduce bus bandwidth {min(bw.values()):.1f} GB/s below refuse floor",
-                "inspect the interconnect before launching world>1",
-            )
-        probe["pingpong"] = probe_pingpong(topo)
     return replace(topo, device_key=key, probe=probe)
 
 
@@ -305,14 +200,11 @@ def _real_all_reduce(tensor: torch.Tensor, op: str) -> None:
 
 
 class GradSync:
-    """One flat fp32 buffer; caller owns the flag-first order (module docstring).
+    """One flat bf16 buffer; the caller owns the flag-first order (module docstring).
 
-    `all_reduce(tensor, op)` is injectable so CPU tests run fake collectives.
-    The flat buffer is bf16 (module docstring): grads are cast in and the mean is
-    copied back into the EXISTING `.grad` storages (never rebound), so a bf16 grad
-    round-trips exactly and an fp32 grad pays one bf16 rounding.
-    Presence is asserted symmetric: a parameter must have a grad on every rank
-    or on none, else `sync_` refuses rather than letting replicas drift.
+    `all_reduce(tensor, op)` is injectable so CPU tests run fake collectives. The
+    mean is copied back into the existing `.grad` storages (never rebound), and grad
+    presence must be symmetric across ranks or `sync_` refuses instead of drifting.
     """
 
     def __init__(
@@ -381,11 +273,7 @@ class GradSync:
         return (flag.reshape(local_ok.shape) > 0).to(local_ok.dtype)
 
     def replica_checksum(self) -> torch.Tensor:
-        """fp64 sum over present grads; identical replicas checksum equal (bench lineage).
-
-        An fp64 scalar accumulator, not storage: the replica gate's 1e-4 bound
-        needs more than bf16/fp32 summation to stay meaningful.
-        """
+        """fp64 sum over present grads; identical replicas checksum equal (bench lineage)."""
         total = torch.zeros((), dtype=torch.float64, device=self.flat.device)
         for p in self.params:
             if p.grad is not None:

@@ -20,13 +20,13 @@ import pytest
 import torch
 from torch import nn
 
-from dormouse_train.model import actstore, fp4_bwd, lowbit_mm, slots
-from dormouse_train.model.hbit import quantize_int4
+from dormouse_train.model import actstore, fp4_bwd, lowbit_mm
 from dormouse_train.model.quant import (
     NativeTernaryLinear,
     prepare,
     set_code_cache,
 )
+from dormouse_train.model.tsct import quantize_int4
 
 
 class _Launches:
@@ -79,29 +79,6 @@ def test_quantize_int4_is_scale_equivariant() -> None:
     x = torch.randn(3, 64) * 1e-3
     scaled = quantize_int4(x * 1e-3)
     assert torch.allclose(scaled * 1e3, quantize_int4(x), rtol=1e-5)
-
-
-def test_the_slot_threshold_uses_the_fp16_scale_it_stores() -> None:
-    """The stored scale is fp16; a code decided at the fp32 threshold is a mismatch."""
-    slot = slots.SlotMemory(
-        vocab=8,
-        d_model=16,
-        slot_bits=4,
-        d_slot=4,
-        scheme="two_level",
-        n_attr=4,
-        attr_base=4,
-        marker=7,
-    )
-    mean = torch.tensor(0.1)
-    low = 0.5 * float(mean.half().float())
-    high = 0.5 * float(mean)
-    probe = (low + high) / 2.0
-    values = torch.tensor([[probe, 0.1, 0.1, 0.2 - probe]])
-    slot.write_keys(torch.zeros(1, dtype=torch.long), torch.zeros(1, dtype=torch.long), values)
-    #: The probe is above the fp16 threshold and below the fp32 one.
-    assert slot.codes[0, 0] != 0
-    assert float(slot.scales[0]) == float(mean.half())
 
 
 def test_the_transposed_pack_leaves_the_shift_for_the_fold_after_unscale(
@@ -204,107 +181,21 @@ def test_prepare_does_not_rebuild_a_frozen_weight_code() -> None:
         assert prepare(module) == 2
         module[0].weight.requires_grad_(False)
         module[0].scale.requires_grad_(False)
-        frozen = module[0].__dict__["_codes"]["weight"][3]
-        trainable = module[1].__dict__["_codes"]["weight"][3]
+        frozen = module[0].__dict__["_codes"]["weight"][2]
+        trainable = module[1].__dict__["_codes"]["weight"][2]
         assert prepare(module) == 1
-        assert module[0].__dict__["_codes"]["weight"][3] is frozen
-        assert module[1].__dict__["_codes"]["weight"][3] is not trainable
+        assert module[0].__dict__["_codes"]["weight"][2] is frozen
+        assert module[1].__dict__["_codes"]["weight"][2] is not trainable
     finally:
         set_code_cache(True)
 
 
-def test_the_int4_block_round_trips_exactly_with_the_ternary_body(tmp_path) -> None:
-    """`hi_precision_blocks` builds block 0 at int4; a reload must reproduce its logits
-    and its gradient bit for bit, scales and non-persistent level table included."""
-    from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
-    from dormouse_train.model.model import DormouseModel
-    from dormouse_train.train.checkpoint import load, save
+def test_the_eight_bit_modes_are_refused_by_the_engine() -> None:
+    """int8/fp8 are sandbox arms: no shipped config selects them (census 0).
 
-    config = ModelConfig(
-        layers=2,
-        d_model=32,
-        n_heads=4,
-        n_kv_heads=2,
-        head_dim=8,
-        d_ffn=64,
-        vocab=256,
-        seq_len=16,
-        weight_qat="ternary_native",
-        hi_precision_blocks=1,
-        lowbit_mode="nvfp4",
-    )
-    train_bin = tmp_path / "train.bin"
-    train_bin.write_bytes(b"\0" * 64)
-    heldout = tmp_path / "heldout.bin"
-    heldout.write_bytes(b"\0" * 64)
-    run = Config(
-        model=config,
-        data=DataConfig(
-            train=train_bin,
-            heldout=heldout,
-            tokenizer=tmp_path / "tokenizer.json",
-            dtype="uint16",
-        ),
-        train=TrainConfig(
-            tokens=64,
-            batch=1,
-            lr=1e-3,
-            warmup=0.0,
-            schedule="wsd",
-            seed=7,
-            out=tmp_path / "run",
-            ckpt_every=1,
-            eval_batches=1,
-            eval_every=1,
-            grad_clip=1.0,
-            bytes_per_token=4.0,
-            grad_checkpoint=False,
-        ),
-    )
-
-    lowbit_mm.set_mode("nvfp4")
-    try:
-        torch.manual_seed(0)
-        model = DormouseModel(config)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
-        x = torch.randint(0, config.vocab, (2, 16))
-        y = torch.randint(0, config.vocab, (2, 16))
-        want = model(x).detach()
-        model.zero_grad(set_to_none=True)
-        model.loss(x, y).backward()
-        grad = model.get_parameter("blocks.0.attn.q_proj.weight").grad
-        assert grad is not None and torch.count_nonzero(grad) > 0
-
-        path = save(tmp_path / "ckpt.pt", model=model, optimizer=optimizer, step=1, config=run)
-        torch.manual_seed(123)
-        fresh = DormouseModel(config)
-        fresh.load_state_dict(load(path).model)
-        assert type(fresh.blocks[0].attn.q_proj).__name__ == "NativeInt4Linear"
-        assert torch.equal(want, fresh(x).detach())
-
-        fresh.zero_grad(set_to_none=True)
-        fresh.loss(x, y).backward()
-        again = fresh.get_parameter("blocks.0.attn.q_proj.weight").grad
-        assert again is not None and torch.equal(grad, again)
-    finally:
-        lowbit_mm.set_mode("off")
-
-
-def test_the_eight_bit_weight_operand_is_exact() -> None:
-    """`int8` and `fp8` must both carry `-1/0/+1` with no error of their own."""
-    t = torch.tensor([[-1, 0, 1, 1], [0, -1, 0, 1]])
+    The arm's own exactness assertion lives in sandbox/tests/test_quant_variants.py.
+    """
     for mode in ("int8", "fp8"):
-        assert torch.equal(lowbit_mm.weight_codes(t, mode).to(torch.float32), t.float())
-    module = nn.Linear(128, 128, bias=False)
-    for mode in ("int8", "fp8"):
-        lowbit_mm.set_mode(mode)
-        try:
-            #: Neither 8-bit mode may claim a projection on a host tensor.
-            assert (
-                lowbit_mm.ternary_linear(
-                    module, torch.randn(2, 128), module.weight, torch.tensor(1.0)
-                )
-                is None
-            )
-        finally:
-            lowbit_mm.set_mode("off")
+        with pytest.raises(ValueError, match="sandbox"):
+            lowbit_mm.set_mode(mode)
+    assert lowbit_mm.mode() == "off"

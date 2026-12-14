@@ -110,27 +110,6 @@ def test_two_steps_write_journal_checkpoint_and_bpb(tmp_path: Path) -> None:
     assert 0.0 < float(evals[-1]["bpb"]) < 16.0
 
 
-def test_mtp_journal_reports_the_horizons_the_model_built(tmp_path: Path) -> None:
-    """The start record reads the model, and every step records each horizon's loss."""
-    config = tiny_config(tmp_path, name="mtp", steps=1)
-    config = dataclasses.replace(config, model=dataclasses.replace(MODEL, mtp_tokens=2))
-    Trainer(config, steps=1, device="cpu").run()
-
-    start = next(r for r in records(config) if r["kind"] == "start")
-    assert start["mtp_tokens"] == 2
-    assert start["mtp_weights"] == pytest.approx([1 / 3, 1 / 3, 1 / 3])
-    steps = [r for r in records(config) if r["kind"] == "step"]
-    assert len(steps[-1]["mtp_losses"]) == 3  # type: ignore[arg-type]
-
-
-def test_mtp_trains_through_the_assistant_mask(tmp_path: Path) -> None:
-    """The masked SFT path re-indexes its mask by the same shift as the target."""
-    config = sft_config(tmp_path, name="sft_mtp")
-    config = dataclasses.replace(config, model=dataclasses.replace(MODEL, mtp_tokens=2))
-    Trainer(config, steps=2, device="cpu").run()
-    assert load(config.train.out / "ckpt.pt").step == 2
-
-
 def test_adamw8bit_step_reports_the_engine_that_ran(tmp_path: Path) -> None:
     """The run only completes if `AdamW8Bit.step` itself counted the quantised moments."""
     config = tiny_config(tmp_path, name="8bit", optimizer="adamw8bit")
@@ -398,33 +377,6 @@ def test_an_sft_journal_bpb_divides_by_supervised_bytes(tmp_path: Path) -> None:
     assert evaluated["bpb"] != round(bpb(evaluated["loss"], stream), 6)
 
 
-def test_a_run_with_npz_steering_changes_the_loss_and_completes(tmp_path: Path) -> None:
-    """The hook fires (a silent hook fails `counters.check`) and moves the first loss."""
-    import dataclasses
-
-    from dormouse_train.config import AntiHallucConfig
-
-    honest = np.tile(np.array([[1.0] + [0.0] * 31], dtype=np.float32), (2, 1))
-    hallucinated = np.zeros((2, 32), dtype=np.float32)
-    calibration = tmp_path / "calibration.npz"
-    np.savez(calibration, honest=honest, hallucinated=hallucinated)
-
-    plain = tiny_config(tmp_path, name="plain", steps=1)
-    steered = dataclasses.replace(
-        tiny_config(tmp_path, name="steered", steps=1),
-        antihalluc=AntiHallucConfig(
-            hallucination_steering=True,
-            calibration=calibration,
-            steering_strength=0.5,
-        ),
-    )
-    Trainer(plain, steps=1, device="cpu").run()
-    Trainer(steered, steps=1, device="cpu").run()
-
-    assert load(steered.train.out / "ckpt.pt").step == 1
-    assert step_losses(steered)[0] != pytest.approx(step_losses(plain)[0], abs=1e-7)
-
-
 def test_a_fresh_run_refuses_to_overwrite_a_checkpoint(tmp_path: Path) -> None:
     """Pointing a benchmark at a live run directory must not replace its weights."""
     config = tiny_config(tmp_path, name="live")
@@ -450,10 +402,10 @@ def test_a_resume_may_not_change_the_seed(tmp_path: Path) -> None:
 
 
 def test_a_resume_may_not_switch_the_objective(tmp_path: Path) -> None:
-    """Turning the pass loss or the scan on at a resume changes what is optimised."""
+    """Changing the pass count at a resume changes what is optimised."""
     config = tiny_config(tmp_path)
     Trainer(config, steps=2, device="cpu").run()
-    other = dataclasses.replace(config.model, loop_loss_weight=0.5)
+    other = dataclasses.replace(config.model, loop_passes=2)
     changed = dataclasses.replace(config, model=other)
     with pytest.raises(LoudError, match="resume would mix two configs"):
         Trainer(changed, steps=3, device="cpu", resume=True).run()

@@ -1,13 +1,8 @@
 """Turn SIGTERM into a checkpointed stop rather than a hard kill.
 
-The trainer had no signal handler at all: `signal` appeared nowhere under `src/`, so a
-SIGTERM ended the process at whatever step it had reached and the run fell back to the
-last periodic save. A stop two thousand steps early is not the end of the world; a stop
-inside the save window falling back four thousand is, and either way a tool that reports
-"stopped clean" is lying.
-
-The handler sets a flag. The training loop checks it at the top of each step, saves, and
-returns normally, so the journal, the checkpoint and the exit code all agree.
+A SIGTERM used to end the process wherever it was, falling back to the last
+periodic save. The handler only sets a flag; the loop checks it at the top of each
+step, saves, and returns normally, so journal, checkpoint and exit code agree.
 """
 
 from __future__ import annotations
@@ -50,9 +45,7 @@ class Flag:
 def armed(flag: Flag) -> None:
     """Install handlers for SIGTERM and SIGINT that set `flag` instead of dying.
 
-    Both signals are handled: a terminal `Ctrl-C` deserves the same checkpointed stop as
-    a scheduler's SIGTERM, and a second one still stops the process because the handler
-    only records the first.
+    A second signal still stops the process because the handler records only the first.
     """
 
     def handler(signum: int, _frame: FrameType | None) -> None:

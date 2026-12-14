@@ -1,12 +1,9 @@
 """Ternary weights from step zero: learnable scale, STE backward, deferred scale grads.
 
-Forward reads `scale * {..-1, 0, +1}`, never the fp32 shadow. Absmean threshold
-is BitNet b1.58's (arXiv:2402.17764 eq. 1-3): gamma = mean|w|,
-`RoundClip(w/(gamma+eps), -1, 1)`. Scale init restores shadow RMS. STE passes
-grad to shadow unchanged and sum to scale; deferred mode computes scale grads
-once in `scale_grads` (one `_foreach` pass, no per-node weight-sized kernels).
-`stash_dscale` carries the dense-identity scale grad an fp4 dw backward measured
-(`sum(g * (x @ code^T))`, see lowbit_mm) into that same pass.
+Forward reads `scale * {-1,0,+1}`, never the fp32 shadow. Absmean threshold is BitNet
+b1.58's (arXiv:2402.17764 eq. 1-3). STE passes grad to the shadow unchanged and sums it
+to scale; deferred mode computes scale grads once in `scale_grads`, where `stash_dscale`
+carries the dense-identity grad an fp4 dw backward measured.
 """
 
 from __future__ import annotations
@@ -44,7 +41,6 @@ __all__ = [
 _ste_backward = 0
 _code_cache = True
 _deferred = False
-_THRESHOLD_MODE = "absmean"
 _width = 2
 _step_cache = os.environ.get("DORMOUSE_STEP_CODE_CACHE", "0") == "1"
 _step_gen = 0
@@ -62,33 +58,25 @@ def current_width() -> int:
 
 
 def _threshold(shadow: torch.Tensor) -> torch.Tensor:
-    if _THRESHOLD_MODE == "gaussian":
-        return (
-            shadow.detach().std().clamp_min(scalars.scalar(1e-8, shadow))
-            * scalars.scalar(0.6120, shadow)
-        ).reshape(())
     return shadow.detach().abs().mean().clamp_min(scalars.scalar(1e-8, shadow))
 
 
 def set_threshold_mode(mode: str) -> None:
-    global _THRESHOLD_MODE
-    if mode not in ("absmean", "gaussian"):
-        raise ValueError(f"threshold mode {mode!r} is not absmean or gaussian")
-    _THRESHOLD_MODE = mode
+    """Only absmean remains; the gaussian 0.612-sigma rule is a sandbox variant."""
+    if mode != "absmean":
+        raise ValueError(
+            f"threshold mode {mode!r} is not absmean; gaussian lives in "
+            "sandbox/dormouse_sandbox/quant_variants.py"
+        )
 
 
 def threshold_mode() -> str:
-    return _THRESHOLD_MODE
+    return "absmean"
 
 
 def scale_for_rms(shadow: torch.Tensor) -> torch.Tensor:
     """Scale whose ternary read has the shadow's RMS (init rule, dense variance kept)."""
     with torch.no_grad():
-        if _THRESHOLD_MODE == "gaussian":
-            level = shadow.detach().std().clamp_min(scalars.scalar(1e-8, shadow)) * scalars.scalar(
-                1.2247, shadow
-            )
-            return level.reshape(()).clone()
         t = (shadow / _threshold(shadow)).round().clamp(-1, 1)
         code_rms = t.square().mean().sqrt().clamp_min(scalars.scalar(1e-8, shadow))
         return (shadow.square().mean().sqrt() / code_rms).reshape(()).clone()
@@ -129,13 +117,7 @@ class _TernarySTE(torch.autograd.Function):
 
 
 def ternary_codes(shadow: torch.Tensor) -> torch.Tensor:
-    """Detached code in {-1,0,+1}: absmean RoundClip, or gaussian-thresholded sign."""
-    if _THRESHOLD_MODE == "gaussian":
-        detached = shadow.detach()
-        sigma = detached.std().clamp_min(scalars.scalar(1e-8, shadow))
-        return torch.sign(detached) * (detached.abs() > scalars.scalar(0.6120, shadow) * sigma).to(
-            detached.dtype
-        )
+    """Detached code in {-1,0,+1}: absmean RoundClip (BitNet b1.58)."""
     return (
         (shadow.detach() / _threshold(shadow))
         .round()
@@ -246,21 +228,16 @@ def cached_ternarized(
     if not _code_cache:
         return ternarized(shadow, scale)
     cache = cast(
-        dict[str, tuple[torch.Tensor, int, str, torch.Tensor]],
+        dict[str, tuple[torch.Tensor, int, torch.Tensor]],
         module.__dict__.setdefault("_codes", {}),
     )
     _register(module, slot, shadow, scale)
     entry = cache.get(slot)
-    if (
-        entry is not None
-        and entry[0] is shadow
-        and entry[1] == shadow._version
-        and entry[2] == _THRESHOLD_MODE
-    ):
-        code = entry[3]
+    if entry is not None and entry[0] is shadow and entry[1] == shadow._version:
+        code = entry[2]
     else:
         code = _codes_for(module, slot, shadow)
-        cache[slot] = (shadow, shadow._version, _THRESHOLD_MODE, code)
+        cache[slot] = (shadow, shadow._version, code)
     if torch.is_grad_enabled():
         return cast("torch.Tensor", _TernarySTE.apply(shadow, scale, code))
     return cached_read(module, slot + "/read", (shadow, scale), lambda: scale * code)
@@ -274,7 +251,7 @@ def prepare(model: nn.Module) -> int:
     for module in model.modules():
         for slot, (shadow, _scale) in getattr(module, "_code_slots", {}).items():
             cache = cast(
-                dict[str, tuple[torch.Tensor, int, str, torch.Tensor]],
+                dict[str, tuple[torch.Tensor, int, torch.Tensor]],
                 module.__dict__.setdefault("_codes", {}),
             )
             entry = cache.get(slot)
@@ -283,15 +260,9 @@ def prepare(model: nn.Module) -> int:
                 and entry is not None
                 and entry[0] is shadow
                 and entry[1] == shadow._version
-                and entry[2] == _THRESHOLD_MODE
             ):
                 continue
-            cache[slot] = (
-                shadow,
-                shadow._version,
-                _THRESHOLD_MODE,
-                _codes_for(module, slot, shadow),
-            )
+            cache[slot] = (shadow, shadow._version, _codes_for(module, slot, shadow))
             built += 1
     return built
 
@@ -318,16 +289,12 @@ def deferred() -> bool:
 
 
 def stash_dscale(module: nn.Module, slot: str, scale: torch.Tensor, value: torch.Tensor) -> None:
-    """Accumulate a dense-identity scale grad on the module for scale_grads() to consume.
+    """Accumulate a dense-identity scale grad for scale_grads() to consume.
 
     fp4 dw backward: `sum(dt*code)` on quantised dt amplifies error by cancellation,
-    so the caller passes `sum(g*(x@code^T))` instead. Keyed by `scale.data_ptr()`
-    (the held tensor keeps the ptr alive, so no ABA reuse): slot names disagree
-    across callers (`weight` in _code_slots vs `w` in lowbit_mm) and must not
-    split one scale's accumulation or let a same-slot/different-ptr stash
-    overwrite another. `slot` is retained for caller compatibility only.
-    Contributions to one scale ptr merge; deleted on consumption by
-    scale_grads: spans uses since the last consumption.
+    so the caller passes `sum(g*(x@code^T))`. Keyed by `scale.data_ptr()` (the held
+    tensor keeps it alive): slot names disagree across callers and must not split one
+    scale's accumulation. Contributions to one ptr merge, consumed once by scale_grads.
     """
     stash = cast(dict[int, list[Any]], module.__dict__.setdefault("_dscale_stash", {}))
     held = stash.get(scale.data_ptr())
@@ -340,15 +307,11 @@ def stash_dscale(module: nn.Module, slot: str, scale: torch.Tensor, value: torch
 def scale_grads(model: nn.Module) -> int:
     """Set scale grads once: stash if present, else (grad*code) summed to scale shape.
 
-    Consume-once contract (f9c oracle had no stash: grad-None slots were
-    skipped, scale.grad untouched). Here: shadow.grad None -> skip, stash
-    retained and still accumulating, scale.grad untouched. First call with
-    grad present consumes the stash (entry deleted, never re-read); a repeat
-    call with grad None leaves the consumed scale.grad in place; with grad
-    present and no stash it recomputes from grad*code. Stash lookup is by
-    scale.data_ptr() (see stash_dscale); slots tied to one scale ptr consume
-    it once (first grad-present slot wins, later tied slots skip) so a tied
-    second slot cannot overwrite the merged grad with a recompute."""
+    Consume-once: `shadow.grad is None` skips (stash retained, scale.grad untouched);
+    the first grad-present slot with a stash consumes it (deleted, never re-read);
+    without a stash it recomputes from grad*code; tied slots sharing one scale ptr
+    consume it once, so a later tied slot cannot overwrite the merged grad.
+    """
     count = 0
     with torch.no_grad():
         for module in model.modules():
@@ -366,13 +329,8 @@ def scale_grads(model: nn.Module) -> int:
                     scale.grad = held[1].clone().to(scale.dtype)
                 else:
                     entry = module.__dict__.get("_codes", {}).get(slot)
-                    fresh = (
-                        entry is not None
-                        and entry[0] is shadow
-                        and entry[1] == shadow._version
-                        and entry[2] == _THRESHOLD_MODE
-                    )
-                    code = entry[3] if fresh else _codes_for(module, slot, shadow)
+                    fresh = entry is not None and entry[0] is shadow and entry[1] == shadow._version
+                    code = entry[2] if fresh else _codes_for(module, slot, shadow)
                     scale.grad = _sum_to_shape(shadow.grad * code, tuple(scale.shape))
                 count += 1
     return count

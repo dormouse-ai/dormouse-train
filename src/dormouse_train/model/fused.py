@@ -4,35 +4,13 @@
     glu(gate, up, act)          → act(gate) * up
     residual_scale(x, d, s)     → x + d * s
 
-`glu` carries the FFN gate: `swiglu` is `silu`, `situ` is `x·tanh(sigmoid(x))`.
-Only `swiglu` has a Triton kernel; `situ` takes the torch path and counts it.
-
-The Triton kernels live in ``dormouse_kernels.fused``; this module is the engine's
-switch over them. ``DORMOUSE_TRAIN_FUSED=auto|on|off`` (default ``auto``) picks the
-path: ``on`` refuses a silent fallback, ``auto`` uses the kernel only when the device
-is CUDA and the package is importable.
-
-``glu_packed`` / ``glu_gate_up`` are the RESEARCH50 fusion #2 variant-(b) epilogue:
-one packed gate+up GEMM whose epilogue writes only ``silu(gate) * up``. The first
-forward computes column tiles under the custom Function (no full gate/up tensor is
-ever written or retained; the Function saves only the operands ``x`` and the two
-weights) and the backward recomputes gate/up tile by tile from those operands, so
-only one tile of gate/up exists at a time in either pass. No Triton packed-GEMM
-kernel exists yet, so the tiled torch Function is the implementation on every
-device; ``off`` selects the materialising reference instead. Dense weight tensors
-only (the nvfp4/ternary dw arm dequantises through its own readers).
-
-TWO PATHS, ONE ACCOUNTING. The torch fallback increments ``fused_eager``; the kernel
-path increments the library's ``fused_*_fwd``/``fused_*_bwd`` counters. The trainer
-enables the kernel counter only when the path is expected to run, so a flag that
-claims a kernel cannot report zero.
-
-MIXED DTYPE IS THE LIVE STEP. Under bf16 autocast the residual stream stays fp32
-while the attention/FFN projections write bf16, so ``residual_norm`` receives an
-fp32 stream and a bf16 delta. The second operand is cast to the first one's dtype
-before either path runs: bf16 -> fp32 is exact, and the cast's backward hands the
-gradient back at the operand's own dtype. The two tensors must still agree on shape
-and device; a mismatch there is still a bug, not a recipe.
+``DORMOUSE_TRAIN_FUSED=auto|on|off`` picks the path (``on`` refuses a silent fallback).
+The torch fallback counts ``fused_eager``, the kernel path the library's ``fused_*``
+counters. ``glu_gate_up`` is the packed variant-(b) epilogue: operands saved, gate/up
+never materialised; no Triton packed kernel exists, so the tiled torch Function runs on
+every device. Mixed dtype is the live step: the delta is cast to the stream's dtype
+before either path (bf16 -> fp32 is exact, and the cast's backward hands the gradient
+back at the operand's own dtype); mismatched shape/device is still a bug.
 """
 
 from __future__ import annotations
@@ -54,7 +32,6 @@ __all__ = [
     "available",
     "glu",
     "glu_gate_up",
-    "glu_packed",
     "kernel_counter",
     "mode",
     "norm",
@@ -166,6 +143,13 @@ def _check_weight(x: torch.Tensor, weight: torch.Tensor) -> None:
         )
 
 
+def _rmsnorm_torch(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+    """The torch rmsnorm the kernel replaces; fp32 math, cast back to `x`'s dtype."""
+    xf = x.to(torch.float32) if x.dtype != torch.float32 else x
+    normed = xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + scalars.scalar(eps, xf)) * weight
+    return normed.to(x.dtype) if normed.dtype != x.dtype else normed
+
+
 def residual_norm(
     x: torch.Tensor,
     delta: torch.Tensor,
@@ -184,11 +168,7 @@ def residual_norm(
         )
     _eager(counters, x.numel() // x.shape[-1])
     residual = x + delta
-    xf = residual.to(torch.float32) if residual.dtype != torch.float32 else residual
-    normed = xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + scalars.scalar(eps, xf)) * weight
-    if normed.dtype != x.dtype:
-        normed = normed.to(x.dtype)
-    return residual, normed
+    return residual, _rmsnorm_torch(residual, weight, eps)
 
 
 def norm(
@@ -203,9 +183,7 @@ def norm(
         lib = cast(Any, _lib())
         return cast(torch.Tensor, lib.rmsnorm(x, weight, eps, counters))
     _eager(counters, x.numel() // x.shape[-1])
-    xf = x.to(torch.float32) if x.dtype != torch.float32 else x
-    normed = xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + scalars.scalar(eps, xf)) * weight
-    return normed.to(x.dtype) if normed.dtype != x.dtype else normed
+    return _rmsnorm_torch(x, weight, eps)
 
 
 def situ(x: torch.Tensor) -> torch.Tensor:
@@ -246,12 +224,9 @@ def _work_dtype(dtype: torch.dtype) -> torch.dtype:
 class _GluPacked(torch.autograd.Function):
     """``silu(x@gate_w.T) * (x@up_w.T)`` tiled over d_ffn; operands saved, gate/up never.
 
-    Forward writes each output tile from transient gate/up tiles and discards them;
-    backward recomputes the same tiles from the saved ``x``/weights (variant (b):
-    the recompute materialises one tile at a time, never a full ``[rows, d_ffn]``
-    gate or up). All arithmetic runs in the work dtype (fp32, or fp64 for fp64
-    inputs) so no python scalar can promote the epilogue; results cast back to each
-    operand's own dtype. Shapes only are read from tensors: no host sync in-step.
+    Forward writes each output tile from transient gate/up tiles; backward recomputes
+    them from the saved operands, one tile at a time. Arithmetic runs in the work dtype
+    (fp32, or fp64 for fp64 inputs) and casts back to each operand's dtype.
     """
 
     @staticmethod
@@ -353,10 +328,8 @@ def glu_gate_up(
 ) -> torch.Tensor:
     """Return ``silu(x@gate_w.T) * (x@up_w.T)`` with the epilogue fused per tile.
 
-    Variant (b): the first forward never writes a full gate/up tensor (only the
-    output); the backward recomputes gate/up one tile at a time from the saved
-    operands. ``DORMOUSE_TRAIN_FUSED=off`` selects the materialising reference (two
-    full GEMMs, then ``silu(gate) * up``), counted on ``fused_eager``.
+    Variant (b): the forward writes only the output; the backward recomputes gate/up
+    one tile at a time. ``DORMOUSE_TRAIN_FUSED=off`` selects the materialising reference.
     """
     _check_glu_weights(x, gate_w, up_w, tile)
     if _MODE == "off":
@@ -366,35 +339,6 @@ def glu_gate_up(
         up = x.to(work) @ up_w.to(work).t()
         return (F.silu(gate) * up).to(x.dtype)
     return cast(torch.Tensor, _GluPacked.apply(x, gate_w, up_w, counters, tile))
-
-
-def glu_packed(
-    x: torch.Tensor,
-    packed_w: torch.Tensor,
-    counters: Counters | None = None,
-    *,
-    tile: int = GLU_PACKED_TILE,
-) -> torch.Tensor:
-    """Return ``silu(x@Wg.T) * (x@Wu.T)`` from one packed ``[2*d_ffn, d_model]`` weight.
-
-    Rows ``[:d_ffn]`` are the gate, rows ``[d_ffn:]`` the up projection (the
-    ``nn.Linear`` layout). The packed GEMM runs as split views (no copy); each
-    tile's epilogue writes only ``silu(gate) * up``. ``off`` runs the single
-    materialising packed GEMM this fusion exists to replace.
-    """
-    if packed_w.ndim != 2 or packed_w.shape[0] % 2:
-        raise LoudError(
-            "glu packed weight must be 2-D [2*d_ffn, d_model] with an even row count",
-            f"got {tuple(packed_w.shape)}",
-        )
-    ffn = packed_w.shape[0] // 2
-    if _MODE == "off":
-        _check_glu_weights(x, packed_w[:ffn], packed_w[ffn:], tile)
-        _eager(counters, x.numel() // x.shape[-1] * ffn)
-        work = _work_dtype(x.dtype)
-        both = x.to(work) @ packed_w.to(work).t()
-        return (F.silu(both[..., :ffn]) * both[..., ffn:]).to(x.dtype)
-    return glu_gate_up(x, packed_w[:ffn], packed_w[ffn:], counters, tile=tile)
 
 
 def residual_scale(

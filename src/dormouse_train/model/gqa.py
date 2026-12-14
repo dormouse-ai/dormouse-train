@@ -2,9 +2,9 @@
 
     q = RoPE(W_q x), k = RoPE(W_k x), v = W_v x;  o_t = softmax_{s<=t}(q_t.k_s/sqrt(d)) v_s
 
-Query head `h` reads kv head `h // (n_heads // n_kv_heads)` (SDPA `enable_gqa`,
-no materialised copies). Causality is structural; the rotation table is a
-non-persistent buffer, a function of `(rope_base, head_dim, max_seq)`.
+Query head `h` reads kv head `h // (n_heads // n_kv_heads)` (SDPA `enable_gqa`, no
+materialised copies). Causality is structural; the rotation table is a non-persistent
+buffer, a function of `(rope_base, head_dim, max_seq)`.
 """
 
 from __future__ import annotations
@@ -16,8 +16,6 @@ from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch import nn
 from torch.nn import functional as F
-
-from .parallax import parallax_attention
 
 __all__ = ["GQA"]
 
@@ -60,7 +58,6 @@ class GQA(nn.Module):
         rope: bool = True,
         rope_base: float = ROPE_BASE,
         write_std: float = INIT_STD,
-        parallax: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or head_dim < 2:
@@ -99,12 +96,6 @@ class GQA(nn.Module):
         for linear in (self.q_proj, self.k_proj, self.v_proj):
             nn.init.normal_(linear.weight, std=INIT_STD)
         nn.init.normal_(self.o_proj.weight, std=write_std)
-        self.parallax = parallax
-        if parallax:
-            # Zero-init probe: the layer starts as exact GQA, and the first
-            # backward still reaches W_R because the correction is linear in r.
-            self.r_proj = nn.Linear(d_model, self.d_kv, bias=False)
-            nn.init.zeros_(self.r_proj.weight)
         cos, sin = _rope_tables(rope_base, head_dim, max_seq)
         self.cos: torch.Tensor
         self.sin: torch.Tensor
@@ -133,6 +124,23 @@ class GQA(nn.Module):
             return cos[:seq], sin[:seq]
         return cos[positions].unsqueeze(1), sin[positions].unsqueeze(1)
 
+    def _kv(
+        self, x: torch.Tensor, positions: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Rotated keys and values at `n_kv_heads` for `x [b,s,d_model]`."""
+        batch, seq, _ = x.shape
+        if seq > self.max_seq:
+            raise LoudError(
+                f"a {seq}-token forward exceeds max_seq={self.max_seq}",
+                f"train on <= {self.max_seq} tokens, or rebuild with a longer window",
+            )
+        k = self.k_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
+        v = self.v_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
+        if not self.rope:
+            return k, v
+        cos, sin = self._slice(x.dtype, seq, positions)
+        return _rotate_pairs(k, cos, sin), v
+
     def forward(
         self,
         x: torch.Tensor,
@@ -141,13 +149,6 @@ class GQA(nn.Module):
     ) -> torch.Tensor:
         """`x [b,s,d_model]` -> write; `positions [b,s]` = original token indices."""
         batch, seq, _ = x.shape
-        if seq > self.max_seq:
-            raise LoudError(
-                f"a {seq}-token forward exceeds max_seq={self.max_seq}",
-                f"train on <= {self.max_seq} tokens, or rebuild with a longer window",
-            )
-        if self.parallax:
-            return self._parallax_forward(x, counters)
         q, k, v = self._project(x, positions)
         out = F.scaled_dot_product_attention(
             q,
@@ -162,47 +163,21 @@ class GQA(nn.Module):
             counters.count("gqa_fwd", batch * seq)
         return y
 
-    def _parallax_forward(self, x: torch.Tensor, counters: Counters | None) -> torch.Tensor:
-        """GQA path plus the `W_R` probe rotated like `q` (zero at init: exact GQA)."""
-        batch, seq, _ = x.shape
-        q, k, v = self._project(x)
-        r = self.r_proj(x).view(batch, seq, self.n_heads, self.head_dim).transpose(1, 2)
-        if self.rope:
-            cos, sin = self._slice(x.dtype, seq)
-            r = _rotate_pairs(r, cos, sin)
-        out = parallax_attention(q, r, k, v, scale=self.scale)
-        y = cast(torch.Tensor, self.o_proj(out.transpose(1, 2).reshape(batch, seq, self.d_kv)))
-        if counters is not None:
-            counters.count("parallax_fwd", batch * seq)
-        return y
-
     def _project(
         self, x: torch.Tensor, positions: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """`x` -> rotated `q [b, h, s, d]`, rotated `k` and `v` at `n_kv_heads`."""
         batch, seq, _ = x.shape
         q = self.q_proj(x).view(batch, seq, self.n_heads, self.head_dim).transpose(1, 2)
-        k = self.k_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
-        v = self.v_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
+        k, v = self._kv(x, positions)
         if not self.rope:
             return q, k, v
         cos, sin = self._slice(x.dtype, seq, positions)
-        return _rotate_pairs(q, cos, sin), _rotate_pairs(k, cos, sin), v
+        return _rotate_pairs(q, cos, sin), k, v
 
     def project_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Rotated keys and values `[batch, n_kv_heads, seq, head_dim]` for sharing."""
-        batch, seq, _ = x.shape
-        if seq > self.max_seq:
-            raise LoudError(
-                f"a {seq}-token forward exceeds max_seq={self.max_seq}",
-                f"train on <= {self.max_seq} tokens, or rebuild with a longer window",
-            )
-        k = self.k_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
-        v = self.v_proj(x).view(batch, seq, self.n_kv_heads, self.head_dim).transpose(1, 2)
-        if not self.rope:
-            return k, v
-        cos, sin = self._slice(x.dtype, seq)
-        return _rotate_pairs(k, cos, sin), v
+        return self._kv(x)
 
     def attend_from(
         self,
@@ -212,11 +187,6 @@ class GQA(nn.Module):
         counters: Counters | None = None,
     ) -> torch.Tensor:
         """Queries at `positions` attend causally to cached `kv` from a first pass."""
-        if self.parallax:
-            raise LoudError(
-                "recursive KV sharing needs the plain GQA path",
-                "Parallax's correction is not carried by a K/V pair; run MoR on GQA",
-            )
         batch, seq, _ = x.shape
         k, v = kv
         if positions.shape != (batch, seq):

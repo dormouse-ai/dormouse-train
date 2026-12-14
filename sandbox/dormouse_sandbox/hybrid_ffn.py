@@ -20,7 +20,7 @@ import torch
 from dormouse_core.counters import Counters
 from torch import nn
 
-from .memory_ffn import MemoryFFN
+from dormouse_sandbox.memory_ffn import MemoryFFN
 
 __all__ = ["HybridFFN", "gate_stats"]
 

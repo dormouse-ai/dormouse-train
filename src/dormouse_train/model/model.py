@@ -1,10 +1,9 @@
 """The stack: token table -> pre-norm blocks -> RMSNorm -> tied head.
 
-`head.weight` IS `embed.weight` (same Parameter), so `vocab*d_model` exists
-once. Rows draw N(0, 1/d_model), projections N(0, 0.02^2); RMSNorm is
-scale-free, so the initial CE stays near ln(vocab). Chunked loss lives in
-`LossMixin`; grad checkpointing recomputes in backward, skipped under
-`no_grad`.
+`head.weight` IS `embed.weight` (same Parameter), so `vocab*d_model` exists once. Rows
+draw N(0, 1/d_model), projections N(0, 0.02^2); RMSNorm is scale-free, so the initial CE
+stays near ln(vocab). Chunked loss lives in `LossMixin`; grad checkpointing recomputes in
+the backward and is skipped under `no_grad`.
 """
 
 from __future__ import annotations
@@ -21,19 +20,14 @@ from dormouse_core.errors import LoudError
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
-from ..config import ModelConfig, expand_pattern, switch_deepest
-from . import actstore, embed, hbit, local, loops, lowbit_mm, passes, scan
+from ..config import ModelConfig, expand_pattern
+from . import actstore, embed, hbit, loops, lowbit_mm, scan
 from .block import Block, RMSNorm
 from .delta import DeltaExperts, load_balance_loss
 from .format_head import FormatHead
-from .keystore import KeyStore, causal_ngram
 from .loops import LoopGates
 from .loss import LOSS_CHUNK
 from .model_loss import LossMixin
-from .mtp import build_mtp
-from .passsignals import PassSignals
-from .selfcost import SelfCost
-from .slots import SlotMemory
 
 __all__ = ["DormouseModel"]
 
@@ -54,21 +48,7 @@ class DormouseModel(LossMixin, nn.Module):
         #: trainer-only set left eval on the dense branch, a fifth of a nat apart.
         lowbit_mm.set_mode(config.lowbit_mode)
         lowbit_mm.set_backward(config.lowbit_backward)
-        #: Built, not read at loss time: the journal prints `mtp_tokens` from here,
-        #: so a parsed-but-ignored flag shows up as a zero in the run record.
-        self.mtp = build_mtp(config)
-        self.mtp_tokens = self.mtp.tokens
-        self.mtp_weights = self.mtp.weights
-        self.mtp_heads: nn.ModuleList | None = None
-        self.last_mtp_losses: list[float] = []
         self.loop_passes = int(config.loop_passes)
-        self.loop_streams = int(config.loop_streams)
-        #: Passes each stream runs; with one stream this is `loop_passes`.
-        self.pass_budget = max(1, self.loop_passes // max(self.loop_streams, 1))
-        self.adaptive_loop = bool(config.adaptive_loop)
-        self.adaptive_threshold = float(config.adaptive_threshold)
-        self.log_pass_loss = bool(config.loop_log_pass_loss)
-        self.last_pass_losses: list[float] = []  # per-pass, for logs and halting
         #: Set when the full-loop segment stored four-bit activations; the counter
         #: is a python side effect a CUDA graph replay cannot run, so GraphStep reads this.
         self.fp4_store_used = False
@@ -78,24 +58,6 @@ class DormouseModel(LossMixin, nn.Module):
         self.loop_end = min(self.loop_end, config.layers)
         self.loop_gates: LoopGates | None = None
 
-        def _per_pass(value: float) -> nn.Parameter:
-            """One learned scalar per extra pass, at `value` (absent at passes == 1)."""
-            return nn.Parameter(
-                torch.full((self.loop_passes - 1,), value, dtype=torch.float32),
-                requires_grad=True,
-            )
-
-        #: One over-relaxation scalar per extra pass, initialised at `loop_omega`.
-        #: Absent at zero so every older checkpoint keeps its state dict.
-        self.loop_omega: nn.Parameter | None = (
-            _per_pass(float(config.loop_omega)) if config.loop_omega > 0.0 else None
-        )
-        #: One convex-damping logit per extra pass: lambda_p = sigmoid(theta_p).
-        self.loop_anchor: nn.Parameter | None = (
-            _per_pass(math.log(config.loop_anchor / (1.0 - config.loop_anchor)))
-            if config.loop_anchor > 0.0
-            else None
-        )
         if self.loop_passes > 1:
             if not (0.0 <= config.loop_start_frac < config.loop_end_frac <= 1.0):
                 raise LoudError(
@@ -103,54 +65,17 @@ class DormouseModel(LossMixin, nn.Module):
                     "is empty or outside the stack",
                     "set loop_start_frac < loop_end_frac, both in [0, 1]",
                 )
-            self.loop_gates = LoopGates(config.d_model, self.pass_budget)
+            self.loop_gates = LoopGates(config.d_model, self.loop_passes)
             self.loop_gates.set_exposure(float(config.loop_bias_end))
         self._aux: list[tuple[torch.Tensor, float]] = []
         #: Running max |state| measured on eval forwards; 0 until the first eval pass.
         self.state_absmax = 0.0
-        #: States at every extra pass, kept only while `loop_loss_weight` supervises them.
-        self.pass_states: list[torch.Tensor] = []
-        #: The tokens each pass state read, in per-document positions; None = window.
-        self.pass_spans: list[tuple[int, int] | None] = []
-        #: Reads the loop's trajectory; only built when the config asks for it.
-        self.pass_attention = loops.PassAttention(config.d_model) if config.pass_attention else None
-        #: One function per pass, or None; built before the blocks and without
-        #: touching the global RNG, so equal-seed arms share identical weights.
-        self.pass_signals = (
-            PassSignals(config.d_model, self.loop_passes, config.loop_pass_signal)
-            if config.loop_pass_signal != "off"
-            else None
-        )
-        self.stream_exchange = (
-            loops.StreamExchange(config.d_model, self.loop_streams)
-            if self.loop_streams > 1
-            else None
-        )
-        self.halt_head = nn.Linear(config.d_model, 1) if config.loop_halt_head else None
-        if config.patch_size > 1:
-            #: Local encoder/decoder: every byte of a patch reaches the global
-            #: model and is predicted in one pass with in-patch causal masking.
-            self.local_encoder = local.LocalEncoder(
-                config.vocab, config.patch_width, config.d_model
-            )
-            self.local_decoder = local.LocalDecoder(
-                config.vocab, config.patch_width, config.d_model
-            )
-        if config.loop_pass_mix:
-            #: Learned zero-initialised mixing over earlier passes; at zero, the plain loop.
-            self.pass_mix = nn.Parameter(torch.zeros(config.loop_passes, config.loop_passes))
-        if config.loop_pass_film:
-            #: Bounded per-pass scale/bias: same weights behave differently per pass.
-            self.pass_shift = nn.Parameter(torch.zeros(config.loop_passes, config.d_model))
-            self.pass_scale = nn.Parameter(torch.zeros(config.loop_passes))
         self.experts = (
             DeltaExperts(config.d_model, config.delta_experts, config.delta_rank, config.delta_topk)
             if config.delta_experts
             else None
         )
-        kinds = switch_deepest(
-            expand_pattern(config.attn_pattern, config.layers), config.attn_parallax
-        )
+        kinds = expand_pattern(config.attn_pattern, config.layers)
         #: Cross-entropy chunk. A deeper loop holds more checkpoints alive, so the
         #: logits transient has to be tunable without editing the constant.
         self.loss_chunk = int(os.environ.get("DORMOUSE_LOSS_CHUNK", LOSS_CHUNK))
@@ -162,17 +87,12 @@ class DormouseModel(LossMixin, nn.Module):
             Block(wide if index < config.hi_precision_blocks else config, kind)
             for index, kind in enumerate(kinds)
         )
-        #: Per-block kinds and the loop-end sentinel are properties below:
-        #: `loop_passes` mutates after build and blocks may be swapped.
-        #: A cost-penalised loss needs its gates before the first forward; the
-        #: beta=-1 sentinel keeps the mechanism out of every older checkpoint.
-        self.selfcost: SelfCost | None = (
-            SelfCost(config, kinds, list(self.blocks)) if config.self_cost >= 0.0 else None
-        )
         if config.hbit_bits:
             #: BitNet v2 applies the rotation and INT4 read only to the attention
             #: writer and the FFN down projection; the rest keeps bf16 activations.
             hbit.apply_to_blocks(self.blocks, config.hbit_bits)
+        #: Per-block kinds and the loop-end sentinel are properties below:
+        #: `loop_passes` mutates after build and blocks may be swapped.
         self.norm = RMSNorm(config.d_model)
         self.embed: nn.Embedding | embed.FactoredEmbedding
         self.head: nn.Module
@@ -195,69 +115,11 @@ class DormouseModel(LossMixin, nn.Module):
                 config.format_vocab or config.vocab,
                 (config.format_vocab or config.vocab) - config.vocab,
             )
-        if self.mtp.mode == "separate" and self.mtp_tokens:
-            #: Untied by definition: one full-vocabulary GEMM and matrix per horizon.
-            self.mtp_heads = nn.ModuleList(
-                nn.Linear(config.d_model, config.vocab, bias=False) for _ in range(self.mtp_tokens)
-            )
-            for extra in self.mtp_heads:
-                nn.init.normal_(cast(nn.Linear, extra).weight, std=0.02)
-        self.slots: SlotMemory | None = None
-        if config.slot_bits:
-            if config.patch_size > 1:
-                raise LoudError(
-                    "slot memory and patch_size > 1 do not combine",
-                    "the patcher hands vectors, not token ids, to the stack; run one of them",
-                )
-            self.slots = SlotMemory(
-                config.vocab,
-                config.d_model,
-                slot_bits=config.slot_bits,
-                d_slot=config.slot_dim,
-                key_dim=config.slot_key_dim,
-                scheme=config.slot_scheme,
-                n_attr=config.slot_n_attr,
-                attr_base=config.slot_attr_base,
-                marker=config.slot_marker,
-            )
-        #: The causal n-gram store reads before the final block. Built last, after
-        #: every shared parameter, so store/control arms with one seed start
-        #: bit-identical everywhere they share a tensor.
-        self.keystore: KeyStore | None = None
-        if config.keystore_bits:
-            refused = [
-                name
-                for name, on in (
-                    ("loop_passes > 1", config.loop_passes > 1),
-                    ("loop_scan", config.loop_scan),
-                    ("patch_size > 1", config.patch_size > 1),
-                    ("token_merge_ratio > 0", config.token_merge_ratio > 0.0),
-                    ("sleep_chunks > 1", config.sleep_chunks > 1),
-                )
-                if on
-            ]
-            if refused:
-                raise LoudError(
-                    f"keystore_bits={config.keystore_bits} cannot run with {', '.join(refused)}",
-                    "the store is measured on the one-pass pretrain path: no scan, no "
-                    "packing of the stream, no mechanism that rewrites the token order",
-                )
-            self.keystore = KeyStore(config.d_model, bits=config.keystore_bits)
 
     @property
     def _loop_end_at(self) -> int:
         """Last loop-window index while passes>1, else -1 (dynamic: passes mutate)."""
         return self.loop_end - 1 if self.loop_passes > 1 else -1
-
-    @property
-    def _is_plain_block(self) -> list[bool]:
-        """Live per-block plain-Block flags from the current block list."""
-        return [isinstance(b, Block) for b in self.blocks]
-
-    def prepare_keystore(self, batch: int, tokens: int) -> None:
-        """Preallocate the store's cells for one window (trainer / GraphStep)."""
-        if self.keystore is not None:
-            self.keystore.prepare(batch, tokens, device=self.keystore.cells_key.device)
 
     def set_loop_progress(self, fraction: float) -> None:
         """Move the gate's exposure bias from `loop_bias_start` to `loop_bias_end`."""
@@ -294,35 +156,11 @@ class DormouseModel(LossMixin, nn.Module):
                 "K>1: every extra pass through the middle window must run",
             ),
             (
-                cfg.loop_depth_cascade,
-                "cascade",
-                "cascade_stopped",
-                "the depth cascade must report the tokens that stopped after pass 1",
-            ),
-            (
-                cfg.cascade_entropy_threshold,
-                "cascade_window",
-                "cascade_passes",
-                "a window cascade must report the passes it actually ran",
-            ),
-            (
                 cfg.moe_experts,
                 "moe",
                 "moe_route",
                 "a routed FFN must report the token-expert pairs it dispatched; zero "
                 "would mean the experts were built and never read",
-            ),
-            (
-                cfg.loop_gqa_every > 1,
-                "gqa_every",
-                "gqa_skipped",
-                "a full-attention layer skipped on a pass must report it",
-            ),
-            (
-                cfg.attn_parallax,
-                "parallax",
-                "parallax_fwd",
-                "every switched layer must run the Parallax kernel, not plain GQA",
             ),
         )
         for on, name, counter, why in rows:
@@ -334,21 +172,15 @@ class DormouseModel(LossMixin, nn.Module):
         block: nn.Module,
         h: torch.Tensor,
         counters: Counters | None,
-        skip_free: bool = False,
         *,
         ckpt: bool = True,
     ) -> torch.Tensor:
-        """One block call: checkpoint wraps the skip-free arm."""
+        """One block call, checkpointed when the stack asks."""
         use_ckpt = ckpt and self.grad_checkpoint and torch.is_grad_enabled()
         if use_ckpt and counters is not None:
             counters.count("ckpt_blocks")
-        if skip_free and isinstance(block, Block):
-            if use_ckpt:
-                outcome: Any = checkpoint(block.run_pure, h, counters, use_reentrant=False)[0]
-            else:
-                outcome = block.run_pure(h, counters)[0]
-        elif use_ckpt:
-            outcome = checkpoint(block, h, counters, use_reentrant=False)
+        if use_ckpt:
+            outcome: Any = checkpoint(block, h, counters, use_reentrant=False)
         else:
             outcome = block(h, counters)
         return cast(torch.Tensor, outcome)
@@ -382,7 +214,6 @@ class DormouseModel(LossMixin, nn.Module):
         on_pass: Callable[[int, torch.Tensor], None] | None = None,
         state: list[torch.Tensor | None] | None = None,
         state_out: list[torch.Tensor | None] | None = None,
-        embedded: bool = False,
     ) -> torch.Tensor:
         """`x [batch, seq]` -> the final normalised stream `[batch, seq, d_model]`.
 
@@ -405,40 +236,15 @@ class DormouseModel(LossMixin, nn.Module):
         batch = int(x.shape[0])
         if docs > 1:
             x = x.reshape(batch * docs, self.config.seq_len)
-        flat = x
         self._aux = []
         self._update_balances()
-        if self.selfcost is not None:
-            self.selfcost.begin_forward()
-        self.last_cascade_entropy = None
-        self.last_cascade_passes = None
-        #: A bare forward must not accumulate pass states across calls; only `loss`
-        #: wants them, and it keeps its own copy.
-        if not torch.is_grad_enabled():
-            self.pass_states = []
-        self.pass_spans = []
         if counters is not None:
             self._arm_counters(counters)
-        #: `embedded` lets a caller hand in vectors instead of token ids (patcher).
-        h = x if embedded else cast(torch.Tensor, self.embed(x))
-        if self.keystore is not None:
-            #: The address is the causal 4-gram of the input embeddings, the value
-            #: the next token's embedding. Window-local; a packed window is still
-            #: one document per row.
-            if embedded:
-                raise LoudError(
-                    "the keystore needs token ids to build its causal 4-gram keys",
-                    "turn the store off for the patcher, or feed ids",
-                )
-            self.keystore.reset(int(h.shape[0]), h.device, h.dtype, tokens=int(h.shape[1]))
-            keys = causal_ngram(h)
-            values = torch.cat((h[:, 1:], h[:, -1:]), dim=1)
-            self.keystore.write_pair(keys, values, counters)
+        h = cast(torch.Tensor, self.embed(x))
         if self._full_loop_requested() and torch.is_grad_enabled():
             self._require_full_loop(state)
             h = self._full_loop(h, counters, mode=self._store_mode())
-            return self._merge_docs(self._finish(h, flat, counters, embedded), batch, docs)
-        loop_input: torch.Tensor | None = None
+            return self._merge_docs(self._tail(h), batch, docs)
         scan_width = h.shape[1] // self.loop_passes if self.loop_passes >= 1 else 0
         if (
             self.config.loop_scan
@@ -453,19 +259,8 @@ class DormouseModel(LossMixin, nn.Module):
             h = scan.scan(self, h, counters, on_pass)
             for block in self.blocks[self.loop_end :]:
                 h = self._outer_block(block, h, counters)
-            return self._merge_docs(self._finish(h, flat, counters, embedded), batch, docs)
+            return self._merge_docs(self._tail(h), batch, docs)
         for index, block in enumerate(self.blocks):
-            if self.keystore is not None and index == len(self.blocks) - 1:
-                #: The store joins the stream before the final block, so it and the
-                #: head learn to read what the store retrieved. `read_all` is causal.
-                h = h + self.keystore.read_all(h, counters)
-            if index == self.loop_start:
-                #: The loop's input to the window, before its first traversal.
-                loop_input = h
-                #: Pass 0 reads the signal when the loop is on; a one-pass model is
-                #: the no-loop baseline and stays signal-free for comparability.
-                if self.pass_signals is not None and self.loop_passes > 1:
-                    h = self.pass_signals.add_index(h, 0)
             if state is not None or state_out is not None:
                 state0 = None if state is None else state[index]
                 h, new_state = self._run_carry(block, h, counters, state0)
@@ -480,30 +275,8 @@ class DormouseModel(LossMixin, nn.Module):
                             lambda _: counters.count("sleep_bwd")
                         )
                 continue
-            in_window = self.loop_start <= index < self.loop_end
-            if in_window and self.loop_streams > 1:
-                #: Both streams are batched into one call per pass by the dual loop;
-                #: the outer traversal must not run a discarded first pass.
-                if index == self._loop_end_at:
-                    h = loops.run_dual(self, h, counters, on_pass)
-                continue
-            skip_free = self.config.loop_no_skip and in_window and self._is_plain_block[index]
-            #: A cost gate below one half skips the call: the GEMMs are not run, so
-            #: the saving is wall-clock, not a zero multiplier. Block 0 has no gate.
-            before = h
-            run = True
-            gated = self.selfcost is not None and index > 0
-            gate: torch.Tensor | float = 1.0
-            if self.selfcost is not None and gated:
-                gate, run = self.selfcost.block_gate(index, h, counters)
-            if run:
-                stream_h = self._call_block(block, h, counters, skip_free)
-                h = stream_h if not gated else stream_h + (gate - 1.0) * (stream_h - before)
+            h = self._call_block(block, h, counters)
             if index == self._loop_end_at:
-                if self.pass_signals is not None:
-                    #: The scale/shift sits on the pass output (`film` is specified
-                    #: as `h = (1+gamma) * B(h) + beta`); zero at step 0: identity.
-                    h = self.pass_signals.after(h, 0)
                 if self.config.loop_scan:
                     #: The scan reads a window that tiles exactly; a shorter one has
                     #: no defined slice plan, so it is named rather than guessed.
@@ -512,11 +285,8 @@ class DormouseModel(LossMixin, nn.Module):
                         f"{h.shape[1]}",
                         "feed a whole window, or set loop_scan = false for short inputs",
                     )
-                if self.config.loop_depth_cascade:
-                    h = passes.run_cascade(self, h, counters, on_pass)
-                else:
-                    h = loops.run_loop(self, h, counters, on_pass, anchor=loop_input)
-        return self._merge_docs(self._finish(h, flat, counters, embedded), batch, docs)
+                h = loops.run_loop(self, h, counters, on_pass)
+        return self._merge_docs(self._tail(h), batch, docs)
 
     @staticmethod
     def _merge_docs(h: torch.Tensor, batch: int, docs: int) -> torch.Tensor:
@@ -551,23 +321,6 @@ class DormouseModel(LossMixin, nn.Module):
             for on, name in (
                 (state is not None, "sleep chunks carry KDA state across windows"),
                 (cfg.loop_scan, "loop_scan"),
-                (self.loop_streams > 1, "dual streams run their own window segment"),
-                (
-                    cfg.loop_depth_cascade or cfg.cascade_entropy_threshold,
-                    "depth or window cascade",
-                ),
-                (
-                    cfg.loop_loss_weight or cfg.loop_self_distill,
-                    "per-pass losses need every pass state alive",
-                ),
-                (self.log_pass_loss, "loop_log_pass_loss"),
-                (cfg.loop_stagger, "loop_stagger"),
-                (self.halt_head is not None or self.adaptive_loop, "adaptive exit"),
-                (
-                    float(cfg.loop_residual_stop) > 0.0,
-                    "loop_residual_stop is an inference-only exit",
-                ),
-                (float(cfg.loop_agree_stop) < 1.0, "loop_agree_stop is an inference-only exit"),
             )
             if on
         ]
@@ -602,15 +355,9 @@ class DormouseModel(LossMixin, nn.Module):
             #: The replay must not report a second forward: counters prove one run.
             counted = counters if live[0] else None
             out = state.to(dtype) if state.dtype != dtype else state
-            if self.pass_signals is not None:
-                #: The first traversal is pass 0, and it is inside this segment.
-                out = self.pass_signals.add_index(out, 0)
             for block in window:
-                pure = self.config.loop_no_skip and isinstance(block, Block)
-                out = self._call_block(block, out, counted, skip_free=pure, ckpt=False)
-            if self.pass_signals is not None:
-                out = self.pass_signals.after(out, 0)
-            return loops.run_loop(self, out, counted, None, anchor=state)
+                out = self._call_block(block, out, counted, ckpt=False)
+            return loops.run_loop(self, out, counted, None)
 
         if mode == "fp4":
             out = actstore.fp4_checkpoint(segment, h)
@@ -629,24 +376,6 @@ class DormouseModel(LossMixin, nn.Module):
         for block in self.blocks[end:]:
             out = self._outer_block(block, out, counters)
         return out
-
-    def _finish(
-        self,
-        h: torch.Tensor,
-        x: torch.Tensor,
-        counters: Counters | None,
-        embedded: bool,
-    ) -> torch.Tensor:
-        """The tail plus the slot read; both paths end here."""
-        h = self._tail(h)
-        if self.slots is not None:
-            if embedded:
-                raise LoudError(
-                    "slot memory needs token ids, the stack was handed vectors",
-                    "turn slots off for the patcher or feed ids",
-                )
-            h = self.slots(h, x, self.embed, counters)
-        return h
 
     def _tail(self, h: torch.Tensor) -> torch.Tensor:
         """The tail: delta experts, then the final norm the head reads.

@@ -14,7 +14,6 @@ the unification covers.)
 
 from __future__ import annotations
 
-import dataclasses
 import math
 import sys
 import types
@@ -116,6 +115,8 @@ def test_nan_clip_is_refused_eager_and_graph_inf_still_means_none() -> None:
 
 def test_graph_does_not_refuse_the_hbit_arm() -> None:
     """F1 chose counting, not refusal: hbit_bits passes _refuse."""
+    import dataclasses
+
     model = _model(dataclasses.replace(SMALL, hbit_bits=4))
     _refuse(model)  # no raise
 
@@ -193,7 +194,7 @@ def test_both_eightbit_arms_receive_adamw_betas(monkeypatch: pytest.MonkeyPatch)
 
     from dormouse_train.config_load import load_config
 
-    config = load_config("configs/archive/byte_ab.toml")
+    config = load_config("configs/production.toml")
     model = DormouseModel(config.model)
     built = build_8bit(model, config)
     assert {group["betas"] for group in built.param_groups} == {ADAMW_BETAS}

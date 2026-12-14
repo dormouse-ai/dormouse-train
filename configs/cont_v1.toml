@@ -8,7 +8,7 @@
 # the base recipe, more tokens, and a mixture.
 #
 #   base at 1.2B tokens = 0.31x Chinchilla (3.83B) for this shape.
-#   +0.7B tokens = 1.9B = 0.50x Chinchilla, and 9.9 tok/param at 191,351,292 params.
+#   +0.7B tokens = 1.9B = 0.50x Chinchilla, and 9.9 tok/param at 191,351,308 params.
 #   Measured, not a hand formula: each block builds two SwiGLU FFNs (moe_shared plus moe_experts).
 #   at the measured 24,700 tok/s that is 7.9 h; at the task's 23,618 it is 8.2 h.
 #
@@ -51,9 +51,6 @@ moe_dispatch = "capacity"
 loop_passes = 1
 loop_start_frac = 0.0
 loop_end_frac = 1.0
-loop_form = "residual"
-loop_spectral = 0.0
-loop_no_skip = false
 activation_store = "bf16"
 
 [data]

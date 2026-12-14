@@ -17,13 +17,7 @@ from pathlib import Path
 import pytest
 from dormouse_core.errors import LoudError
 
-from dormouse_train.config import (
-    AntiHallucConfig,
-    Config,
-    DataConfig,
-    ModelConfig,
-    TrainConfig,
-)
+from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
 from dormouse_train.config_load import load_config
 from dormouse_train.config_validate import validate
 
@@ -33,28 +27,22 @@ CLASSES = {
     "model": ModelConfig,
     "data": DataConfig,
     "train": TrainConfig,
-    "antihalluc": AntiHallucConfig,
 }
 
 #: Read only by `config_validate` (a refusal gate), by design.
 VALIDATOR_ONLY = {
+    "train.gate_lr",
+    "train.omega",
     "model.loop_scan_incompatible",
+    "train.flip_gamma",
+    "train.flip_tau",
+    "train.flip_budget",
+    "train.flip_cautious",
 }
 
 #: Phase1 fields (dirty main tree): parsed and validated here, no consumer in
 #: this checkout's model/train code yet. Remove a name when its consumer lands.
-CONSUMER_ABSENT = {
-    "model.tape_address_mode",
-    "model.vision_encoder",
-    "model.vision_marker",
-    "model.vision_image_size",
-    "model.vision_patch",
-    "model.vision_encoder_dim",
-    "model.vision_encoder_layers",
-    "model.keystore_search",
-    "model.keystore_ivf_clusters",
-    "model.keystore_ivf_probes",
-}
+CONSUMER_ABSENT: set[str] = set()
 
 
 def _toml(value: object) -> str:
@@ -121,7 +109,6 @@ def _base(tmp_path: Path) -> dict[str, dict[str, object]]:
             "bytes_per_token": 1.0,
             "grad_checkpoint": False,
         },
-        "antihalluc": {},
     }
 
 
@@ -173,16 +160,12 @@ def test_omitted_keys_keep_the_old_loader_defaults(tmp_path: Path, monkeypatch) 
     config = load_config(_write(tmp_path, _base(tmp_path)))
     assert config.model.weight_qat == "ternary_native"
     assert config.model.activation_store == "bf16"
-    assert config.model.loop_spectral == 1.0
     assert config.train.cuda_graph is False
     assert config.train.pack_docs == 1
     assert config.train.shadow_dtype == "fp32"
     assert config.data.replay is None
     assert config.data.base_heldout is None
     assert config.train.gate_every == 0
-    assert config.model.tape_address_mode == "shift"
-    assert config.model.keystore_search == "exact"
-    assert config.model.vision_encoder is False
 
 
 def test_explicit_fp32_shadow_dtype_is_refused(tmp_path: Path) -> None:
@@ -247,18 +230,6 @@ def test_gate_replay_and_phase1_refusals(tmp_path: Path) -> None:
         validate(
             dataclasses.replace(base, data=dataclasses.replace(base.data, replay=base.data.train))
         )
-    with pytest.raises(ValueError, match="tape_address_mode='content' needs"):
-        validate(
-            dataclasses.replace(
-                base, model=dataclasses.replace(base.model, tape_address_mode="content")
-            )
-        )
-    with pytest.raises(ValueError, match="keystore_search='ivf' needs"):
-        validate(
-            dataclasses.replace(base, model=dataclasses.replace(base.model, keystore_search="ivf"))
-        )
-    with pytest.raises(ValueError, match="vision_marker=5 with vision_encoder=false"):
-        validate(dataclasses.replace(base, model=dataclasses.replace(base.model, vision_marker=5)))
 
 
 def test_every_field_has_a_consumer_or_is_pinned_absent() -> None:

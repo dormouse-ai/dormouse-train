@@ -1,31 +1,24 @@
 """Read one TOML file into the config dataclasses, refusing what cannot run.
 
-The schema lives in `config.py`; this module is the parser. Loading is driven by
-`dataclasses.fields`, so every declared field is read by construction: a field
-with no parser cannot be written, because the dispatch below covers every type
-the schema uses and refuses the rest. Two legacy shapes stay explicit:
-`LOADER_DEFAULTS` (values a file that predates a key loads with, differing from
-the dataclass default) and `train.shadow_dtype` (an omitted key keeps the legacy
-fp32 default; naming fp32 in a file is refused).
+Loading is driven by `dataclasses.fields`, so every declared field is read by
+construction: the dispatch covers every type the schema uses and refuses the rest. Two
+legacy shapes stay explicit: `LOADER_DEFAULTS` (values a file that predates a key loads
+with, differing from the dataclass default) and `train.shadow_dtype` (an omitted key keeps
+the legacy fp32 default; naming fp32 in a file is refused).
 """
 
 from __future__ import annotations
 
 import dataclasses
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from dormouse_core.errors import LoudError
 
-from .config import (
-    AntiHallucConfig,
-    Config,
-    DataConfig,
-    ModelConfig,
-    TrainConfig,
-)
-from .config_validate import validate
+from .config import Config, DataConfig, ModelConfig, TrainConfig
+from .config_validate import MOVED_TABLES, refuse_moved, validate
 
 __all__ = ["load_config"]
 
@@ -33,20 +26,18 @@ TABLES: dict[str, type[Any]] = {
     "model": ModelConfig,
     "data": DataConfig,
     "train": TrainConfig,
-    "antihalluc": AntiHallucConfig,
 }
 
 #: Values an omitted key loads with when the dataclass default is the newer shape.
 LOADER_DEFAULTS: dict[tuple[str, str], Any] = {
     ("model", "weight_qat"): "ternary_native",
     ("model", "activation_store"): "bf16",
-    ("model", "loop_spectral"): 1.0,
     ("train", "cuda_graph"): False,
     ("train", "pack_docs"): 1,
 }
 
 #: Required keys beyond the fields that carry no dataclass default (`data.dtype`
-#: declares a default for direct construction but every shipped file states it).
+#: declares one for direct construction, but every shipped file states it).
 EXTRA_REQUIRED: dict[tuple[str, str], str] = {("data", "dtype"): "data.dtype"}
 
 
@@ -56,43 +47,32 @@ def _field(table: dict[str, object], section: str, key: str) -> object:
     return table[key]
 
 
-def _int(table: dict[str, object], section: str, key: str) -> int:
+#: TOML type -> (predicate, the type named in the refusal, the constructor to store it).
+_KINDS: dict[str, tuple[Callable[[Any], bool], str, Callable[[Any], Any]]] = {
+    "int": (lambda v: isinstance(v, int) and not isinstance(v, bool), "an integer", lambda v: v),
+    "float": (
+        lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+        "a number",
+        float,
+    ),
+    "bool": (lambda v: isinstance(v, bool), "true or false", lambda v: v),
+    "str": (lambda v: isinstance(v, str), "a string", lambda v: v),
+    "Path": (lambda v: isinstance(v, str), "a string", Path),
+    "tuple[str, ...]": (
+        lambda v: isinstance(v, list) and all(isinstance(item, str) for item in v),
+        "an array of strings",
+        tuple,
+    ),
+}
+
+
+def _read(kind: str, table: dict[str, object], section: str, key: str) -> object:
+    """Read one key and prove its TOML type before the dataclass sees it."""
     value = _field(table, section, key)
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise ValueError(f"config: {section}.{key} must be an integer, got {value!r}")
-    return value
-
-
-def _float(table: dict[str, object], section: str, key: str) -> float:
-    value = _field(table, section, key)
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise ValueError(f"config: {section}.{key} must be a number, got {value!r}")
-    return float(value)
-
-
-def _str(table: dict[str, object], section: str, key: str) -> str:
-    value = _field(table, section, key)
-    if not isinstance(value, str):
-        raise ValueError(f"config: {section}.{key} must be a string, got {value!r}")
-    return value
-
-
-def _bool(table: dict[str, object], section: str, key: str) -> bool:
-    value = _field(table, section, key)
-    if not isinstance(value, bool):
-        raise ValueError(f"config: {section}.{key} must be true or false, got {value!r}")
-    return value
-
-
-def _str_list(table: dict[str, object], section: str, key: str) -> tuple[str, ...]:
-    value = _field(table, section, key)
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ValueError(f"config: {section}.{key} must be an array of strings, got {value!r}")
-    return tuple(value)
-
-
-def _path(table: dict[str, object], section: str, key: str) -> Path:
-    return Path(_str(table, section, key))
+    check, expected, convert = _KINDS[kind]
+    if not check(value):
+        raise ValueError(f"config: {section}.{key} must be {expected}, got {value!r}")
+    return convert(value)
 
 
 def _optional_path(table: dict[str, object], section: str, key: str) -> Path | None:
@@ -105,10 +85,12 @@ def _optional_path(table: dict[str, object], section: str, key: str) -> Path | N
 
 
 def _shadow_dtype(train: dict[str, object]) -> str:
-    """The master-weight store: bf16 in the product, fp32 only as an omitted legacy key."""
+    """Master-weight store: bf16 in the product; an omitted key keeps the legacy fp32."""
     if "shadow_dtype" not in train:
         return "fp32"
-    value = _str(train, "train", "shadow_dtype")
+    value = _field(train, "train", "shadow_dtype")
+    if not isinstance(value, str):
+        raise ValueError(f"config: train.shadow_dtype must be a string, got {value!r}")
     if value == "fp32":
         raise LoudError(
             "train.shadow_dtype='fp32' is not a product mode",
@@ -118,32 +100,23 @@ def _shadow_dtype(train: dict[str, object]) -> str:
     return value
 
 
-_READERS = {
-    "int": _int,
-    "float": _float,
-    "bool": _bool,
-    "str": _str,
-    "Path": _path,
-    "Path | None": _optional_path,
-    "tuple[str, ...]": _str_list,
-}
-
-
 def _build(cls: type[Any], table: dict[str, object], section: str) -> Any:
     """Construct one section dataclass, reading every declared field from the table."""
     kwargs: dict[str, Any] = {}
     for fld in dataclasses.fields(cls):
         key = (section, fld.name)
+        kind = str(fld.type)
         if key == ("train", "shadow_dtype"):
             kwargs[fld.name] = _shadow_dtype(table)
-            continue
-        if fld.name in table:
-            reader = _READERS.get(str(fld.type))
-            if reader is None:
+        elif fld.name in table:
+            if kind == "Path | None":
+                kwargs[fld.name] = _optional_path(table, section, fld.name)
+            elif kind in _KINDS:
+                kwargs[fld.name] = _read(kind, table, section, fld.name)
+            else:
                 raise ValueError(
                     f"config: {section}.{fld.name} has no TOML reader for {fld.type!r}"
                 )
-            kwargs[fld.name] = reader(table, section, fld.name)
         elif (
             fld.default is dataclasses.MISSING and fld.default_factory is dataclasses.MISSING
         ) or key in EXTRA_REQUIRED:
@@ -167,10 +140,6 @@ def load_config(path: str | Path) -> Config:
         if not isinstance(value, dict):
             raise ValueError(f"config: missing [{name}] table")
         sections[name] = _build(TABLES[name], value, name)
-    anti_value = raw.get("antihalluc", {})
-    if not isinstance(anti_value, dict):
-        raise ValueError("config: [antihalluc] must be a table")
-    sections["antihalluc"] = _build(AntiHallucConfig, anti_value, "antihalluc")
     config = Config(**sections)
     validate(config)
     return config
@@ -180,6 +149,12 @@ def _refuse_unknown(raw: dict[str, object]) -> None:
     """Refuse a key no table declares: a typo must not become a silent no-op."""
     unknown_tables = sorted(set(raw) - set(TABLES))
     if unknown_tables:
+        moved = [MOVED_TABLES[name] for name in unknown_tables if name in MOVED_TABLES]
+        if moved:
+            raise LoudError(
+                f"config: {moved[0]} was moved to sandbox; the engine no longer ships it",
+                "the implementation and its tests live in sandbox/",
+            )
         raise LoudError(
             f"config: unknown table(s) {', '.join(unknown_tables)}",
             f"the file declares {', '.join(TABLES)}",
@@ -191,6 +166,7 @@ def _refuse_unknown(raw: dict[str, object]) -> None:
             continue
         extra = sorted(set(table) - allowed)
         if extra:
+            refuse_moved(name, extra)
             owners = [
                 other for other, keys in declared.items() if other != name and set(extra) & keys
             ]

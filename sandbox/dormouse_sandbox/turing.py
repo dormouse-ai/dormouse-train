@@ -8,7 +8,7 @@ The controller here is a single GRU cell with a read head and a write head over 
 cells. It is deliberately small: if a one-layer machine solves length generalization that
 the 106M transformer fails, the result is about the architecture, not the parameter count.
 
-    python -m dormouse_train.tools.turing --train 8 --test 8 16 32 --steps 3000
+    python -m dormouse_sandbox.turing --train 8 --test 8 16 32 --steps 3000
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import argparse
 import torch
 from torch import nn
 
-from ..model.tape import Tape
+from dormouse_sandbox.tape import Tape
 
 __all__ = ["TuringMachine", "make_copy_batch"]
 

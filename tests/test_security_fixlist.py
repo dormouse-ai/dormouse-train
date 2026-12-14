@@ -12,7 +12,6 @@ import importlib.util
 import pickle
 from pathlib import Path
 
-import numpy as np
 import pytest
 import torch
 
@@ -39,7 +38,7 @@ FLIPPED = [
     "tools/readbill.py",  # row 16, prod ckpt
 ]
 NP_LOAD_SITES = [
-    "src/dormouse_train/train/steering.py",
+    "sandbox/dormouse_sandbox/steering.py",
     "tools/coded_facts_measure.py",
     "tools/written_weights2.py",
 ]
@@ -191,23 +190,6 @@ def test_np_load_sites_pin_allow_pickle_false() -> None:
             kw = {k.arg: k.value for k in node.keywords if k.arg}
             value = kw.get("allow_pickle")
             assert isinstance(value, ast.Constant) and value.value is False, relative
-
-
-def test_steering_from_npz_refuses_object_arrays(tmp_path: Path) -> None:
-    from dormouse_train.train.steering import HallucinationSteering
-
-    numeric = tmp_path / "ok.npz"
-    np.savez(numeric, honest=np.zeros((2, 4)), hallucinated=np.ones((2, 4)))
-    steering = HallucinationSteering.from_npz(numeric)
-    assert steering.direction.shape == (4,)
-    objecty = tmp_path / "obj.npz"
-    np.savez(
-        objecty,
-        honest=np.array([object()], dtype=object),
-        hallucinated=np.zeros((1, 4)),
-    )
-    with pytest.raises(ValueError):
-        HallucinationSteering.from_npz(objecty)
 
 
 def test_serve_content_length_cap_present_static() -> None:

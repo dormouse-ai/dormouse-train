@@ -24,8 +24,8 @@ from typing import Any
 
 from dormouse_core.errors import LoudError
 
-from ..data.grounding import REFUSAL, is_refusal, parse
-from .verifier import ClaimVerifier
+from dormouse_train.data.grounding import REFUSAL, is_refusal, parse
+from dormouse_train.eval.verifier import ClaimVerifier
 
 __all__ = [
     "INSTRUCTION_KINDS",

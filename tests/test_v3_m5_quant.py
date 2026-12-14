@@ -17,7 +17,7 @@ from torch import nn
 torch.set_num_threads(2)
 
 from dormouse_train.model import actstore, lowbit, lowbit_mm, packed, quant, tsct  # noqa: E402
-from dormouse_train.model.hbit import quantize_int4  # noqa: E402
+from dormouse_train.model.tsct import quantize_int4  # noqa: E402
 
 LEVELS = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
 BOUNDS = np.array([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0])
@@ -213,7 +213,6 @@ def test_factor_variance_identity_and_state_dicts() -> None:
         assert torch.allclose(f4(x), (x @ quantize_int4(f4.u)) @ quantize_int4(f4.v))
     assert set(quant.NativeTernaryLinear(8, 4).state_dict()) == {"weight", "scale"}
     assert set(lowbit.NativeInt4Linear(8, 4).state_dict()) == {"weight"}
-    assert set(lowbit.NativeBinaryLinear(8, 4).state_dict()) == {"weight", "scale"}
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA parity only")

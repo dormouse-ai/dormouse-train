@@ -1,12 +1,4 @@
-"""The stop-token density of a token stream.
-
-A pretrain stream separates documents with `<|end|>`; a stream without one never
-shows the model where a document ends, and a stream that is mostly stop tokens is
-not text. Both are visible from the file alone, so a long run can refuse before the
-first step instead of after a night of training.
-"""
-
-from __future__ import annotations
+"""The stop-token density of a token stream: a document separator must exist and be rare."""
 
 import json
 from dataclasses import dataclass
@@ -26,9 +18,9 @@ __all__ = ["EosReport", "check_eos"]
 #: every checkpoint.
 EOS_ID = 4
 
-#: Fallback stop share when the manifest does not record a document count: 0.1% is one
-#: document in a thousand tokens. A real corpus is checked against its own document
-#: count instead, because a 1,150-token average document sits under this floor.
+#: Fallback stop share when the manifest records no document count: one per thousand tokens.
+#: A real corpus is checked against its own document count, because a 1,150-token average
+#: document sits under this floor.
 MIN_SHARE = 0.001
 
 #: Fraction of the manifest's documents that must carry their stop token.
@@ -46,8 +38,6 @@ CHUNK = 10_000_000
 
 @dataclass(frozen=True)
 class EosReport:
-    """One stream's stop-token census and the rules it broke."""
-
     bin_path: Path
     tokens: int
     eos: int
@@ -57,17 +47,11 @@ class EosReport:
 
     @property
     def ok(self) -> bool:
-        """True when the share and every gap are in range."""
         return not self.violations
 
 
 def _manifest_documents(bin_path: Path, tokens: int) -> int:
-    """The document count recorded next to the bin, or 0 when the manifest is unusable.
-
-    A manifest whose token count does not match the file on disk is stale (the SFT v1
-    copy had the train document count in the held-out manifest), and its document count
-    cannot be trusted either.
-    """
+    """The recorded document count, or 0 when the manifest is missing or stale."""
     manifest = Path(f"{bin_path}.json")
     if not manifest.exists():
         return 0
@@ -77,43 +61,27 @@ def _manifest_documents(bin_path: Path, tokens: int) -> int:
         documents = int(payload.get("documents", 0))
     except (ValueError, TypeError):
         return 0
-    if not recorded or abs(recorded - tokens) > tokens * 0.01:
-        return 0
-    return documents
+    return documents if recorded and abs(recorded - tokens) <= tokens * 0.01 else 0
 
 
-def check_eos(
-    bin_path: str | Path,
-    *,
-    eos_id: int = EOS_ID,
-    min_share: float = MIN_SHARE,
-    max_share: float = MAX_SHARE,
-    max_gap: int = MAX_GAP,
-    dtype: str = "uint16",
-    chunk: int = CHUNK,
-) -> EosReport:
+def check_eos(bin_path: str | Path, *, eos_id: int = EOS_ID) -> EosReport:
     """Count `eos_id` in `<bin>`, its share, and the longest run between two of them."""
     path = Path(bin_path)
     violations: list[str] = []
-    tokens = 0
-    eos = 0
-    longest = 0
+    tokens = eos = longest = run = 0
     if not path.exists():
         violations.append(f"no token file at {path}")
     else:
-        stream = np.memmap(path, dtype=np.dtype(dtype), mode="r")
+        stream = np.memmap(path, dtype=np.dtype("uint16"), mode="r")
         tokens = int(stream.size)
-        run = 0
-        for start in range(0, tokens, chunk):
-            window = np.asarray(stream[start : start + chunk])
+        for start in range(0, tokens, CHUNK):
+            window = np.asarray(stream[start : start + CHUNK])
             hits = np.flatnonzero(window == eos_id)
             eos += int(hits.size)
             if hits.size == 0:
                 run += window.size
                 continue
-            longest = max(longest, run + int(hits[0]))
-            if hits.size > 1:
-                longest = max(longest, int(np.diff(hits).max()) - 1)
+            longest = max(longest, run + int(hits[0]), int(np.diff(hits).max(initial=0)) - 1)
             run = window.size - 1 - int(hits[-1])
         longest = max(longest, run)
 
@@ -121,7 +89,7 @@ def check_eos(
     if tokens == 0:
         violations.append(f"{path} holds no tokens")
     #: A share floor assumes one document per 1,000 tokens; our mixture averages ~1,150
-    #: tokens per document, so the stronger and correct check is the document count.
+    #: tokens per document, so a recorded document count is the stronger, correct check.
     documents = _manifest_documents(path, tokens)
     if documents:
         if eos < documents * MIN_TERMINATED:
@@ -129,21 +97,14 @@ def check_eos(
                 f"eos {eos} is below {MIN_TERMINATED:.0%} of the manifest's {documents} "
                 f"documents; documents are not terminated"
             )
-    elif share < min_share:
+    elif share < MIN_SHARE:
         violations.append(
-            f"eos share {share:.4%} is below {min_share:.2%} ({eos} of {tokens}); "
+            f"eos share {share:.4%} is below {MIN_SHARE:.2%} ({eos} of {tokens}); "
             f"documents have no separator"
         )
-    if share > max_share:
-        violations.append(f"eos share {share:.4%} is above {max_share:.2%} ({eos} of {tokens})")
-    if longest > max_gap:
-        violations.append(f"longest run without eos is {longest} tokens (gap limit {max_gap})")
+    if share > MAX_SHARE:
+        violations.append(f"eos share {share:.4%} is above {MAX_SHARE:.2%} ({eos} of {tokens})")
+    if longest > MAX_GAP:
+        violations.append(f"longest run without eos is {longest} tokens (gap limit {MAX_GAP})")
 
-    return EosReport(
-        bin_path=path,
-        tokens=tokens,
-        eos=eos,
-        share=share,
-        max_gap=longest,
-        violations=tuple(violations),
-    )
+    return EosReport(path, tokens, eos, share, longest, tuple(violations))

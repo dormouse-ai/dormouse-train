@@ -40,7 +40,7 @@ from dormouse_core.errors import LoudError
 from torch import nn
 from torch.nn import functional as F
 
-from .memory_rows import WritableRows, _row_read
+from dormouse_sandbox.memory_rows import WritableRows, _row_read
 
 __all__ = ["MemoryFFN", "usage_stats"]
 

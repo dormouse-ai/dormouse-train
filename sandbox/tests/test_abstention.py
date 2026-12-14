@@ -7,9 +7,7 @@ from pathlib import Path
 
 import pytest
 from dormouse_core.errors import LoudError
-
-from dormouse_train.data.grounding import REFUSAL, grounded
-from dormouse_train.eval.abstention import (
+from dormouse_sandbox.abstention import (
     AbstentionReport,
     GatePolicy,
     Instruction,
@@ -20,6 +18,8 @@ from dormouse_train.eval.abstention import (
     load_predictions,
     load_samples,
 )
+
+from dormouse_train.data.grounding import REFUSAL, grounded
 
 #: Three answerable and two unanswerable items; the rates below pin the arithmetic.
 SAMPLES: tuple[QASample, ...] = (

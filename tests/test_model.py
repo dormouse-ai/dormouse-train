@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from pathlib import Path
 
 import pytest
 import torch
@@ -32,7 +31,7 @@ from dormouse_core.errors import LoudError
 from torch.nn import functional as F
 
 from dormouse_train.config import ModelConfig
-from dormouse_train.model import GQA, KDA, DormouseModel, Projector, SwiGLU
+from dormouse_train.model import GQA, KDA, DormouseModel, SwiGLU
 
 SMALL = ModelConfig(
     layers=2,
@@ -131,31 +130,6 @@ def test_chunked_slice_loss_matches_one_call_per_slice() -> None:
             assert torch.allclose(piece, want, atol=1e-6)
 
 
-def test_a_scan_pass_loss_reuses_the_main_head_pass() -> None:
-    """With no experts the pass rows are the main rows, so the head runs once, not once more."""
-    config = dataclasses.replace(
-        SMALL,
-        loop_scan=True,
-        loop_passes=4,
-        kda_chunk=4,
-        loop_loss_weight=0.5,
-    )
-    model = DormouseModel(config).train()
-    x = torch.randint(0, config.vocab, (1, 16))
-    y = torch.randint(0, config.vocab, (1, 16))
-    calls = []
-    inner = model.head.forward
-
-    def counted(hidden: torch.Tensor) -> torch.Tensor:
-        calls.append(hidden.shape)
-        return inner(hidden)
-
-    model.head.forward = counted  # type: ignore[method-assign]
-    value = model.loss(x, y)
-    assert torch.isfinite(value)
-    assert len(calls) == 1, calls
-
-
 def test_the_initial_loss_starts_near_the_uniform_floor() -> None:
     torch.manual_seed(5)
     model = DormouseModel(SMALL)
@@ -251,158 +225,6 @@ def test_gradient_checkpointing_reports_every_block() -> None:
     counters = Counters()
     model(torch.randint(0, SMALL.vocab, (2, 16)), counters)
     assert counters.counts["ckpt_blocks"] == SMALL.layers
-
-
-#: The text-only state dict `vision=False` must keep producing, key for key.
-TEXT_KEYS = (
-    "blocks.0.attn.k_proj.weight",
-    "blocks.0.attn.o_proj.weight",
-    "blocks.0.attn.q_proj.weight",
-    "blocks.0.attn.v_proj.weight",
-    "blocks.0.mlp.down.weight",
-    "blocks.0.mlp.gate.weight",
-    "blocks.0.mlp.up.weight",
-    "blocks.0.norm1.weight",
-    "blocks.0.norm2.weight",
-    "blocks.1.attn.k_proj.weight",
-    "blocks.1.attn.o_proj.weight",
-    "blocks.1.attn.q_proj.weight",
-    "blocks.1.attn.v_proj.weight",
-    "blocks.1.mlp.down.weight",
-    "blocks.1.mlp.gate.weight",
-    "blocks.1.mlp.up.weight",
-    "blocks.1.norm1.weight",
-    "blocks.1.norm2.weight",
-    "embed.weight",
-    "head.weight",
-    "norm.weight",
-)
-
-#: `SMALL`'s parameter count before the vision interface existed.
-TEXT_PARAMS = 155_968
-
-VISION = dataclasses.replace(SMALL, vision=True, vision_tokens=2)
-
-
-def test_vision_off_keeps_the_text_only_state_dict() -> None:
-    model = DormouseModel(SMALL)
-    assert tuple(sorted(model.state_dict())) == TEXT_KEYS
-    assert not any(name.startswith("projector.") for name in model.state_dict())
-    assert sum(param.numel() for param in model.parameters()) == TEXT_PARAMS
-    assert model.projector is None
-
-
-def test_vision_on_adds_only_the_projector() -> None:
-    text = DormouseModel(SMALL)
-    model = DormouseModel(VISION)
-    assert isinstance(model.projector, Projector)
-    assert set(model.state_dict()) - set(text.state_dict()) == {
-        "projector.inp.weight",
-        "projector.out.weight",
-    }
-    projector_params = sum(
-        param.numel() for name, param in model.named_parameters() if name.startswith("projector.")
-    )
-    assert projector_params == 3 * SMALL.d_model**2
-    assert sum(p.numel() for p in model.parameters()) == TEXT_PARAMS + projector_params
-
-    x = torch.randint(0, SMALL.vocab, (2, 16))
-    vision = torch.randn(2, VISION.vision_tokens, SMALL.d_model)
-    assert model(x, vision=vision).shape == (2, 16, SMALL.vocab)
-
-
-def test_the_placeholder_positions_are_not_supervised() -> None:
-    torch.manual_seed(11)
-    model = DormouseModel(VISION)
-    x = torch.randint(0, SMALL.vocab, (2, 16))
-    y = torch.randint(0, SMALL.vocab, (2, 16))
-    vision = torch.randn(2, VISION.vision_tokens, SMALL.d_model)
-    logits = model(x, vision=vision)
-    tail = VISION.vision_tokens
-    want = F.cross_entropy(logits[:, tail:].reshape(-1, SMALL.vocab), y[:, tail:].reshape(-1))
-    assert torch.allclose(model.loss(x, y, vision=vision), want, atol=1e-5)
-
-    mask = torch.ones_like(x)
-    masked = model.loss(x, y, mask=mask, vision=vision)
-    assert torch.allclose(masked, want, atol=1e-5)
-    assert torch.equal(mask, torch.ones_like(x)), "the caller's mask must not be mutated"
-
-
-def test_the_projector_gets_a_gradient_from_the_placeholders() -> None:
-    torch.manual_seed(12)
-    model = DormouseModel(VISION)
-    x = torch.randint(0, SMALL.vocab, (2, 16))
-    y = torch.randint(0, SMALL.vocab, (2, 16))
-    vision = torch.randn(2, VISION.vision_tokens, SMALL.d_model)
-    model.loss(x, y, vision=vision).backward()
-    grads = {
-        name: param.grad
-        for name, param in model.named_parameters()
-        if name.startswith("projector.")
-    }
-    assert set(grads) == {"projector.inp.weight", "projector.out.weight"}
-    for name, grad in grads.items():
-        assert grad is not None, name
-        assert torch.isfinite(grad).all(), name
-        assert float(grad.abs().sum()) > 0.0, name
-
-
-def test_a_vision_state_dict_round_trips(tmp_path: Path) -> None:
-    torch.manual_seed(13)
-    model = DormouseModel(VISION)
-    path = tmp_path / "vision.pt"
-    torch.save(model.state_dict(), path)
-    restored = DormouseModel(VISION)
-    restored.load_state_dict(torch.load(path, weights_only=True))
-    x = torch.randint(0, SMALL.vocab, (2, 16))
-    vision = torch.randn(2, VISION.vision_tokens, SMALL.d_model)
-    with torch.no_grad():
-        assert torch.equal(model(x, vision=vision), restored(x, vision=vision))
-
-
-def test_the_vision_branch_reports_its_tokens() -> None:
-    torch.manual_seed(14)
-    model = DormouseModel(VISION)
-    counters = Counters()
-    x = torch.randint(0, SMALL.vocab, (2, 16))
-    vision = torch.randn(2, VISION.vision_tokens, SMALL.d_model)
-    model(x, counters, vision)
-    assert counters.counts["vision_tokens"] == 2 * VISION.vision_tokens
-    counters.check()
-
-
-def test_vision_on_without_features_is_refused() -> None:
-    model = DormouseModel(VISION)
-    with pytest.raises(LoudError, match="no vision features"):
-        model(torch.randint(0, SMALL.vocab, (2, 16)))
-
-
-def test_vision_features_must_match_the_placeholders() -> None:
-    model = DormouseModel(VISION)
-    with pytest.raises(LoudError, match="placeholders want"):
-        model(
-            torch.randint(0, SMALL.vocab, (2, 16)),
-            vision=torch.zeros(2, VISION.vision_tokens + 1, SMALL.d_model),
-        )
-
-
-def test_vision_features_are_refused_when_vision_is_off() -> None:
-    model = DormouseModel(SMALL)
-    with pytest.raises(LoudError, match="text-only model"):
-        model(
-            torch.randint(0, SMALL.vocab, (2, 16)),
-            vision=torch.zeros(2, 1, SMALL.d_model),
-        )
-
-
-def test_vision_tokens_without_vision_is_refused() -> None:
-    with pytest.raises(LoudError, match="with vision off"):
-        DormouseModel(dataclasses.replace(SMALL, vision_tokens=2))
-
-
-def test_vision_needs_a_placeholder_inside_the_window() -> None:
-    with pytest.raises(LoudError, match=r"1\.\.seq_len-1"):
-        DormouseModel(dataclasses.replace(SMALL, vision=True, vision_tokens=SMALL.seq_len))
 
 
 #: 2 KDA layers, seq 16 = two sleep chunks of 8, each one KDA chunk.

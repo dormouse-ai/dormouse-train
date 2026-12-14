@@ -1,14 +1,11 @@
 """Reading a window in slices, one per pass, with the recurrent carry moved forward.
 
-Every other loop form re-reads the same slice, so the second pass has nothing new to add and
-the measurement says so: one pass beats twelve on heldout BPB. A scan gives each pass new
-tokens, so the memory of the document is O(1) in its length while the cost stays one pass per
-token.
-
-The scan decides only *which tokens and which state* a pass sees. The block traversal is
-`loops.pass_stream`, the same function the loop path runs, so the two cannot drift apart in
-the block map, the counter report or the checkpointing. The pass's supervision is recorded as
-a span rather than a whole-window state, and `LossMixin` slices the target with it.
+Every other loop form re-reads the same slice, so a second pass has nothing new to add
+(one pass beats twelve on heldout BPB). A scan gives each pass new tokens: memory is
+O(1) in document length while the cost stays one pass per token. The scan decides only
+which tokens and which state a pass sees; the block traversal is `loops.pass_stream`,
+the same function the loop path runs, so the two cannot drift in block map, counter
+report or checkpointing.
 """
 
 from __future__ import annotations
@@ -18,7 +15,7 @@ from typing import Any
 import torch
 from dormouse_core.counters import Counters
 
-from .loops import pass_stream
+from dormouse_train.model.loops import pass_stream
 
 __all__ = ["scan"]
 
@@ -73,28 +70,8 @@ def scan(
         if halo:
             offset = index * width - low
             stream = stream[:, offset : offset + width]
-        #: An attached key store is part of the pass, not a second mechanism: it sees
-        #: exactly the slice the blocks produced, and only the last slice's last token
-        #: is changed by the read.
-        store = getattr(model, "key_store", None)
-        if store is not None:
-            stream = store.observe(
-                stream, first=index == 0, final=index == passes - 1, counters=counters
-            )
         out.append(stream)
         span = (index * width, (index + 1) * width)
-        states = getattr(model, "pass_states", None)
-        keep_state = torch.is_grad_enabled() and isinstance(states, list)
-        keep_state = keep_state and bool(
-            model.config.loop_loss_weight or model.config.loop_self_distill
-        )
-        if keep_state:
-            assert isinstance(states, list)
-            #: The scan is the pass, so its state is what per-pass supervision scores, and
-            #: `span` is the only tokens that pass actually read. Without the span the loss
-            #: scored the whole window against one slice and raised on the shape.
-            states.append(stream)
-            model.pass_spans.append(span)
         if on_pass is not None:
             on_pass(index, stream, span)
         if counters is not None:

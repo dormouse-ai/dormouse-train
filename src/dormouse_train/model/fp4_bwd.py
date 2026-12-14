@@ -1,13 +1,12 @@
 """Backward dx/dw in nvfp4, with the pow2 shift a gradient operand needs.
 
-Gradients sit below the e4m3 floor (~2^-17 vs floor 2^-9): each operand is
-scaled by an exact power of two (from the previous call's amax, device-resident
-state on the module, no host read) and unscaled after the GEMM (`step` folds
-the new shift AFTER `unscale` reads the old one). Scales stored are the
-ceilinged (<=448), floored (>=2^-9) values codes were divided by.
-Operand packing is along the contraction dim; B is column-major (done via .t()).
-quantise_pair: one read writes both packings; K>1024 chunks at 1024 columns
-(row scale per chunk above the ceiling, byte-identical below it).
+Gradients sit below the e4m3 floor (~2^-17 vs floor 2^-9), so each operand is scaled by
+an exact power of two (the previous call's amax, device-resident on the module, no host
+read) and unscaled after the GEMM; `step` folds the new shift AFTER `unscale` reads the
+old one. Stored scales are the ceilinged (<=448), floored (>=2^-9) values the codes were
+divided by. Operand packing is along the contraction dim; B is column-major via `.t()`.
+`quantise_pair` writes both packings from one read; K>1024 chunks at 1024 columns (row
+scale per chunk above the ceiling, byte-identical below it).
 """
 
 # mypy: disable-error-code="untyped-decorator,no-untyped-def,misc"

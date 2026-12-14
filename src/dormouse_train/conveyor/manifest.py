@@ -1,8 +1,8 @@
 """Manifest schema + identity digests (ECOSYSTEM.md sec. 3.1, PR1-style).
 
-Local minimal digests, stdlib only: config_sha over canonical JSON,
-tree_sha256 over this package's .py files (not PR1 whole-tree identity),
-mix sha over input file shas. Validation recomputes every recorded sha.
+Local minimal digests, stdlib only: config_sha over canonical JSON, tree_sha256 over
+this package's .py files, mix sha over input file shas. Validation recomputes every
+recorded sha.
 """
 
 from __future__ import annotations
@@ -88,9 +88,7 @@ def load_config(path: Path) -> dict[str, Any]:
 
 
 def _finite_nonnegative(value: Any, label: str) -> float:
-    """Finite non-negative float or ValueError (M10 #2): bool/nan/inf/negative rejected;
-    float(10**400)/float("9"*400) overflow -> ValueError, never leaked OverflowError.
-    """
+    """Finite non-negative float or ValueError: bool/nan/inf/negative/overflow rejected."""
     try:
         out = float(value)
     except (OverflowError, TypeError, ValueError) as exc:
@@ -116,7 +114,7 @@ def deadline_epoch(spec: str | int | float, *, now: float | None = None) -> floa
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
             raise ValueError(f"bad deadline spec: {spec!r}")
         # Calendar-safe (M10 #2): mktime tm_isdst=-1 resolves the wall time per local date;
-        # +86400/fixed-offset astimezone go 1h off at DST. Gap/ambiguous times normalize via mktime.
+        # +86400/fixed-offset astimezone go 1h off at DST.
         lt = time.localtime(current)
         cand = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, hour, minute, 0, 0, 0, -1))
         if cand <= current:
@@ -170,15 +168,12 @@ def producer_identity(config_sha: str) -> dict[str, Any]:
 def atomic_write(path: Path, text: str) -> None:
     """Write tmp, fsync file, os.replace, fsync parent dir (Q6 durability).
 
-    Policy: fsync failure RAISES OSError, never silently swallowed; markers/manifests are
-    authoritative truth (F2), so proceeding could record state a crash would lose. LoudError
-    deliberately unused: stdlib-only package, OSError is the loud stdlib signal (the one
-    derived-data caller already suppresses it). File-fsync fail leaves dest untouched;
-    dir-fsync fail raises after rename committed, disk-derived state stays truth on resume.
+    fsync failure RAISES OSError, never silently swallowed: markers/manifests are
+    the authoritative truth (F2), so proceeding could record state a crash would lose.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    # WAVE1B M10 #3: unique tmp per call (pid + uuid4 hex) so concurrent writers never
-    # share a tmp path; leftovers are swept at run_conveyor start (sweep_stale_tmps).
+    # WAVE1B M10 #3: unique tmp per call (pid + uuid4) so concurrent writers never share
+    # one; leftovers are swept at run_conveyor start (sweep_stale_tmps).
     tmp = path.parent / f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:16]}.tmp"
     try:
         with tmp.open("w", encoding="utf-8") as fh:
@@ -218,12 +213,7 @@ def stage_state(run_dir: Path, stage: str) -> str:
 
 
 def entry(run_dir: Path, path: Path) -> dict[str, Any]:
-    """Run-files stored run-relative (relocation-safe, F1); external inputs keep absolute.
-
-    KNOWN-LIMIT (M10 #6): outputs escaping run_dir (symlinked out_file/stage_dir) also fall
-    back to absolute; validate_manifest flags outputs resolving outside the manifest's own
-    tree root, so a relocated copy fails loudly instead of silently reading the original.
-    """
+    """Run-files stored run-relative (relocation-safe, F1); external inputs stay absolute."""
     try:
         shown = str(path.resolve().relative_to(run_dir.resolve()))
     except ValueError:
@@ -275,8 +265,8 @@ def validate_manifest(
         errors.append(f"{manifest_path}: tree_sha256 mismatch")
     if not isinstance(producer.get("dirty"), list):
         errors.append(f"{manifest_path}: producer.dirty must be a list")
-    # F1: resolve against the manifest's own run dir (parent.parent), not the caller's
-    # location; absolute stored paths (legacy/external inputs) fall back to themselves.
+    # F1: resolve against the manifest's own run dir (parent.parent), not the caller's;
+    # absolute stored paths (legacy/external inputs) fall back to themselves.
     base = manifest_path.resolve().parent.parent
     for section in ("inputs", "outputs"):
         rows = doc[section]
@@ -293,8 +283,8 @@ def validate_manifest(
                 errors.append(f"{manifest_path}: {section} row malformed {row!r}")
                 continue
             target = _resolve(base, row["path"])
-            # WAVE1B M10 #6: outputs must live inside this manifest's own tree root;
-            # external inputs exempt (may legitimately live outside run_dir).
+            # WAVE1B M10 #6: outputs must live in this manifest's tree root; external
+            # inputs are exempt (they may legitimately live outside run_dir).
             if section == "outputs":
                 try:
                     target.resolve().relative_to(base.resolve())
@@ -323,9 +313,9 @@ def validate_manifest(
 
 
 def done_manifest_errors(manifest_path: Path, *, allow_empty_inputs: bool) -> list[str]:
-    """Truncation rule (M10 #4): done stages need non-empty outputs, and non-empty inputs
-    unless chain head with no config inputs. Failed-stage [] outputs are legitimate;
-    unreadable manifests return [] (validate_manifest already reports those)."""
+    """Truncation rule (M10 #4): done stages need non-empty outputs, and inputs unless
+    chain head with no config inputs. Unreadable manifests return [] (validate_manifest
+    reports those)."""
     try:
         doc = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

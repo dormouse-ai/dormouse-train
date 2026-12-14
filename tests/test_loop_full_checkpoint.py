@@ -11,7 +11,6 @@ from __future__ import annotations
 import pytest
 import torch
 from dormouse_core.counters import Counters
-from dormouse_core.errors import LoudError
 
 from dormouse_train.config import ModelConfig
 from dormouse_train.model.model import DormouseModel
@@ -32,10 +31,6 @@ SMALL = dict(
     loop_passes=4,
     loop_start_frac=0.0,
     loop_end_frac=1.0,
-    loop_form="pure",
-    loop_no_skip=True,
-    loop_agree_stop=1.0,
-    loop_loss_weight=0.0,
 )
 
 
@@ -89,7 +84,9 @@ def test_the_fp8_shift_is_small_but_not_zero(monkeypatch: pytest.MonkeyPatch) ->
     dot = sum(float((base[name] * fp8[name]).sum()) for name in base)
     left = sum(float(base[name].pow(2).sum()) for name in base)
     right = sum(float(fp8[name].pow(2).sum()) for name in base)
-    assert dot / (left * right) ** 0.5 > 0.999
+    #: The residual loop is more sensitive to the e4m3 store than the retired pure
+    #: form was (measured cosine 0.9986 here against >0.999 on the pure map).
+    assert dot / (left * right) ** 0.5 > 0.99
 
 
 def test_the_counters_report_the_segment_and_the_passes(
@@ -103,14 +100,6 @@ def test_the_counters_report_the_segment_and_the_passes(
     assert counters.counts["ckpt_full_loop"] == 1
     assert counters.counts["ckpt_blocks"] == SMALL["layers"]
     assert counters.counts["loop_fwd"] == SMALL["loop_passes"] - 1
-
-
-def test_a_pass_loss_refuses_the_segment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Per-pass supervision needs every pass state; a silent drop is worse than a stop."""
-    _plain, replayed, x, y = pair(loop_loss_weight=0.5)
-    monkeypatch.setenv("DORMOUSE_LOOP_CHECKPOINT", "full")
-    with pytest.raises(LoudError, match="per-pass losses"):
-        replayed.loss(x, y)
 
 
 def test_the_feature_off_is_the_plain_graph(monkeypatch: pytest.MonkeyPatch) -> None:

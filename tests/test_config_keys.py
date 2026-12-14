@@ -19,22 +19,10 @@ from dormouse_train.config_load import load_config
 
 SAMPLE: dict[str, object] = {
     "loop_passes": 4,
-    "loop_no_skip": True,
-    "loop_form": "pure",
-    "loop_loss_weight": 0.5,
-    "loop_self_distill": 0.25,
-    "loop_spectral": 0.9,
-    "loop_loss_passes": 3,
-    "loop_stagger": True,
-    "loop_stagger_ramp": 0.3,
-    "loop_loss_late_boost": 1.0,
-    "loop_agree_stop": 0.9,
-    "loop_contract": 0.8,
-    "loop_anchor": 0.1,
-    "loop_residual_stop": 0.01,
-    "loop_lipschitz": 0.9,
-    "loop_lipschitz_every": 50,
-    "loop_pass_signal": "film",
+    "loop_start_frac": 0.0,
+    "loop_end_frac": 1.0,
+    "loop_bias_start": -1.5,
+    "loop_bias_end": 1.5,
 }
 
 
@@ -84,18 +72,6 @@ def test_every_loop_value_arrives_with_its_type(tmp_path: Path) -> None:
     model = load_config(path).model
     for name, expected in SAMPLE.items():
         assert getattr(model, name) == pytest.approx(expected), name
-
-
-def test_mtp_tokens_arrives_as_an_integer(tmp_path: Path) -> None:
-    """The horizon count has its own parser; a silently zeroed field would train M0."""
-    path = _write(tmp_path, {"mtp_tokens": 2})
-    assert load_config(path).model.mtp_tokens == 2
-
-
-def test_mtp_mode_arrives(tmp_path: Path) -> None:
-    """The fallback head layout is a parsed string, not a default the loader drops."""
-    path = _write(tmp_path, {"mtp_tokens": 2, "mtp_mode": "separate"})
-    assert load_config(path).model.mtp_mode == "separate"
 
 
 #: Fields whose value is derived from other fields, with the reason. A derived field

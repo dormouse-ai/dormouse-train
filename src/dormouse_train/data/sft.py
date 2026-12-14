@@ -1,11 +1,9 @@
 """SFT sampling: flat token stream plus an assistant-only loss mask.
 
-Markers are ordinary BPE text, so the mask finds marker *token sequences* by
-their interior (BPE can fuse the outer `<`/`>`); a match whose outer token is
-outside the array is absent. Windows with no complete turn are redrawn.
+Markers are ordinary BPE text, so the mask finds marker *token sequences* by their
+interior (BPE can fuse the outer `<`/`>`); a match whose outer token is outside the
+array is absent. Windows with no complete turn are redrawn.
 """
-
-from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -48,11 +46,7 @@ def render_chat(messages: Sequence[Mapping[str, object]]) -> str:
 
 
 def token_bytes(tokenizer: Tokenizer, ids: Sequence[int]) -> int:
-    """Exact byte length of `ids` from stored token strings, never per-token decode.
-
-    A lone token holding part of a multi-byte character decodes to a 3-byte
-    replacement char; stored characters carry exact bytes.
-    """
+    """Exact byte length of `ids` from stored token strings, never per-token decode."""
     lookup = getattr(tokenizer, "id_to_token", None)  # direct API only; no _inner bridge
     if lookup is None:
         raise _Refusal("tokenizer exposes no id_to_token", "pass a BPE tokenizer")
@@ -72,21 +66,15 @@ def token_bytes(tokenizer: Tokenizer, ids: Sequence[int]) -> int:
 
 def _find(ids: np.ndarray, pattern: np.ndarray) -> np.ndarray:
     """Starts where `pattern` occurs in `ids`, scanning in bounded chunks."""
-    size, width = int(ids.size), int(pattern.size)
-    if width == 0 or size < width:
+    width = int(pattern.size)
+    if width == 0 or ids.size < width:
         return np.empty(0, dtype=np.int64)
     found: list[np.ndarray] = []
-    start = 0
-    while start <= size - width:
-        stop = min(size, start + _CHUNK + width - 1)
-        window = ids[start:stop]
-        count = int(window.size) - width + 1
-        match = np.ones(count, dtype=bool)
-        for offset in range(width):
-            match &= window[offset : offset + count] == pattern[offset]
-        found.append(np.flatnonzero(match).astype(np.int64) + start)
-        start += _CHUNK
-    return np.concatenate(found) if found else np.empty(0, dtype=np.int64)
+    for start in range(0, ids.size - width + 1, _CHUNK):
+        window = ids[start : start + _CHUNK + width - 1]
+        views = np.lib.stride_tricks.sliding_window_view(window, width)
+        found.append(np.flatnonzero((views == pattern).all(axis=1)).astype(np.int64) + start)
+    return np.concatenate(found)
 
 
 def _turn_spans(
@@ -99,19 +87,12 @@ def _turn_spans(
         )
     if ids.dtype.kind in "iu":
         bounds = np.iinfo(ids.dtype)
-        bad = next(
-            (
-                int(marker)
-                for marker in (*assistant_ids, *end_ids)
-                if not bounds.min <= int(marker) <= bounds.max
-            ),
-            None,
-        )
-        if bad is not None:
-            raise _Refusal(
-                f"marker token id {bad} does not fit dtype {ids.dtype}",
-                "pick marker ids inside the stored token range",
-            )
+        for marker in (*assistant_ids, *end_ids):
+            if not bounds.min <= int(marker) <= bounds.max:
+                raise _Refusal(
+                    f"marker token id {marker} does not fit dtype {ids.dtype}",
+                    "pick marker ids inside the stored token range",
+                )
     a = np.asarray(assistant_ids, dtype=ids.dtype)
     e = np.asarray(end_ids, dtype=ids.dtype)
     a_pat = a[1:] if a.size > 1 else a
@@ -137,8 +118,6 @@ def _turn_spans(
 
 def _mask_from(size: int, content_starts: np.ndarray, span_ends: np.ndarray) -> np.ndarray:
     """Boolean mask over `[0, size)` from turn spans (`add.at`: shared stops must not leak)."""
-    if content_starts.size == 0:
-        return np.zeros(size, dtype=bool)
     delta = np.zeros(size + 1, dtype=np.int32)
     np.add.at(delta, content_starts, 1)
     np.add.at(delta, span_ends, -1)
@@ -181,27 +160,23 @@ class SFTBin:
             return
         terminators = (self._span_ends - 1).astype(np.int64)
         stop = int(end_ids[-1])
-        tokens = np.asarray(self._bin.tokens[terminators])
-        wrong = tokens != stop
-        if wrong.any():
+        if (np.asarray(self._bin.tokens[terminators]) != stop).any():
             raise _Refusal(
-                f"{int(wrong.sum())} assistant turns end on a token other than the stop "
-                f"id {stop}: the span rule and the stream disagree about the terminator",
+                f"an assistant turn does not end on the stop id {stop}",
                 "rebuild with the same tokenizer/markers",
             )
         unsupervised = ~mask[terminators].astype(bool)
         if unsupervised.any():
             raise _Refusal(
-                f"{int(unsupervised.sum())} of {terminators.size} assistant turns have "
-                f"their stop id {stop} outside the supervised mask: the loss would never "
-                "teach the end marker",
+                f"{int(unsupervised.sum())} of {terminators.size} turns have stop id {stop} "
+                "outside the supervised mask: the loss would never teach the end marker",
                 "rebuild with the same tokenizer/markers",
             )
 
     @classmethod
     def from_tokenizer(
         cls, path: str | Path, tokenizer_path: str | Path, dtype: str = "uint16"
-    ) -> SFTBin:
+    ) -> "SFTBin":
         """Build the loader, encoding the assistant/end spellings with `tokenizer_path`."""
         tokenizer = Tokenizer.from_json(tokenizer_path)
         stream = cls(
@@ -214,10 +189,7 @@ class SFTBin:
         return stream
 
     def eval_bytes_per_token(self, *, batches: int, batch: int, seq_len: int) -> float:
-        """Bytes per supervised token over exactly the `eval_batch` windows scored.
-
-        Denominator: supervised targets only; never the whole stream's rate.
-        """
+        """Bytes per supervised token over exactly the `eval_batch` windows scored."""
         if self._tokenizer is None:
             raise _Refusal(
                 f"{self._bin.path} was not built from a tokenizer; "
@@ -226,15 +198,12 @@ class SFTBin:
             )
         if batches <= 0:
             raise _Refusal(
-                f"{self._bin.path}: the supervised mask selected 0 tokens over {batches} "
-                "held-out batch(es); bytes per token is undefined",
+                f"{self._bin.path}: {batches} held-out batch(es) selected no tokens; "
+                "bytes per token is undefined",
                 "pass batches > 0",
             )
-        chunks: list[np.ndarray] = []
-        for i in range(batches):
-            _, targets, mask = self.eval_batch(i, batch, seq_len)
-            chunks.append(targets[mask.bool()].numpy())
-        tokens = np.concatenate(chunks)
+        windows = (self.eval_batch(i, batch, seq_len) for i in range(batches))
+        tokens = np.concatenate([targets[mask.bool()].numpy() for _, targets, mask in windows])
         if tokens.size == 0:
             raise _Refusal(
                 f"{self._bin.path}: the supervised mask selected 0 tokens over {batches} "
@@ -244,25 +213,24 @@ class SFTBin:
         return token_bytes(self._tokenizer, tokens.tolist()) / tokens.size
 
     def __len__(self) -> int:
-        """How many tokens the file holds."""
         return len(self._bin)
 
-    def batch_masked(
-        self, step: int, batch_size: int, seq_len: int, seed: int
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """`(x, y, mask)` int64 `[batch_size, seq_len]`; empty-mask windows redrawn (<=REDRAWS)."""
-        if step < 0:
-            raise _Refusal(f"step must be >= 0, got {step}", "pass a non-negative step")
-        if seed < 0:
-            raise _Refusal(f"seed must be >= 0, got {seed}", "pass a non-negative seed")
+    def _need(self, batch_size: int, seq_len: int) -> int:
         need = _span(batch_size, seq_len)
         if len(self) < need:
             raise _Refusal(
                 f"file holds {len(self)} tokens, a window needs {need}", "shorten seq_len"
             )
+        return need
+
+    def batch_masked(
+        self, step: int, batch_size: int, seq_len: int, seed: int
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """`(x, y, mask)` int64 `[batch_size, seq_len]`; empty-mask windows redrawn (<=REDRAWS)."""
+        need = seq_len + 1
+        starts = self._bin.window_starts(step, batch_size, seq_len, seed)
         rng = np.random.default_rng([seed, step])
         high = len(self) - need + 1
-        starts = rng.integers(0, high, size=batch_size)
         masks = self._masked(starts, need)
         for _ in range(REDRAWS):
             empty = np.flatnonzero(masks.sum(axis=1) == 0)
@@ -283,9 +251,10 @@ class SFTBin:
         masks = np.zeros((starts.size, need), dtype=bool)
         for row, start in enumerate(starts):
             stop = int(start) + need
-            first = int(np.searchsorted(self._marker_starts, start, side="left"))
-            last = int(np.searchsorted(self._marker_starts, stop, side="left"))
-            for turn in range(first, last):
+            for turn in range(
+                int(np.searchsorted(self._marker_starts, start, side="left")),
+                int(np.searchsorted(self._marker_starts, stop, side="left")),
+            ):
                 end = int(self._span_ends[turn])
                 if end <= stop:
                     begin = int(self._content_starts[turn]) - int(start)
@@ -298,11 +267,7 @@ class SFTBin:
         """Held-out batch `index`: non-overlapping supervised windows, deterministic."""
         if index < 0:
             raise _Refusal(f"index must be >= 0, got {index}", "pass a non-negative batch index")
-        need = _span(batch_size, seq_len)
-        if len(self) < need:
-            raise _Refusal(
-                f"file holds {len(self)} tokens, a window needs {need}", "shorten seq_len"
-            )
+        need = self._need(batch_size, seq_len)
         starts = self._supervised_starts(need)
         first = index * batch_size
         chosen = starts[first : first + batch_size]
@@ -316,10 +281,9 @@ class SFTBin:
         return x, y, torch.from_numpy(self._masked(chosen, need).astype(np.int64))
 
     def _supervised_starts(self, need: int) -> np.ndarray:
-        """Starts of non-overlapping windows holding at least one complete turn."""
         starts: np.ndarray = np.arange(0, len(self) - need + 1, need)
         slot = np.searchsorted(self._marker_starts, starts, side="left")
-        keep = np.zeros(starts.size, dtype=bool)
         inside = slot < self._marker_starts.size
+        keep = np.zeros(starts.size, dtype=bool)
         keep[inside] = self._span_ends[slot[inside]] <= starts[inside] + need
         return starts[keep]

@@ -1,11 +1,4 @@
-"""The 32k BPE, loaded from the same JSON the data was tokenized with.
-
-The file is a HuggingFace `tokenizers` JSON. Encode and decode go through that
-library so a special token that appears in content survives the round trip; nothing
-here re-derives BPE merges.
-"""
-
-from __future__ import annotations
+"""The 32k BPE from the JSON the data was tokenized with; encode/decode keep specials."""
 
 from pathlib import Path
 
@@ -21,28 +14,23 @@ class Tokenizer:
         self._inner = inner
 
     @classmethod
-    def from_json(cls, path: str | Path) -> Tokenizer:
-        """Load the tokenizer JSON, naming a missing file."""
+    def from_json(cls, path: str | Path) -> "Tokenizer":
         source = Path(path)
         if not source.exists():
             raise ValueError(f"no tokenizer at {source}")
         return cls(_HFTokenizer.from_file(str(source)))
 
     def encode(self, text: str) -> list[int]:
-        """Encode text without adding a BOS/EOS the trainer did not ask for."""
         return self._inner.encode(text, add_special_tokens=False).ids
 
     def decode(self, ids: list[int]) -> str:
-        """Decode ids, keeping special tokens so `decode(encode(x)) == x`."""
         return self._inner.decode(ids, skip_special_tokens=False)
 
     def token_to_id(self, token: str) -> int:
-        """Return the id of one reserved spelling, naming it when absent."""
         value = self._inner.token_to_id(token)
         if value is None:
             raise ValueError(f"tokenizer has no {token!r}")
         return value
 
     def id_to_token(self, index: int) -> str | None:
-        """Stored characters for `index`; they carry exact bytes (see `token_bytes`)."""
         return self._inner.id_to_token(index)

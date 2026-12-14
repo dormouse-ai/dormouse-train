@@ -248,32 +248,3 @@ def test_chat_completion_valid_path_unchanged() -> None:
     body = chat_completion({"prompt_ids": [5]}, reply, created=43)
     assert body["choices"][0]["finish_reason"] == "stop"
     assert body["usage"]["prompt_tokens"] == 1
-
-
-# ----------------------------------------------------------------------- scratch
-
-
-def test_scratch_multiple_passes_plain_prefill_refused() -> None:
-    torch.manual_seed(0)
-    model = _gqa(scratch_cells=2, loop_passes=3)
-    session = DecodeSession(model, max_seq=256)
-    with torch.no_grad(), pytest.raises(LoudError, match="scratchpad"):
-        session.prefill(_prompt(n=20))
-
-
-def test_scratch_single_pass_prefill_unchanged() -> None:
-    torch.manual_seed(0)
-    model = _gqa(scratch_cells=2, loop_passes=1)
-    prompt = _prompt(n=20)
-    with torch.no_grad():
-        got = DecodeSession(model, max_seq=256).prefill(prompt)
-        want = model(prompt)
-    assert torch.allclose(got, want, atol=1e-6)
-
-
-def test_scratch_prefill_cached_still_refused() -> None:
-    torch.manual_seed(0)
-    model = _gqa(scratch_cells=2, loop_passes=3)
-    session = DecodeSession(model, max_seq=256)
-    with torch.no_grad(), pytest.raises(LoudError, match="scratchpad"):
-        session.prefill_cached(_prompt(n=20), PrefixCache(max_bytes=10**6))

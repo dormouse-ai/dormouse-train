@@ -6,7 +6,6 @@ below plays one peer rank for the flat SUM, the presence SUM and the MIN flag.
 
 from __future__ import annotations
 
-import itertools
 import json
 
 import pytest
@@ -14,19 +13,13 @@ import torch
 from dormouse_core.errors import LoudError
 
 from dormouse_train.train.dist import (
-    PROBE_SIZES,
     DeviceFact,
     GradSync,
     Topology,
-    allreduce_bw_gbps,
-    bw_verdict,
     check_homogeneous,
     device_inventory,
     init_group,
-    latency_verdict,
     peer_access,
-    probe_allreduce_bw,
-    probe_pingpong,
     probe_topology,
     refuse_graph_distributed,
     resolve_topology,
@@ -139,30 +132,6 @@ def test_check_homogeneous_mixed_refuses_uniform_passes() -> None:
 
 def test_device_inventory_empty_count() -> None:
     assert device_inventory(0) == []
-
-
-def test_bw_formula_and_verdict_thresholds() -> None:
-    # 2(N-1)/N * size / time: N=2 halves, N=4 is 1.5x.
-    assert allreduce_bw_gbps(10**8, 0.004, 2) == pytest.approx(25.0)
-    assert allreduce_bw_gbps(10**8, 0.004, 4) == pytest.approx(37.5)
-    assert allreduce_bw_gbps(10**8, 0.0, 2) == 0.0 and allreduce_bw_gbps(10**8, 1.0, 1) == 0.0
-    assert bw_verdict(24.9) == "refuse" and bw_verdict(25.0) == "warn"
-    assert bw_verdict(99.9) == "warn" and bw_verdict(100.0) == "ok"
-
-
-def test_latency_verdict_thresholds() -> None:
-    assert latency_verdict(20.0) == "ok" and latency_verdict(20.1) == "warn"
-    assert latency_verdict(100.0) == "warn" and latency_verdict(100.1) == "refuse"
-
-
-def test_probe_sizes_strictly_increasing() -> None:
-    assert all(s > 0 for s in PROBE_SIZES)
-    assert all(b > a for a, b in itertools.pairwise(PROBE_SIZES))
-
-
-def test_p4_probes_skip_cleanly_uninitialized() -> None:
-    topo = Topology(2, 0, 0, torch.device("cuda:0"), "nccl")
-    assert probe_allreduce_bw(topo) == {} and probe_pingpong(topo) == {}
 
 
 def test_refuse_graph_distributed() -> None:

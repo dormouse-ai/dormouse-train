@@ -37,6 +37,7 @@ def _roomy_disk(monkeypatch):
 
 BASE = """
 [model]
+{comment}
 layers = 1
 d_model = 64
 n_heads = 2
@@ -45,7 +46,6 @@ head_dim = 32
 d_ffn = 128
 vocab = 32768
 seq_len = 64
-{keystore}
 [data]
 train = "{train}"
 heldout = "{heldout}"
@@ -68,13 +68,7 @@ grad_checkpoint = false
 """
 
 
-def _config(
-    repo: Path,
-    *,
-    name: str = "base",
-    comment: str = "",
-    keystore_bits: int = 0,
-) -> Path:
+def _config(repo: Path, *, name: str = "base", comment: str = "") -> Path:
     """Write one tiny config and its data beside it; return the config path."""
     data = repo / "data"
     data.mkdir(parents=True, exist_ok=True)
@@ -82,11 +76,8 @@ def _config(
         (data / f"{split}.bin").write_bytes(np.zeros(8, dtype=np.uint16).tobytes())
     configs = repo / "configs"
     configs.mkdir(parents=True, exist_ok=True)
-    keystore = f"keystore_bits = {keystore_bits}"
-    if comment:
-        keystore = f"{comment}\n{keystore}"
     text = BASE.format(
-        keystore=keystore,
+        comment=comment,
         train=data / "train.bin",
         heldout=data / "heldout.bin",
         tokenizer=TOKENIZER,
@@ -117,15 +108,11 @@ def _metrics(repo: Path, value: int) -> None:
 
 def test_a_mechanism_claimed_in_a_comment_but_off_refuses(tmp_path: Path) -> None:
     repo = tmp_path / "train"
-    config = _config(
-        repo,
-        comment="# keystore_bits = 4 measured: the store must stay on.",
-        keystore_bits=0,
-    )
+    config = _config(repo, comment="# loop_passes = 2 measured: depth must stay on.")
     out = io.StringIO()
     code = preflight(config, yes=True, root=repo, stream=out)
     assert code == 2, out.getvalue()
-    assert "keystore_bits" in out.getvalue()
+    assert "loop_passes" in out.getvalue()
     assert "refus" in out.getvalue().lower()
 
 

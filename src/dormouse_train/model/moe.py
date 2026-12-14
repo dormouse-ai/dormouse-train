@@ -2,13 +2,11 @@
 
     y = shared(x) + Σ_{i ∈ top-k} w_i · expert_i(x)
 
-The router is the one learned softmax in this file, and it addresses 16 experts, not
-the 10^7-row table. That is deliberate: a 16-way router can be trained and inspected;
-the memory table's address is computed instead (see `memory_ffn`).
-
-Top-k weights are the softmax over the selected logits, renormalised to sum to one.
-An auxiliary-loss-free balancing bias moves by a fixed step toward a uniform load;
-it is a buffer, not a parameter, and is absent from the state dict.
+The router is the one learned softmax here and addresses 16 experts, not the 10^7-row
+memory table (that address is computed, see the sandbox memory FFN). Top-k weights are
+the softmax over the selected logits, renormalised to one. An auxiliary-loss-free
+balancing bias moves by a fixed step toward a uniform load; it is a buffer, not a
+parameter, and is absent from the state dict.
 """
 
 from __future__ import annotations

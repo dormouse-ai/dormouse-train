@@ -9,13 +9,14 @@ builds no projector, so the state dict stays the text-only one.
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 import torch
+from dormouse_core.errors import LoudError
 from torch import nn
 from torch.nn import functional as F
 
-from .block import INIT_STD
+from dormouse_train.model.block import INIT_STD
 
 __all__ = ["Projector"]
 
@@ -41,3 +42,35 @@ class Projector(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """`x [batch, vision_tokens, 2·d_model]` → `[batch, vision_tokens, d_model]`."""
         return cast(torch.Tensor, self.out(F.silu(self.inp(x))))
+
+
+def project_vision(
+    model: Any,
+    h: torch.Tensor,
+    vision: torch.Tensor | None,
+    counters: Any,
+) -> torch.Tensor:
+    """Replace the leading placeholder embeddings with projected features.
+
+    `model` is the engine stack; only the projector, the placeholder count and the
+    config's width are read, so a sandbox harness can hand in any object with them.
+    """
+    projector = model.projector
+    assert projector is not None
+    if vision is None:
+        raise LoudError(
+            f"model.vision is on with {model.vision_tokens} placeholders, "
+            "but no vision features were passed",
+            "pass vision [batch, vision_tokens, d_model], or set model.vision = false",
+        )
+    want = (h.shape[0], model.vision_tokens, model.config.d_model)
+    if tuple(vision.shape) != want:
+        raise LoudError(
+            f"vision features have shape {tuple(vision.shape)}, the placeholders want {want}",
+            "features are [batch, vision_tokens, d_model] in the model's d_model",
+        )
+    placeholders = h[:, : model.vision_tokens]
+    merged = projector(torch.cat((placeholders, vision.to(h.dtype)), dim=-1))
+    if counters is not None:
+        counters.count("vision_tokens", model.vision_tokens * h.shape[0])
+    return torch.cat((merged, h[:, model.vision_tokens :]), dim=1)

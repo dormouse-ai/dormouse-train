@@ -129,6 +129,7 @@ PARAM_LITERAL = re.compile(r"\b1?\d{1,3},\d{3},\d{3}\b|\b\d{2,3},\d{3},\d{3}\b")
 
 #: Every comma-grouped count is either a measured number with its file, or retired.
 KNOWN_MEASURED = {
+    "191,351,308": "configs/train138m.toml",
     "191,351,292": "research/ROUTER-INERT.md",
     "169,878,605": "research/ROUTER-INERT.md",
     "84,934,689": "research/ROUTER-INERT.md",

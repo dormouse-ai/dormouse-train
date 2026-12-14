@@ -1,9 +1,9 @@
 """Chunked cross-entropy: one logits chunk alive at a time, optional token mask.
 
-Shared by the pretrain loss (every target) and the SFT loss (assistant targets only),
-so the two paths cannot drift in chunking or reduction. `weights` is the per-target
-mask after `.to(torch.float32)`; a mask that selects nothing is refused before the
-division, because a zero denominator would make the loss NaN and the run silent.
+Shared by the pretrain loss (every target) and the SFT loss (assistant targets only), so
+the two cannot drift in chunking or reduction. `weights` is the per-target mask after
+`.to(torch.float32)`; a mask that selects nothing is refused before the division, because
+a zero denominator would make the loss NaN and the run silent.
 """
 
 from __future__ import annotations

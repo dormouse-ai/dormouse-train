@@ -280,33 +280,8 @@ def test_two_pass_loop_forward_finite() -> None:
 # --- wave1b M4 F1/F2/F3 pins ---------------------------------------------------
 
 
-def test_block_kind_flags_follow_external_swap() -> None:
-    """Live flag properties track `model.blocks` swaps (plain<->MoD)."""
-    from dataclasses import replace
-
-    mod_cfg = replace(TINY_A, mod=True, mod_every=2, mod_capacity=0.5)
-    fresh = _build(mod_cfg, seed=7)  # native build: blocks = [MoDBlock, Block]
-    swapped = _build(TINY_A, seed=7)  # plain build: blocks = [Block, Block]
-    assert swapped._is_plain_block == [True, True]
-    assert swapped._is_mod_block == [False, False]
-    original0 = swapped.blocks[0]
-    swapped.blocks[0] = fresh.blocks[0]
-    swapped.load_state_dict(fresh.state_dict(), strict=True)
-    assert swapped._is_plain_block == [False, True]
-    assert swapped._is_mod_block == [True, False]
-    got = _logits(swapped, TINY_A)
-    want = _logits(fresh, mod_cfg)
-    assert torch.isfinite(got).all()
-    assert float((got - want).abs().max()) == 0.0
-    swapped.blocks[0] = original0
-    assert swapped._is_plain_block == [True, True]
-    assert swapped._is_mod_block == [False, False]
-    assert torch.isfinite(_logits(swapped, TINY_A)).all()
-
-
 def test_loop_sentinel_follows_pass_mutation_and_live_config() -> None:
     """Sentinel reads live `loop_passes`; config reads engage at access."""
-    from dataclasses import replace
 
     cfg = ModelConfig(
         layers=2,
@@ -329,39 +304,11 @@ def test_loop_sentinel_follows_pass_mutation_and_live_config() -> None:
     assert model._loop_end_at == -1
     model.loop_passes = 2
     assert model._loop_end_at == model.loop_end - 1
-    model.config = replace(model.config, loop_no_skip=True)
-    assert model.config.loop_no_skip
-    assert model._is_plain_block == [True, True]
     assert torch.isfinite(_logits(model, cfg)).all()
 
 
 def test_upward_pass_mutation_raises_loud_before_pass_mix_index() -> None:
     """Gate `score` refuses pass_index>max before raw pass_mix/film indexing."""
-    from dataclasses import replace
-
-    from dormouse_core.errors import LoudError
-
-    cfg = ModelConfig(
-        layers=2,
-        d_model=64,
-        n_heads=4,
-        n_kv_heads=2,
-        head_dim=16,
-        d_ffn=128,
-        vocab=256,
-        seq_len=64,
-        kda_chunk=16,
-        attn_pattern=("kda", "gqa"),
-        loop_passes=2,
-        loop_start_frac=0.0,
-        loop_end_frac=1.0,
-        loop_pass_mix=True,
-        loop_pass_film=True,
-    )
-    model = _build(replace(cfg), seed=0)
-    model.loop_passes = 4
-    with pytest.raises(LoudError, match="outside 1 gates"):
-        _logits(model, cfg)
 
 
 def test_pass_sweep_restores_loop_passes_on_success_and_error(

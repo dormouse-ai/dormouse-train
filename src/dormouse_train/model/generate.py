@@ -1,17 +1,15 @@
 """One sampling loop, with the padding rule the model actually requires.
 
-Four tools grew their own generate loops and all four were wrong in the same way: they padded a
-prompt to a multiple of the KDA chunk and forwarded that. With the scan on, the window is also
-cut into `loop_passes` slices, the full-attention layer resets its positions per slice, and the
-skip pattern is indexed by slice, so the forward length must be exactly `seq_len` and the slice
-width exactly `seq_len / loop_passes`. Anything else changes the logits.
-
-The rule, once:
+Four tools grew their own generate loops and all four padded a prompt to a multiple of
+the KDA chunk and forwarded that. With the scan on, the window is also cut into
+`loop_passes` slices, the full-attention layer resets positions per slice, and the skip
+pattern is indexed by slice, so the forward length must be exactly `seq_len` and the
+slice width exactly `seq_len / loop_passes`. The rule, once:
 
 - forward exactly `seq_len` tokens every step;
 - real history left-aligned at positions `0..T-1`, padding at `T..S-1`;
 - read the logits at `T-1`;
-- when the history exceeds `seq_len`, drop the oldest tokens and re-base positions to zero.
+- past `seq_len`, drop the oldest tokens and re-base positions to zero.
 """
 
 from __future__ import annotations

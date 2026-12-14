@@ -1,4 +1,4 @@
-"""Conveyor package (V3 M10). Layout: core.py driver, manifest.py schema, __main__.py CLI.
+"""Conveyor package (V3 M10): core.py driver, manifest.py schema, __main__.py CLI.
 
 Entry point: python -m dormouse_train.conveyor run|status|resume|plan.
 Stdlib only; imports no engine modules, no torch, no network, no shell.

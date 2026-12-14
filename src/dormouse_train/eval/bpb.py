@@ -70,11 +70,8 @@ def heldout_loss(
             "evaluate at least one batch; BPB over zero tokens is not a measurement",
         )
     target = torch.device(device)
-    #: A measurement is the artifact's arithmetic, never the caller's. Called from inside
-    #: a training step's autocast, the low-bit GEMM would fire on bf16 inputs and score a
-    #: different function: the 100M demo journal read 6.197 where the same checkpoint read
-    #: 10.181 dense, 3.42 nats. Autocast off keeps the input fp32, and the low-bit path
-    #: refuses fp32, so both devices read the dense ternary artifact.
+    # A measurement is the artifact's arithmetic, never the caller's: autocast off keeps
+    # the input fp32 so the low-bit GEMM cannot score a different function.
     with torch.autocast(device_type=target.type, enabled=False):
         if isinstance(tokens, SFTBin):
             return sft_heldout_loss(
@@ -98,8 +95,7 @@ def heldout_loss(
                     total += float(model.loss(x, y)) * x.numel()
                     seen += x.numel()
         finally:
-            # `heldout_loss` may be called mid-run; report the caller's mode back to it.
-            model.train(was_training)
+            model.train(was_training)  # may be called mid-run: report the caller's mode back
         return total / seen
 
 

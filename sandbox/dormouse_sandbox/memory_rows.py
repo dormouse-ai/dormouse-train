@@ -20,7 +20,7 @@ import torch
 from dormouse_core.errors import LoudError
 from torch import nn
 
-from . import quant
+from dormouse_train.model import quant
 
 __all__ = ["WritableRows"]
 

@@ -1,10 +1,10 @@
 """Packed weight codes: 2 bits/ternary weight, 4 bits/int4 weight (decode read).
 
 Ternary: 4 codes/byte at shifts 0,2,4,6 (`-1=10, 0=00, +1=01`, t=bit0-bit1).
-Int4: 2 nibbles/byte, low first, nibble = E2M1 level index + sign bit 3.
-Int4 groups are 32 along the last dim. FactorLinear stores u[in,rank], v[rank,out]
-and reads x@u, x@v: packed reads therefore pack the TRANSPOSE
-(`transposed_int4_codes`); a square factor is refused (orientation uncheckable).
+Int4: 2 nibbles/byte, low first, nibble = E2M1 level index + sign bit 3, groups of 32
+along the last dim. FactorLinear stores u[in,rank], v[rank,out] and reads x@u, x@v, so
+packed reads pack the TRANSPOSE (`transposed_int4_codes`); a square factor is refused
+(orientation uncheckable).
 """
 
 # mypy: disable-error-code="untyped-decorator,no-untyped-def,misc"

@@ -107,85 +107,6 @@ def test_the_four_bit_store_is_accepted_with_the_cap(tmp_path: Path) -> None:
     assert load_config(path).model.activation_store == "fp4"
 
 
-def test_the_depth_cascade_parses(tmp_path: Path) -> None:
-    """The two cascade keys are read from the model table."""
-    path = write_config(
-        tmp_path,
-        loop={
-            "loop_passes": 4,
-            "loop_start_frac": 0.0,
-            "loop_end_frac": 1.0,
-            "loop_depth_cascade": 1,
-            "cascade_easy_frac": 0.85,
-        },
-    )
-    config = load_config(path)
-    assert config.model.loop_depth_cascade == 1
-    assert config.model.cascade_easy_frac == 0.85
-
-
-def test_the_depth_cascade_needs_an_extra_pass_to_save(tmp_path: Path) -> None:
-    """A split at or past loop_passes would stop tokens after the last pass ran."""
-    path = write_config(
-        tmp_path,
-        loop={"loop_passes": 2, "loop_depth_cascade": 2, "cascade_easy_frac": 0.85},
-    )
-    with pytest.raises(ValueError, match="loop_depth_cascade"):
-        load_config(path)
-
-
-def test_the_depth_cascade_refuses_a_fraction_of_one(tmp_path: Path) -> None:
-    path = write_config(
-        tmp_path,
-        loop={"loop_passes": 4, "loop_depth_cascade": 1, "cascade_easy_frac": 1.0},
-    )
-    with pytest.raises(ValueError, match="cascade_easy_frac"):
-        load_config(path)
-
-
-def test_the_depth_cascade_refuses_cuda_graph(tmp_path: Path) -> None:
-    """The hard-token count is data-dependent; a captured step fixes every shape."""
-    path = write_config(
-        tmp_path,
-        loop={"loop_passes": 4, "loop_depth_cascade": 1, "cascade_easy_frac": 0.85},
-    )
-    path.write_text(path.read_text(encoding="utf-8") + "cuda_graph = true\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="cuda_graph"):
-        load_config(path)
-
-
-def test_the_window_cascade_parses(tmp_path: Path) -> None:
-    """The window threshold is one float; it does not touch the per-token keys."""
-    path = write_config(
-        tmp_path,
-        loop={"loop_passes": 4, "cascade_entropy_threshold": 5.25},
-    )
-    config = load_config(path)
-    assert config.model.cascade_entropy_threshold == 5.25
-    assert config.model.loop_depth_cascade == 0
-
-
-def test_the_window_cascade_needs_a_pass_to_skip(tmp_path: Path) -> None:
-    """At two passes the easy branch saves nothing, so the config is refused."""
-    path = write_config(
-        tmp_path,
-        loop={"loop_passes": 2, "cascade_entropy_threshold": 5.0},
-    )
-    with pytest.raises(ValueError, match="loop_passes"):
-        load_config(path)
-
-
-def test_the_window_cascade_refuses_cuda_graph(tmp_path: Path) -> None:
-    """The pass count is data-dependent; a captured step fixes it."""
-    path = write_config(
-        tmp_path,
-        loop={"loop_passes": 4, "cascade_entropy_threshold": 5.0},
-    )
-    path.write_text(path.read_text(encoding="utf-8") + "cuda_graph = true\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="cuda_graph"):
-        load_config(path)
-
-
 def test_load_config_parses_every_field(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path))
     assert (config.model.layers, config.model.d_model) == (2, 64)
@@ -317,72 +238,12 @@ def test_a_tsct_rank_wider_than_the_short_side_is_refused(tmp_path: Path) -> Non
         load_config(path)
 
 
-def test_the_loop_slots_default_to_the_flat_stack(tmp_path: Path) -> None:
-    config = load_config(write_config(tmp_path))
-    assert config.model.loop_passes == 1
-    assert config.model.adaptive_loop is False
-    assert 0.0 <= config.model.loop_start_frac < config.model.loop_end_frac <= 1.0
-
-
-def test_the_loop_slots_are_parsed(tmp_path: Path) -> None:
-    config = load_config(
-        write_config(
-            tmp_path,
-            loop={
-                "loop_passes": 4,
-                "loop_start_frac": 0.25,
-                "loop_end_frac": 0.75,
-                "adaptive_loop": True,
-                "adaptive_threshold": 0.4,
-                "loop_bias_start": -2.0,
-                "loop_bias_end": 2.5,
-                "loop_log_pass_loss": True,
-            },
-        )
-    )
-    assert config.model.loop_passes == 4
-    assert config.model.adaptive_loop is True
-    assert config.model.adaptive_threshold == 0.4
-    assert config.model.loop_bias_start == -2.0
-    assert config.model.loop_bias_end == 2.5
-    assert config.model.loop_log_pass_loss is True
-
-
 @pytest.mark.parametrize("loop", [{"loop_passes": 0}, {"loop_passes": 1025}])
 def test_a_loop_pass_count_outside_one_to_one_thousand_twenty_four_is_refused(
     tmp_path: Path, loop: dict[str, object]
 ) -> None:
     with pytest.raises(ValueError, match=r"loop_passes must be in \[1, 1024\]"):
         load_config(write_config(tmp_path, loop=loop))
-
-
-@pytest.mark.parametrize(
-    "loop",
-    [
-        {"loop_passes": 4, "loop_streams": 3},
-        {"loop_passes": 6, "loop_streams": 2, "loop_depth_cascade": 1},
-    ],
-)
-def test_a_dual_stream_config_that_cannot_run_is_refused(
-    tmp_path: Path, loop: dict[str, object]
-) -> None:
-    with pytest.raises(ValueError, match=r"loop_streams|not composed"):
-        load_config(write_config(tmp_path, loop=loop))
-
-
-@pytest.mark.parametrize(
-    "loop", [{"loop_passes": 3, "loop_streams": 2}, {"loop_passes": 2, "loop_streams": 2}]
-)
-def test_a_dual_stream_budget_that_cannot_split_is_refused(
-    tmp_path: Path, loop: dict[str, object]
-) -> None:
-    with pytest.raises(ValueError, match=r"even loop_passes >= 4"):
-        load_config(write_config(tmp_path, loop=loop))
-
-
-def test_the_dual_stream_slots_are_parsed(tmp_path: Path) -> None:
-    config = load_config(write_config(tmp_path, loop={"loop_passes": 4, "loop_streams": 2}))
-    assert config.model.loop_streams == 2
 
 
 def test_a_256_slice_scan_config_is_accepted(tmp_path: Path) -> None:
@@ -415,36 +276,6 @@ def test_a_scan_window_that_does_not_tile_the_passes_is_refused(tmp_path: Path) 
     )
     with pytest.raises(ValueError, match="tile loop_passes exactly"):
         load_config(path)
-
-
-def test_scan_runs_with_per_pass_supervision(tmp_path: Path) -> None:
-    """The combination this project needs: every pass reads its slice and gets a loss."""
-    config = load_config(
-        write_config(
-            tmp_path,
-            loop={
-                "loop_passes": 4,
-                "loop_scan": True,
-                "kda_chunk": 16,
-                "loop_loss_weight": 0.5,
-                "loop_log_pass_loss": True,
-            },
-        )
-    )
-    assert config.model.loop_scan is True
-    assert config.model.loop_loss_weight == 0.5
-    assert config.model.loop_log_pass_loss is True
-
-
-def test_scan_refuses_only_the_enabled_mechanism(tmp_path: Path) -> None:
-    """`mor` is the one named, not the whole list, and the rest of the config stands."""
-    with pytest.raises(ValueError, match=r"does not run mor"):
-        load_config(
-            write_config(
-                tmp_path,
-                loop={"loop_passes": 4, "loop_scan": True, "kda_chunk": 16, "mor": True},
-            )
-        )
 
 
 def test_scan_refuses_the_four_bit_store_by_name(tmp_path: Path) -> None:
@@ -498,35 +329,6 @@ def test_an_empty_loop_window_is_refused(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match=r"loop_start_frac must be < loop_end_frac"):
         load_config(path)
-
-
-def test_an_adaptive_threshold_outside_zero_one_is_refused(tmp_path: Path) -> None:
-    path = write_config(tmp_path, loop={"adaptive_loop": True, "adaptive_threshold": 1.0})
-    with pytest.raises(ValueError, match=r"adaptive_threshold must be in \(0, 1\)"):
-        load_config(path)
-
-
-def test_the_vision_slots_default_to_off(tmp_path: Path) -> None:
-    config = load_config(write_config(tmp_path))
-    assert config.model.vision is False
-    assert config.model.vision_tokens == 0
-
-
-def test_the_vision_slots_are_parsed(tmp_path: Path) -> None:
-    config = load_config(write_config(tmp_path, loop={"vision": True, "vision_tokens": 8}))
-    assert config.model.vision is True
-    assert config.model.vision_tokens == 8
-
-
-def test_vision_tokens_outside_the_window_are_refused(tmp_path: Path) -> None:
-    path = write_config(tmp_path, loop={"vision": True, "vision_tokens": 128})
-    with pytest.raises(ValueError, match=r"vision_tokens must be in \[1, seq_len\)"):
-        load_config(path)
-
-
-def test_vision_tokens_without_vision_are_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="with vision=false"):
-        load_config(write_config(tmp_path, loop={"vision_tokens": 8}))
 
 
 def test_sleep_chunks_defaults_off(tmp_path: Path) -> None:
@@ -588,120 +390,6 @@ def add_antihalluc(path: Path, **fields: object) -> Path:
     return path
 
 
-def test_the_antihalluc_switches_default_to_off(tmp_path: Path) -> None:
-    anti = load_config(write_config(tmp_path)).antihalluc
-    assert anti.eval is False
-    assert anti.verifier is False
-    assert anti.hallucination_steering is False
-    assert anti.steering_strength == 1.0
-    assert anti.steering_layer == -1
-    assert anti.calibration is None
-
-
-def test_the_antihalluc_switches_are_parsed(tmp_path: Path) -> None:
-    path = write_config(tmp_path)
-    calibration = tmp_path / "calibration.npz"
-    calibration.write_bytes(b"")
-    add_antihalluc(
-        path,
-        hallucination_steering=True,
-        steering_strength=0.25,
-        steering_layer=0,
-        calibration=str(calibration),
-    )
-    anti = load_config(path).antihalluc
-    assert anti.eval is False
-    assert anti.verifier is False
-    assert anti.hallucination_steering is True
-    assert anti.steering_strength == 0.25
-    assert anti.steering_layer == 0
-    assert anti.calibration == calibration
-
-
-@pytest.mark.parametrize("flag", ["eval", "verifier"])
-def test_an_unwired_antihalluc_switch_is_refused(tmp_path: Path, flag: str) -> None:
-    """A parsed-but-unused switch would let a report claim a pipeline that never ran."""
-    fields: dict[str, object] = {flag: True}
-    path = add_antihalluc(write_config(tmp_path), **fields)
-    with pytest.raises(LoudError, match=rf"antihalluc\.{flag} is true but it is not wired"):
-        load_config(path)
-
-
-def test_a_negative_steering_strength_is_refused(tmp_path: Path) -> None:
-    path = add_antihalluc(write_config(tmp_path), steering_strength=-0.1)
-    with pytest.raises(ValueError, match=r"steering_strength must be >= 0"):
-        load_config(path)
-
-
-def test_a_steering_layer_outside_the_stack_is_refused(tmp_path: Path) -> None:
-    for layer in (2, -3):
-        path = add_antihalluc(write_config(tmp_path), steering_layer=layer)
-        with pytest.raises(ValueError, match=r"steering_layer must be in \[-2, 2\)"):
-            load_config(path)
-
-
-@pytest.mark.parametrize("key", ["eval_set", "sft_grounding"])
-def test_a_removed_antihalluc_key_is_refused_by_name(tmp_path: Path, key: str) -> None:
-    """An archive config naming a dropped field fails loudly, never silently ignores it."""
-    value = str(tmp_path / "eval.jsonl") if key == "eval_set" else True
-    path = add_antihalluc(write_config(tmp_path), **{key: value})
-    with pytest.raises(LoudError, match=rf"unknown key\(s\) in \[antihalluc\]: {key}"):
-        load_config(path)
-
-
-def test_steering_needs_a_positive_strength(tmp_path: Path) -> None:
-    calibration = tmp_path / "calibration.npz"
-    calibration.write_bytes(b"")
-    path = add_antihalluc(
-        write_config(tmp_path),
-        hallucination_steering=True,
-        steering_strength=0.0,
-        calibration=str(calibration),
-    )
-    with pytest.raises(ValueError, match="needs a positive strength"):
-        load_config(path)
-
-
-def test_steering_needs_a_calibration(tmp_path: Path) -> None:
-    path = add_antihalluc(write_config(tmp_path), hallucination_steering=True)
-    with pytest.raises(ValueError, match=r"needs antihalluc\.calibration"):
-        load_config(path)
-
-
-def test_a_missing_calibration_is_refused(tmp_path: Path) -> None:
-    path = add_antihalluc(
-        write_config(tmp_path),
-        hallucination_steering=True,
-        calibration=str(tmp_path / "absent.npz"),
-    )
-    with pytest.raises(ValueError, match="calibration does not exist"):
-        load_config(path)
-
-
-@pytest.mark.parametrize("acceleration", ["torch_compile", "cuda_graph"])
-def test_steering_cannot_run_inside_a_captured_or_compiled_step(
-    tmp_path: Path, acceleration: str
-) -> None:
-    path = write_config(tmp_path)
-    text = path.read_text(encoding="utf-8").replace(
-        "grad_checkpoint = false", f"grad_checkpoint = false\n{acceleration} = true"
-    )
-    path.write_text(text, encoding="utf-8")
-    calibration = tmp_path / "calibration.npz"
-    calibration.write_bytes(b"")
-    add_antihalluc(path, hallucination_steering=True, calibration=str(calibration))
-    with pytest.raises(ValueError, match="cannot run inside torch_compile or cuda_graph"):
-        load_config(path)
-
-
-def test_a_non_boolean_antihalluc_flag_is_refused(tmp_path: Path) -> None:
-    path = write_config(tmp_path)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write("\n[antihalluc]\neval = 1\n")
-    with pytest.raises(ValueError, match=r"antihalluc\.eval must be true or false"):
-        load_config(path)
-
-
 def test_a_key_in_the_wrong_table_is_refused(tmp_path: Path) -> None:
     """The silent bug: `cuda_graph` under `[model]` parsed as if it were on."""
     path = write_config(tmp_path, loop={"cuda_graph": True})
@@ -713,7 +401,6 @@ def test_a_key_in_the_wrong_table_is_refused(tmp_path: Path) -> None:
     ("text", "match"),
     [
         ("cuda_graphs = true", r"\[train\]: cuda_graphs"),
-        ("\n[antihalluc]\nbogus_switch = true", r"\[antihalluc\]: bogus_switch"),
         ("\n[model2]\nlayers = 2", r"unknown table\(s\) model2"),
     ],
 )

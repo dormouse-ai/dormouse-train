@@ -1,22 +1,19 @@
-"""The counters that prove each enabled mechanism ran, and the steering hook.
+"""The counters that prove each enabled mechanism ran.
 
-Four times this project shipped a mechanism that was parsed and inert, so a flag is not
-evidence. Every enabled path gets a named counter and the first step raises `MissingReport`
-if it never fires. The wiring is one function over the built model, apart from the loop
-that steps it; the loop only calls `counters.check()`.
+A flag is not evidence: every enabled path gets a named counter and the first step
+raises `MissingReport` if it never fires. The loop only calls `counters.check()` at
+boundaries.
 """
 
 from __future__ import annotations
 
 import torch
 from dormouse_core.counters import Counters
-from dormouse_core.errors import LoudError
 
 from ..config import Config
 from ..model import fused, lowbit_mm
 from ..model.model import DormouseModel
 from .gradclip import PerParamClip
-from .steering import HallucinationSteering
 
 __all__ = ["wire"]
 
@@ -31,30 +28,6 @@ def wire(
 ) -> Counters:
     """Enable the counter every configured mechanism must report on."""
     counters = Counters()
-    if config.model.keystore_bits:
-        counters.enable(
-            "keystore_write",
-            counter="keystore_write",
-            why="every training window must write its causal 4-gram cells",
-        )
-        counters.enable(
-            "keystore_read",
-            counter="keystore_read",
-            why="every position before the final block must read the store; zero would "
-            "mean the mechanism was built and never joined the stream",
-        )
-    if config.model.slot_bits:
-        counters.enable(
-            "slot_read",
-            counter="slot_read",
-            why="a forward with slots must read one per position",
-        )
-        if config.model.slot_corpus_write:
-            counters.enable(
-                "slot_write",
-                counter="slot_written",
-                why="arm C refreshes a slice of the table from every batch",
-            )
     #: Enabled on every path: the guard is the only thing that keeps one bad batch
     #: from poisoning the moments, and a silent guard is no better than none.
     counters.enable(
@@ -126,12 +99,6 @@ def wire(
             counter="sleep_fwd",
             why="every chunk of the window must run the stack and carry the state",
         )
-    if config.model.mtp_tokens > 0:
-        counters.enable(
-            "mtp",
-            counter="mtp_steps",
-            why="every training step must score each extra horizon with the shared head",
-        )
     if config.model.loop_scan and config.model.loop_passes > 1:
         counters.enable(
             "scan",
@@ -142,12 +109,6 @@ def wire(
             "scan_carry",
             counter="scan_carry",
             why="a scan whose carry never crosses a seam is a short-window model with extra steps",
-        )
-    if config.model.self_cost >= 0.0:
-        counters.enable(
-            "self_cost",
-            counter="selfcost_gate",
-            why="every gated block and extra pass must report the decision it made",
         )
     if engine == "AdamW8Bit":
         # The torch 8-bit engine reports its own step; `optim_steps` is every
@@ -163,24 +124,5 @@ def wire(
             "fused",
             counter=fused.kernel_counter() or "fused_norm_bwd",
             why="the Triton path is on; zero would mean the kernel never ran",
-        )
-    steering: HallucinationSteering | None = None
-    if config.antihalluc.hallucination_steering:
-        calibration = config.antihalluc.calibration
-        if calibration is None:
-            raise LoudError(
-                "hallucination_steering is on but calibration is missing",
-                "config validation should have refused this; fix the config loader",
-            )
-        steering = HallucinationSteering.from_npz(
-            calibration,
-            strength=config.antihalluc.steering_strength,
-            counters=counters,
-        )
-        steering.attach(model, layer=config.antihalluc.steering_layer)
-        counters.enable(
-            "hallucination_steering",
-            counter=HallucinationSteering.COUNTER,
-            why="the hook must fire on every forward it steers",
         )
     return counters

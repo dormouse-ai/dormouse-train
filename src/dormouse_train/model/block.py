@@ -1,8 +1,8 @@
 """One decoder layer: `x + attn(norm1(x))`, then `x + ffn(norm2(x))` (pre-norm).
 
 RMSNorm (Zhang & Sennrich 2019, arXiv:1910.07467): `x*rsqrt(mean(x^2)+eps)*g`.
-SwiGLU (Shazeer 2020, arXiv:2002.05202): `down(silu(gate)*up)`; `"situ"` swaps
-the gate at the same parameters. Residual writes draw N(0, (0.02/sqrt(2L))^2).
+SwiGLU (Shazeer 2020, arXiv:2002.05202): `down(silu(gate)*up)`; `"situ"` swaps the gate
+at the same parameters. Residual writes draw N(0, (0.02/sqrt(2L))^2).
 """
 
 from __future__ import annotations
@@ -144,13 +144,11 @@ class Block(nn.Module):
                 max_seq=config.seq_len,
                 rope=config.rope,
                 write_std=write_std,
-                parallax=kind == "parallax",
             )
         self.norm2 = RMSNorm(config.d_model)
         self.mlp: SwiGLU | MoEFFN
-        base: SwiGLU | MoEFFN
         if config.moe_experts:
-            base = MoEFFN(
+            self.mlp = MoEFFN(
                 config.d_model,
                 config.d_ffn,
                 experts=config.moe_experts,
@@ -163,14 +161,13 @@ class Block(nn.Module):
                 expert_ffn=config.moe_expert_ffn,
             )
         else:
-            base = SwiGLU(
+            self.mlp = SwiGLU(
                 config.d_model,
                 config.d_ffn,
                 rank=config.ffn_tsct_rank,
                 act=config.ffn_act,
                 write_std=write_std,
             )
-        self.mlp = base
         if config.weight_qat == "ternary_native":
             quant.native_ternarize(self)
             tsct.native_ternarize(self, bits=config.factor_bits)
@@ -227,15 +224,15 @@ class Block(nn.Module):
 
     def _require_gqa(self, escape: str) -> GQA:
         """The plain-GQA slot recursive KV sharing needs, or a named refusal."""
-        if not isinstance(self.attn, GQA) or self.attn.parallax:
+        if not isinstance(self.attn, GQA):
             raise LoudError("recursive KV sharing needs plain GQA", escape)
         return self.attn
 
     def project_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """First-pass keys and values for recursive KV sharing (GQA only)."""
-        return self._require_gqa(
-            "a KDA block keeps a recurrent state and Parallax adds a probe; run plain GQA"
-        ).project_kv(self.norm1(x))
+        return self._require_gqa("a KDA block keeps a recurrent state; run plain GQA").project_kv(
+            self.norm1(x)
+        )
 
     def forward_with_kv(
         self,
@@ -245,10 +242,7 @@ class Block(nn.Module):
         counters: Counters | None = None,
     ) -> torch.Tensor:
         """Run the block with queries `x` attending to first-pass `kv`."""
-        attn = self._require_gqa(
-            "a KDA block cannot attend to a cached K/V pair and Parallax adds a "
-            "probe; run plain GQA"
-        )
+        attn = self._require_gqa("a KDA block cannot attend to a cached K/V pair; run plain GQA")
         attn_out = attn.attend_from(self.norm1(x, counters), kv, positions, counters)
         x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)
         return cast(torch.Tensor, x + self.mlp(normed, counters))

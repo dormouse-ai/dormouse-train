@@ -1,16 +1,10 @@
-"""FP4 activation store for checkpoint recompute: E2M1 codes + one scale per 32.
+"""FP4 activation store for checkpoint recompute: E2M1 codes + one bf16 scale per 32.
 
 Stored tensor IS the backward's input: `x + (decoded-x).detach()` (value = fp4
-upcast, grad = identity). Scale is bf16-rounded BEFORE dividing, so codes are
-cut with the scale load multiplies by (no half-ulp systematic error). bf16
-scales are the one ledgered bf16 in M5 (group scales underflow fp8, NO-BF16 s3).
-
-CUDA store is one Triton pass (amax, bf16-scale rounding, bucketise, pack in
-registers; no fp32 staging copy). It is bitwise the torch path for finite
-inputs: fp32 division (never reciprocal-multiply), RNE bf16 rounding,
-strict-> boundaries (torch bucketize tie rule). NaN elements diverge
-(torch bucketize sends NaN to the top level, comparisons here to 0) —
-activations are finite by contract. CPU keeps the torch path unchanged.
+upcast, grad = identity). The scale is bf16-rounded BEFORE dividing, so codes are
+cut with the scale the load multiplies by. CUDA store is one Triton pass, bitwise
+the torch path for finite inputs (fp32 division, RNE bf16, strict-> boundaries);
+NaN elements diverge and activations are finite by contract. CPU keeps torch.
 """
 
 # Triton's decorator/kernels are untyped by construction (repo convention,
@@ -41,22 +35,26 @@ _LEVELS: dict[tuple[str, torch.dtype], torch.Tensor] = {}
 _BOUNDS: dict[tuple[str, torch.dtype], torch.Tensor] = {}
 
 
-def _bounds(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+def _table(
+    cache: dict[tuple[str, torch.dtype], torch.Tensor],
+    values: tuple[float, ...],
+    device: torch.device,
+    dtype: torch.dtype,
+) -> torch.Tensor:
     key = (str(device), dtype)
-    table = _BOUNDS.get(key)
+    table = cache.get(key)
     if table is None:
-        table = torch.tensor(_BOUND_VALUES, device=device, dtype=dtype)
-        _BOUNDS[key] = table
+        table = torch.tensor(values, device=device, dtype=dtype)
+        cache[key] = table
     return table
+
+
+def _bounds(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    return _table(_BOUNDS, _BOUND_VALUES, device, dtype)
 
 
 def _levels(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-    key = (str(device), dtype)
-    table = _LEVELS.get(key)
-    if table is None:
-        table = torch.tensor(E2M1_LEVELS, device=device, dtype=dtype)
-        _LEVELS[key] = table
-    return table
+    return _table(_LEVELS, E2M1_LEVELS, device, dtype)
 
 
 def _check_width(x: torch.Tensor) -> None:

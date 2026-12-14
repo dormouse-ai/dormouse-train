@@ -83,8 +83,9 @@ def make_config(
     *,
     steps: int,
     ckpt_every: int,
-    sampling: bool = False,
     passes: int = 1,
+    optimizer: str = "adamw",
+    shadow_dtype: str = "fp32",
 ) -> Config:
     """The same tiny CPU run in a fresh output directory."""
     data = tmp_path / "data"
@@ -104,7 +105,6 @@ def make_config(
             vocab=MODEL.vocab,
             seq_len=MODEL.seq_len,
             loop_passes=passes,
-            loop_depth_sampling=sampling,
         ),
         data=DataConfig(
             train=train,
@@ -128,6 +128,8 @@ def make_config(
             grad_checkpoint=False,
             cuda_graph=False,
             pack_docs=1,
+            optimizer=optimizer,
+            shadow_dtype=shadow_dtype,
             param_clip=4.0,
             weight_average=0.0,
         ),
@@ -182,29 +184,12 @@ def test_a_resume_is_bit_identical_to_an_uninterrupted_run(
     assert_same_weights(full, split)
 
 
-def test_a_resume_restores_the_generator_that_loop_depth_sampling_draws(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The pass count is a global-RNG draw; a resume that restarts it picks another depth."""
-    harness = Harness(monkeypatch)
-    full = make_config(tmp_path, "full", steps=6, ckpt_every=3, sampling=True, passes=3)
-    split = make_config(tmp_path, "split", steps=6, ckpt_every=3, sampling=True, passes=3)
-
-    whole = harness.run(full, steps=6)
-    head = harness.run(split, steps=6, crash_at=3)
-    tail = harness.run(split, steps=6, resume=True)
-
-    assert [row["passes"] for row in whole] == [row["passes"] for row in head + tail]
-    assert [row["loss"] for row in whole] == [row["loss"] for row in head + tail]
-    assert_same_weights(full, split)
-
-
 def test_a_checkpoint_without_rng_state_is_refused_when_a_step_draws(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An older file cannot resume a random mechanism on a restarted stream."""
     harness = Harness(monkeypatch)
-    config = make_config(tmp_path, "old", steps=2, ckpt_every=1000, sampling=True, passes=3)
+    config = make_config(tmp_path, "old", steps=2, ckpt_every=1000, passes=3)
     harness.run(config, steps=2)
 
     path = config.train.out / "ckpt.pt"
@@ -212,5 +197,8 @@ def test_a_checkpoint_without_rng_state_is_refused_when_a_step_draws(
     payload.pop("rng")
     torch.save(payload, path)
 
+    #: The last RNG-drawing mechanism left the engine with the sandbox move; the guard
+    #: itself is still the contract, so the draw is declared for this test.
+    monkeypatch.setattr("dormouse_train.train.resume._draws_randomly", lambda config: True)
     with pytest.raises(LoudError, match="holds no RNG state"):
         Trainer(config, steps=4, device="cpu", resume=True).run()

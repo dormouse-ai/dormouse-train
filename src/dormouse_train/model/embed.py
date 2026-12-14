@@ -1,13 +1,12 @@
 """A factorised token table: `a[vocab, rank] @ b[rank, d_model]`.
 
-THE STORAGE. A dense table stores `vocab·d_model` rows; the factors store
-`rank·(vocab + d_model)`. At `vocab=32768`, `d_model=576`, `rank=128` that is 4.3M
-values instead of 18.9M.
+THE STORAGE: `rank·(vocab + d_model)` values instead of `vocab·d_model` (4.3M instead
+of 18.9M at vocab 32768, d_model 576, rank 128).
 
-THE TIED HEAD. The logits' matrix is the same table, so the head reads the two factors
-in place: `hidden @ (a·b).T = (hidden @ b.T) @ a.T`. The factored order is used because
-it never materialises the `[vocab, d_model]` product; no second parameter is stored and
-the embedding gradient and the head gradient meet in the same `a`/`b`.
+THE TIED HEAD: the logits' matrix is the same table, so the head reads the factors in
+place: `hidden @ (a·b).T = (hidden @ b.T) @ a.T`, never materialising `[vocab, d_model]`.
+No second parameter is stored, and the embedding and head gradients meet in the same
+`a`/`b`.
 """
 
 from __future__ import annotations

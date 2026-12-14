@@ -712,15 +712,6 @@ def test_a_vocabulary_mismatch_is_refused(tmp_path) -> None:
     assert any("vocab" in name for name in changed), changed
 
 
-def test_warm_start_accepts_a_missing_keystore() -> None:
-    """A base trained without a store warm-starts a keystore arm."""
-    torch.manual_seed(0)
-    base = DormouseModel(SMALL)
-    target = DormouseModel(SMALL)
-    target.prepare_keystore(2, SMALL.seq_len)
-    warm_start(target, base.state_dict())
-
-
 def test_a_stamp_from_the_running_tree_loads_strict(tmp_path: Path) -> None:
     from dormouse_train.train.code_identity import tree_sha256
 

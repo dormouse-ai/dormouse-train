@@ -1,14 +1,8 @@
 """Print what a run will actually do, and refuse to start when it is not what was measured.
 
-Six failures had one shape: a mechanism was measured in an experiment and absent from
-the run. `keystore_bits` was measured at four bits, the production config had no such
-key, it defaulted to zero, and the journal said `keystore: None`. Nothing asked whether
-the thing about to train was the thing that was measured.
-
-This module is that question. It builds the model on `meta` (no allocation), counts the
-parameters it actually holds, diffs them against the number on the deck, lists every
-mechanism as on or off, and refuses before the prompt when the config, the checkpoint,
-the tree or the disk contradict the run.
+Builds the model on `meta` (no allocation), counts the parameters it actually holds, diffs
+them against the number on the deck, lists every mechanism as on or off, and refuses before
+the prompt when the config, the checkpoint, the tree or the disk contradict the run.
 """
 
 from __future__ import annotations
@@ -61,22 +55,9 @@ MECHANISMS: tuple[Mechanism, ...] = (
     ("lowbit_mode", ("lowbit_mode",), lambda m, t: (m.lowbit_mode != "off", m.lowbit_mode)),
     ("cuda_graph", ("cuda_graph",), lambda m, t: (bool(t.cuda_graph), t.cuda_graph)),
     ("loop_passes", ("loop_passes",), lambda m, t: (m.loop_passes > 1, m.loop_passes)),
-    (
-        "keystore_bits",
-        ("keystore_bits", "keystore"),
-        lambda m, t: (m.keystore_bits > 0, m.keystore_bits),
-    ),
-    ("slots", ("slot_bits",), lambda m, t: (m.slot_bits > 0, m.slot_bits)),
-    ("tape", ("tape_cells",), lambda m, t: (m.tape_cells > 0, m.tape_cells)),
     ("scan", ("loop_scan",), lambda m, t: (bool(m.loop_scan), m.loop_scan)),
     ("moe_shared", ("moe_shared",), lambda m, t: (m.moe_shared > 0, m.moe_shared)),
     ("moe_experts", ("moe_experts",), lambda m, t: (m.moe_experts > 0, m.moe_experts)),
-    (
-        "loop_loss_weight",
-        ("loop_loss_weight",),
-        lambda m, t: (m.loop_loss_weight > 0.0, m.loop_loss_weight),
-    ),
-    ("self_cost", ("self_cost",), lambda m, t: (m.self_cost >= 0.0, m.self_cost)),
     (
         "activation_store",
         ("activation_store",),
@@ -86,25 +67,22 @@ MECHANISMS: tuple[Mechanism, ...] = (
 )
 
 
+def _git(args: Sequence[str], root: Path) -> str | None:
+    """One git query's stdout, or None when git cannot answer it."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args], capture_output=True, text=True, check=False
+        )
+    except OSError:
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
 def _git_state(root: Path) -> tuple[str, list[str]]:
     """The commit the code is, and every path that differs from it."""
-    try:
-        head = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip()
-    except OSError:
-        return "unknown (not a git checkout)", []
-    try:
-        status = subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-    except (OSError, subprocess.CalledProcessError):
+    head = (_git(["rev-parse", "HEAD"], root) or "").strip()
+    status = _git(["status", "--porcelain"], root)
+    if status is None:
         return head or "unknown (not a git checkout)", []
     return head or "unknown (no commit yet)", [line for line in status.splitlines() if line.strip()]
 
@@ -113,16 +91,12 @@ def _reference(root: Path) -> dict[str, Any] | None:
     """The `parameters` entry from the site's metrics.json, or None when absent."""
     path = root.parent / REFERENCE
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        entries = json.loads(path.read_text(encoding="utf-8")).get("entries")
     except (OSError, ValueError):
         return None
-    entries = payload.get("entries")
     if not isinstance(entries, list):
         return None
-    for entry in entries:
-        if isinstance(entry, dict) and entry.get("id") == "parameters":
-            return entry
-    return None
+    return next((e for e in entries if isinstance(e, dict) and e.get("id") == "parameters"), None)
 
 
 def _declared_config(entry: dict[str, Any]) -> str | None:
@@ -253,16 +227,13 @@ def preflight(
         enabled, value = predicate(model, train)
         if enabled:
             on.append(f"  {name} = {value}")
-        else:
-            off.append(f"  {name} = off")
-            claim = _claimed_off(raw, tokens)
-            if claim is not None:
-                refusal.append(
-                    f"{name} is off but the comment claims it: {claim!r}. "
-                    "Turn it on or delete the claim"
-                )
+            continue
+        off.append(f"  {name} = off")
+        claim = _claimed_off(raw, tokens)
+        if claim is not None:
+            refusal.append(f"{name} is off but the comment claims it: {claim!r}")
     lines.append("mechanisms ON:")
-    lines.extend(on if on else ["  (none)"])
+    lines.extend(on or ["  (none)"])
     lines.append("mechanisms OFF:")
     lines.extend(off)
 
@@ -286,10 +257,11 @@ def preflight(
         if not exists:
             refusal.append(f"init_from {train.init_from} does not exist")
     resume = train.out / FILENAME
-    if resume.exists():
-        lines.append(f"  resume = checkpoint at {resume}")
-    else:
-        lines.append(f"  resume = no checkpoint at {resume}")
+    lines.append(
+        f"  resume = checkpoint at {resume}"
+        if resume.exists()
+        else f"  resume = no checkpoint at {resume}"
+    )
     tokenizer_size = _tokenizer_size(data.tokenizer)
     vocab = "match" if tokenizer_size == 0 or model.vocab >= tokenizer_size else "MISMATCH"
     lines.append(
@@ -302,11 +274,15 @@ def preflight(
             f"model.vocab={model.vocab:,} cannot index tokenizer ids up to {tokenizer_size - 1:,}"
         )
 
-    data_dirs = {data.train.parent}
+    streams: list[tuple[str, Path, bool]] = [
+        ("train", data.train, True),
+        ("heldout", data.heldout, True),
+    ]
     if data.replay is not None:
-        data_dirs.add(data.replay.parent)
+        streams.append(("replay", data.replay, False))
     if data.base_heldout is not None:
-        data_dirs.add(data.base_heldout.parent)
+        streams.append(("base_heldout", data.base_heldout, False))
+    data_dirs = {path.parent for _, path, _ in streams}
     free_out = _fits(train.out)
     free_data = min(_fits(directory) for directory in data_dirs)
     lines.extend(
@@ -324,14 +300,6 @@ def preflight(
             f"disk under the data paths has {free_data / 1e9:.1f} GB, under {MIN_FREE_GB:.0f} GB"
         )
 
-    streams: list[tuple[str, Path, bool]] = [
-        ("train", data.train, True),
-        ("heldout", data.heldout, True),
-    ]
-    if data.replay is not None:
-        streams.append(("replay", data.replay, False))
-    if data.base_heldout is not None:
-        streams.append(("base_heldout", data.base_heldout, False))
     lines.append("corpus:")
     for label, stream_path, primary in streams:
         try:
@@ -370,8 +338,7 @@ def preflight(
     if not yes:
         print("Proceed? [y/N] ", end="", file=out)
         out.flush()
-        answer = sys.stdin.readline().strip()
-        if answer not in ("y", "Y"):
+        if sys.stdin.readline().strip() not in ("y", "Y"):
             print("aborted: not confirmed", file=out)
             return 2
     _write_journal(config, block, identity)

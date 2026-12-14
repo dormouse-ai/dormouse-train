@@ -1,20 +1,11 @@
 """Block-wise 8-bit AdamW (Dettmers et al. 2022), with bitsandbytes when it loads.
 
-AdamW keeps two fp32 moments per parameter: 8 bytes that outlive every step and, at
-1B parameters, 9.2 GB of the device budget. The paper quantises each moment to int8
-in blocks of 2048 with one fp32 absmax per block, so both moments cost 2.00 bytes per
-parameter instead of 8 — a 4x cut, exact for sizes that are a multiple of the block and
-proportionally worse for small tensors, which `state_bytes` reports rather than hides. A
-step dequantises the block, applies the AdamW update, and quantises the new moments back.
-
-WHICH ENGINE. `bitsandbytes.optim.AdamW8bit` is used when the package imports and the
-parameters are on CUDA; its quantisation is a kernel, so it is the fast path. On CPU,
-or when the installed wheel does not cover the card, the torch implementation below
-runs. The trainer journals `optimizer_engine`, so a run never claims the fused path it
-did not get.
-
-EXACTNESS. The fp32 path is unchanged; this module only replaces the moment storage.
-The decode is `code * absmax / 127`, the same symmetric range bitsandbytes uses.
+Each fp32 moment is stored as int8 codes in blocks of 2048 plus one fp32 absmax per
+block: 2.00 bytes per parameter for both moments instead of 8. A step dequantises the
+block, applies the AdamW update, and re-quantises. `bitsandbytes.optim.AdamW8bit` is the
+CUDA fast path when it imports; the torch implementation below is the CPU and fallback
+arm, and the trainer journals which engine ran. The fp32 path is unchanged: the decode
+is `code * absmax / 127`, the same symmetric range bitsandbytes uses.
 """
 
 from __future__ import annotations
@@ -58,17 +49,11 @@ def _padded(flat: torch.Tensor, block: int) -> torch.Tensor:
 
 
 def stochastic_round_bf16_(dest: torch.Tensor, src: torch.Tensor) -> None:
-    """Write the fp32 `src` into the bf16 `dest` with stochastic rounding.
+    """Write fp32 `src` into bf16 `dest` with stochastic rounding.
 
-    A bf16 master weight cannot take a 1e-5 Adam update: the step is a fraction of one
-    ulp, and round-to-nearest drops most of them, so the shadow freezes while the loss
-    says it is training (measured: 9.53 -> 9.33 in 200 steps at lr 1e-5, against
-    fp32's 9.51 -> 6.38). Stochastic rounding picks the neighbouring grid point with
-    probability equal to the residual, so the expected update is the fp32 one.
-
-    The grid step is the low 16 mantissa bits of the fp32 bit pattern: bf16 keeps the
-    top 16. `low` is the residual in those units, so one 16-bit uniform draw per
-    element decides. Values are sign-magnitude, so `base` truncates toward zero and
+    A 1e-5 Adam update is a fraction of one bf16 ulp, so round-to-nearest freezes the
+    shadow. The grid step is the low 16 mantissa bits; `low` is the residual in those
+    units, and values are sign-magnitude so `base` truncates toward zero and
     `base + 0x10000` is the next magnitude away from zero.
     """
     bits = src.view(torch.int32)
@@ -92,12 +77,7 @@ def _flat(view: torch.Tensor) -> torch.Tensor:
 
 
 def _init_state(state: dict[str, Any], param: nn.Parameter, block: int) -> None:
-    """Allocate a parameter's zero moments, block-padded, at power-on.
-
-    The codes are a whole number of blocks because that is the shape `quantize` returns;
-    allocating the unpadded size here would make the first step grow them and the flat
-    batched layout would not be block-aligned. The tail is never written.
-    """
+    """Allocate a parameter's zero moments, block-padded (the tail is never written)."""
     size = param.numel()
     padded = size + (-size) % block
     blocks = (size + block - 1) // block
@@ -133,12 +113,7 @@ def state_bytes(optimizer: Optimizer) -> int:
 
 
 class AdamW8Bit(Optimizer):
-    """AdamW whose moments live as int8 blocks instead of fp32 tensors.
-
-    The update is torch's AdamW, decoupled weight decay first; only the storage of
-    `m` and `v` changes. `state_dict` round-trips the codes, the absmax table and the
-    step, which is what makes a checkpoint resume the same trajectory.
-    """
+    """AdamW whose moments live as int8 blocks; `state_dict` round-trips them."""
 
     def __init__(
         self,
@@ -238,11 +213,10 @@ class AdamW8Bit(Optimizer):
     def materialize(self) -> None:
         """Allocate every parameter's zero state without stepping the moments.
 
-        The body-only graph runs its first optimizer step after the capture, when the
-        graph's private pool already holds the step's transients. Allocating 8 bytes per
-        parameter for the two int8 moments in that moment fragmented a 15.5 GiB card
-        into an OOM. Allocating them up front, in one pass, leaves `step=0` and zeros, so
-        the first real step's bias correction and values are unchanged.
+        The body-only graph's first optimizer step runs after capture, when the graph's
+        private pool holds the step's transients; allocating the int8 moments there
+        fragmented a 15.5 GiB card into an OOM. Step 0 with zeros leaves the first real
+        step's bias correction and values unchanged.
         """
         for group in self.param_groups:
             block = int(group["block_size"])
@@ -342,11 +316,7 @@ class AdamW8Bit(Optimizer):
 
     @torch.no_grad()
     def _scalars(self) -> None:
-        """Allocate the replayable scalars once: three fp32 per group, one seed, step index.
-
-        Rebuilt only when the param-group count changes. All buffers live
-        on the parameter device from the start; no pinned host staging.
-        """
+        """Allocate the replayable scalars once: three fp32 per group, one seed, step index."""
         rows = len(self.param_groups)
         if self._coeff is not None and self._coeff.shape[0] == rows:
             return
@@ -365,20 +335,13 @@ class AdamW8Bit(Optimizer):
         """Write the coefficients a replay reads for step `k`.
 
         `[value, sqrt_bias2, keep]` is `-lr / (1 - beta1**k)`, `(1 - beta2**k) ** 0.5`
-        and `1 - lr * decay`, all computed in double and rounded to fp32 once. They live
-        in device memory rather than in kernel arguments because a captured graph bakes
-        its arguments in: the host calls this before a replay and the replay sees the
-        new step. The rounding seed moves with `k` for the same reason.
-
-        No host-to-device copy: the step index is written by scalar fill
-        into a device-resident fp64 buffer and the coefficients are
-        computed on device from it, with host hyper-parameters as launch
-        immediates. The old pinned staging copy was blocking on purpose
-        (an async copy could still read the buffer when the next `prepare`
-        overwrote it); computing on device removes the copy and the hazard
-        together. On CPU the fp64 pow is the same libm call the host
-        version made, so the fp32 coefficients are bitwise the old ones;
-        on CUDA the double pow can differ by an ulp before fp32 rounding.
+        and `1 - lr * decay`, in double then rounded to fp32 once. They live in device
+        memory because a captured graph bakes its arguments in: the host calls this
+        before a replay and the replay sees the new step; the rounding seed moves with
+        `k` for the same reason. The step index is a device fp64 scalar fill and the
+        coefficients are computed on device, so there is no host-to-device copy and no
+        overwrite hazard. On CPU the fp64 pow is the same libm call, so the fp32
+        coefficients are bitwise the host version's; on CUDA it can differ by an ulp.
         """
         if k <= 0:
             raise ValueError(f"prepare(k={k}): bias correction needs a step k >= 1")
@@ -411,9 +374,8 @@ class AdamW8Bit(Optimizer):
     def _launch_fused(self) -> None:
         """One Triton launch per parameter, reading the scalars `prepare` wrote.
 
-        This is the capturable unit: it makes no host write and allocates nothing, so a
-        graph that records it replays the same buffers. `prepare` stays outside the
-        capture, the way `set_lr` does for the body graph.
+        This is the capturable unit: no host write, no allocation, so a graph that
+        records it replays the same buffers. `prepare` stays outside the capture.
         """
         from .eightbit_triton import launch
 
@@ -444,10 +406,9 @@ class AdamW8Bit(Optimizer):
     def _step_fused(self) -> None:
         """Advance every parameter by one Triton kernel each.
 
-        A group's three coefficients are one buffer, so every parameter in the step must
-        share a bias correction. A parameter that missed a step would need its own, and
-        the per-parameter arm handles that case; a normal step has one count for all of
-        them.
+        A group's three coefficients are one buffer, so every parameter must share a
+        bias correction; a parameter that missed a step falls back to the per-parameter
+        arm, which keeps its own count.
         """
         steps: set[int] = set()
         for group in self.param_groups:
@@ -499,11 +460,10 @@ def _bnb(params: list[nn.Parameter], lr: float) -> Optimizer | None:
 
 
 def build_8bit(model: nn.Module, config: Config) -> Optimizer:
-    """Build the same AdamW that `build_optimizer` builds, with 8-bit moments.
+    """Build the same AdamW `build_optimizer` builds, with 8-bit moments.
 
-    The arm is meant to be a drop-in for AdamW, so the betas and the decay partition come
-    from the same two definitions; a different beta2 or a decayed token table would make the
-    comparison measure the recipe rather than the quantisation.
+    Betas and the decay partition come from the same definitions, so the comparison
+    measures the quantisation and not the recipe.
     """
     from .adana import decay_groups
 

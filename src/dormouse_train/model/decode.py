@@ -196,25 +196,7 @@ class DecodeSession:
             or getattr(model, "checkpoint_id", None)
             or getattr(model, "checkpoint_path", None)
         )
-        if config.loop_form != "residual":
-            raise LoudError("residual loop only", f"loop_form={config.loop_form!r}")
         self.passes = int(config.loop_passes)
-        if config.mod or config.mor or config.pass_attention or config.loop_pass_mix:
-            raise LoudError(
-                "decode does not route: mod/mor/pass_attention/pass_mix",
-                "captured step cannot replay it",
-            )
-        if getattr(config, "loop_streams", 1) > 1:
-            raise LoudError(
-                "decode: one KDA state per pass, loop_streams=2 needs both",
-                "mirror run_dual into _step",
-            )
-        if getattr(config, "loop_depth_cascade", False) or getattr(
-            config, "cascade_entropy_threshold", 0.0
-        ):
-            raise LoudError(
-                "decode runs run_loop; cascade shortens it", "mirror cascade into _step first"
-            )
         self.max_seq, self.batch = int(max_seq or config.seq_len), int(batch)
         if self.batch < 1:
             raise LoudError(f"decode batch={batch} has no sequence", "use batch >= 1")
@@ -234,7 +216,6 @@ class DecodeSession:
         self.keys = torch.arange(self.max_seq, device=device)
         self.mask = torch.zeros(1, 1, 1, self.max_seq, device=device)
         self.graph: torch.cuda.CUDAGraph | None = None
-        self.every = max(int(config.loop_gqa_every), 1)
         self.logits: torch.Tensor | None = None
         # KDA chunk: whole tiles prefill as one forward, the tail steps.
         self.tile = next(
@@ -332,8 +313,6 @@ class DecodeSession:
             beta = gates.score(h, index - 1).clamp(GATE_FLOOR, 1.0)
             inner = h
             for block, st in zip(model.blocks, self.states[index], strict=True):
-                if self.every > 1 and block.is_gqa and (index - 1) % self.every:
-                    continue
                 inner = self._block_any(block, inner, st)
             h = fused.residual_scale(h, inner - h, beta)
         return h
@@ -375,11 +354,6 @@ class DecodeSession:
 
     @torch.no_grad()
     def prefill(self, ids: torch.Tensor) -> torch.Tensor:
-        if self.passes > 1 and getattr(self.model, "scratch", None) is not None:
-            raise LoudError(
-                "incremental decode cannot carry scratchpad state over multiple passes",
-                "use loop_passes=1 or the full forward",
-            )
         seq = self._validate_prompt(ids)
         self._zero_states()
         head = (seq // self.tile) * self.tile
@@ -480,8 +454,6 @@ class DecodeSession:
         # Return shape: a miss is full-sequence logits, a hit is suffix-only.
         if self.batch != 1 or ids.shape[0] != 1:
             raise LoudError("the prefix cache carries one sequence", "decode it at batch 1")
-        if getattr(self.model, "scratch", None) is not None:
-            raise LoudError("prefix cache cannot carry scratchpad state", "serve it uncached")
         if cache.block % self.tile:
             raise LoudError(
                 f"prefix block {cache.block} does not tile chunk {self.tile}",

@@ -120,7 +120,7 @@ def test_packed_weight_matches_split_weights_and_packed_grads() -> None:
     torch.manual_seed(5)
     x = torch.randn(6, 5)
     packed = torch.randn(14, 5, requires_grad=True)
-    out = fused.glu_packed(x, packed, tile=3)
+    out = fused.glu_gate_up(x, packed[:7], packed[7:], tile=3)
     out.square().sum().backward()
 
     ax = x.clone().requires_grad_(True)
@@ -197,17 +197,16 @@ def test_packed_off_mode_runs_the_materialising_reference() -> None:
     x = torch.randn(4, 16)
     packed = torch.randn(48, 16)
     counters = Counters()
-    got = fused.glu_packed(x, packed, counters)
+    got = fused.glu_gate_up(x, packed[:24], packed[24:], counters)
     want = F.silu(x @ packed[:24].t()) * (x @ packed[24:].t())
     assert torch.allclose(got, want, atol=FP32_ATOL, rtol=FP32_RTOL)
     assert counters.counts[fused.EAGER_COUNTER] == 4 * 24
     assert fused.GLU_PACKED_FWD not in counters.counts
 
 
-def test_packed_refuses_odd_packed_rows() -> None:
-    fused.set_fused(False)
-    with pytest.raises(LoudError, match="even row count"):
-        fused.glu_packed(torch.randn(3, 5), torch.randn(7, 5))
+def test_packed_refuses_mismatched_split_rows() -> None:
+    with pytest.raises(LoudError, match="matching 2-D"):
+        fused.glu_gate_up(torch.randn(3, 5), torch.randn(4, 5), torch.randn(3, 5))
 
 
 def test_packed_refuses_mismatched_and_bad_shapes() -> None:

@@ -15,11 +15,8 @@ from dormouse_train.config_load import load_config
 
 __all__ = ["main"]
 
-#: Heavy imports stay inside the handlers that need them: importing this
-#: module (every command, `--help` included) must not pull torch. Only
-#: `train`/`eval`/`smoke`/`preflight` pay for it, when they run. The names
-#: below stay reachable as module attributes (PEP 562), so existing
-#: `cli.SFTBin`-style access keeps working without the import-time cost.
+#: Heavy imports stay inside the handlers that need them: importing this module (every
+#: command, `--help` included) must not pull torch. PEP 562 keeps `cli.SFTBin` working.
 _LAZY: dict[str, str] = {
     "torch": "torch",
     "TokenBin": "dormouse_train.data.bin",
@@ -54,8 +51,7 @@ def _default_device() -> str:
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
-#: Optional heavy dependencies a handler may need; a missing one is a
-#: refusal with a way out, not a raw import traceback.
+#: Optional heavy dependencies a handler may need; a missing one is a refusal with a way out.
 _KNOWN_OPTIONAL = frozenset({"torch", "fla", "bitsandbytes", "triton", "dormouse_kernels"})
 
 
@@ -67,11 +63,16 @@ def _device_or_none(value: str) -> str | None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="dormouse-train")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("plan", "smoke", "doctor"):
+
+    def add(name: str, *, config: bool = True) -> argparse.ArgumentParser:
         command = commands.add_parser(name)
-        command.add_argument("--config", type=Path, required=True)
-    confirm = commands.add_parser("preflight")
-    confirm.add_argument("--config", type=Path, required=True)
+        if config:
+            command.add_argument("--config", type=Path, required=True)
+        return command
+
+    for name in ("plan", "smoke", "doctor"):
+        add(name)
+    confirm = add("preflight")
     confirm.add_argument(
         "--yes", action="store_true", help="skip the prompt; the block still prints and journals"
     )
@@ -80,8 +81,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="proceed on a dirty tree; the dirty list is journalled with the block",
     )
-    train = commands.add_parser("train")
-    train.add_argument("--config", type=Path, required=True)
+    train = add("train")
     train.add_argument("--steps", type=int, default=None, help="absolute step budget")
     train.add_argument("--resume", action="store_true", help="continue from ckpt.pt")
     train.add_argument(
@@ -96,11 +96,10 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="accept a checkpoint from a different source tree; journalled at start",
     )
-    health = commands.add_parser("health")
+    health = add("health", config=False)
     health.add_argument("--dir", type=Path, required=True, help="a run directory")
     health.add_argument("--max-age", type=float, default=900.0, help="seconds without a step")
-    evaluate = commands.add_parser("eval")
-    evaluate.add_argument("--config", type=Path, required=True)
+    evaluate = add("eval")
     evaluate.add_argument("--checkpoint", type=Path, default=None)
     evaluate.add_argument("--device", type=_device_or_none, default=None)
     evaluate.add_argument(
@@ -111,10 +110,10 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-# Return annotated Any, not TokenBin | SFTBin: those names are lazy imports,
-# and `get_type_hints` would raise NameError until a lazy access caches them.
+# Return annotated Any, not TokenBin | SFTBin: those names are lazy imports, and
+# `get_type_hints` would raise NameError until a lazy access caches them.
 def heldout_loader(config: Config) -> Any:
-    """Return the held-out loader that matches the run's training denominator.
+    """The held-out loader matching the run's denominator: SFT reads its own masked stream.
 
     The trainer scores an SFT run by its assistant-only loss (`model.loss(..., mask=)`),
     so eval must read the same loader or its BPB is not the number `run.jsonl` holds.
@@ -135,18 +134,16 @@ def _doctor(config: Config) -> int:
     failures = 0
     for label, path in (("train", config.data.train), ("heldout", config.data.heldout)):
         manifest = check_manifest(path, tokenizer=config.data.tokenizer)
-        verdict = "ok" if manifest.ok else "BAD"
         print(
-            f"{label}: manifest {verdict} tokens={manifest.actual_tokens} "
-            f"declared={manifest.tokens}"
+            f"{label}: manifest {'ok' if manifest.ok else 'BAD'} "
+            f"tokens={manifest.actual_tokens} declared={manifest.tokens}"
         )
         for violation in manifest.violations:
             print(f"{label}: manifest: {violation}")
         failures += len(manifest.violations)
         eos = check_eos(path)
-        verdict = "ok" if eos.ok else "BAD"
         print(
-            f"{label}: eos {verdict} eos={eos.eos}/{eos.tokens} "
+            f"{label}: eos {'ok' if eos.ok else 'BAD'} eos={eos.eos}/{eos.tokens} "
             f"share={eos.share:.4%} max_gap={eos.max_gap}"
         )
         for violation in eos.violations:
@@ -170,29 +167,26 @@ def _evaluate(
     model = DormouseModel(config.model).to(device)
     try:
         model.load_state_dict(load(checkpoint, allow_code_drift=allow_code_drift).model)
-        model.checkpoint_id = str(checkpoint)  # type: ignore[assignment]
+        model.checkpoint_id = str(checkpoint)
     except RuntimeError as exc:
         raise LoudError(
             f"checkpoint {checkpoint} does not fit this model: {exc}",
             "the checkpoint was trained with a different model config",
         ) from exc
     tokens = heldout_loader(config)
+    batches, batch, seq_len = config.train.eval_batches, config.train.batch, config.model.seq_len
     loss = heldout_loss(
         model,
         tokens,
-        batches=config.train.eval_batches,
-        batch=config.train.batch,
-        seq_len=config.model.seq_len,
+        batches=batches,
+        batch=batch,
+        seq_len=seq_len,
         seed=config.train.seed,
         device=device,
     )
     value = bpb(
         loss,
-        tokens.eval_bytes_per_token(
-            batches=config.train.eval_batches,
-            batch=config.train.batch,
-            seq_len=config.model.seq_len,
-        )
+        tokens.eval_bytes_per_token(batches=batches, batch=batch, seq_len=seq_len)
         if isinstance(tokens, SFTBin)
         else heldout_bytes_per_token(config.data.heldout, config.train.bytes_per_token),
     )
@@ -209,10 +203,10 @@ def _dispatch(args: argparse.Namespace) -> int:
             f"step {report.step} | {report.age_s:.0f}s since the last step | "
             f"{report.tokens:,} tokens | checkpoint {report.checkpoint_step}"
         )
-        if not report.ok:
-            print(f"stale: no step for {report.age_s:.0f}s (limit {report.stale_after:.0f}s)")
-            return 1
-        return 0
+        if report.ok:
+            return 0
+        print(f"stale: no step for {report.age_s:.0f}s (limit {report.stale_after:.0f}s)")
+        return 1
     if args.command == "preflight":
         from dormouse_train.preflight import preflight
 
@@ -226,8 +220,9 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "smoke":
         from dormouse_train.data.bin import TokenBin
 
-        tokens = TokenBin(config.data.train, config.data.dtype)
-        x, y = tokens.batch(0, config.train.batch, config.model.seq_len, config.train.seed)
+        x, y = TokenBin(config.data.train, config.data.dtype).batch(
+            0, config.train.batch, config.model.seq_len, config.train.seed
+        )
         print(f"x: shape={tuple(x.shape)} dtype={x.dtype}")
         print(f"y: shape={tuple(y.shape)} dtype={y.dtype}")
         return 0
@@ -248,10 +243,9 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     from dormouse_train.train.checkpoint import FILENAME
 
-    checkpoint = args.checkpoint or config.train.out / FILENAME
     _evaluate(
         config,
-        checkpoint,
+        args.checkpoint or config.train.out / FILENAME,
         torch.device(args.device or _default_device()),
         allow_code_drift=args.allow_code_drift,
     )

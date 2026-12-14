@@ -68,9 +68,6 @@ def test_the_production_config_names_every_measured_mechanism() -> None:
     # reaches an input-independent fixed point after two, so production runs one residual
     # pass. The counter evidence is in `research/LOOP-CLOSED.md`.
     assert config.model.loop_passes == 1
-    assert config.model.loop_form == "residual"
-    assert config.model.loop_loss_weight == 0.0
-    assert config.model.loop_pure_norm is True
 
 
 def test_the_built_model_has_ternary_weights_and_the_pure_norm() -> None:
@@ -82,9 +79,7 @@ def test_the_built_model_has_ternary_weights_and_the_pure_norm() -> None:
     )
     assert model.loop_passes == 1
     assert model.loop_end - model.loop_start == model.config.layers
-    assert model.config.loop_pure_norm is True
-    #: Every block application starts from an RMSNorm; that is the norm between the
-    #: looped applications, and the pure map adds `model.norm` after each pass too.
+    #: Every block application starts from an RMSNorm.
     assert all(isinstance(block.norm1, RMSNorm) for block in model.blocks)
     assert all(isinstance(block.norm2, RMSNorm) for block in model.blocks)
 
@@ -98,9 +93,7 @@ def test_the_built_model_requests_the_full_loop_four_bit_store() -> None:
     """
     config, _trainer, model, _clip, _average = _built()
     assert model._store_mode() == "fp4"
-    multi = dataclasses.replace(
-        config.model, loop_passes=6, loop_form="residual", loop_loss_weight=0.5
-    )
+    multi = dataclasses.replace(config.model, loop_passes=6)
     other = Trainer(
         dataclasses.replace(config, model=multi),
         steps=2,
@@ -140,9 +133,7 @@ def test_the_four_bit_segment_reports_its_counter() -> None:
     config, _trainer, _model, _clip, _average = _built()
     multi = dataclasses.replace(
         config,
-        model=dataclasses.replace(
-            config.model, loop_passes=6, loop_form="residual", loop_loss_weight=0.0
-        ),
+        model=dataclasses.replace(config.model, loop_passes=6),
     )
     built, _optimizer, _clip2, _average2, _engine = Trainer(multi, steps=2, device="cpu").build(2)
     assert built._full_loop_requested() is True, (

@@ -1,15 +1,23 @@
-"""The addressed FFN: row shards stay separate, gradients reach only gathered rows."""
+"""The addressed FFN: row shards stay separate, gradients reach only gathered rows.
+
+Ported out of the engine suite with the mechanism. The harness builds `MemoryFFN`
+directly; the two checks that used to go through `Block` are kept by swapping the
+addressed FFN into a dense block's `mlp` slot, which is exactly the interface the
+branch had to honour.
+"""
 
 from __future__ import annotations
 
+import pytest
 import torch
+from dormouse_core.errors import LoudError
+from dormouse_sandbox.memory_ffn import MemoryFFN, usage_stats
 
 from dormouse_train.config import ModelConfig
-from dormouse_train.model.block import Block, SwiGLU
-from dormouse_train.model.memory_ffn import MemoryFFN, usage_stats
+from dormouse_train.model.block import Block
 
 
-def _config(rows: int, *, shards: int = 4, act_before: bool = False) -> ModelConfig:
+def _config() -> ModelConfig:
     return ModelConfig(
         layers=2,
         d_model=8,
@@ -20,9 +28,6 @@ def _config(rows: int, *, shards: int = 4, act_before: bool = False) -> ModelCon
         vocab=32,
         seq_len=8,
         weight_qat="none",
-        memory_ffn_rows=rows,
-        memory_ffn_shards=shards,
-        memory_ffn_act_before=act_before,
     )
 
 
@@ -75,15 +80,16 @@ def test_act_before_changes_the_mix() -> None:
     assert not torch.allclose(after(x), before(x))
 
 
-def test_rows_zero_builds_the_dense_ffn() -> None:
-    """`memory_ffn_rows = 0` is the control arm, not an empty table."""
-    block = Block(_config(0))
-    assert isinstance(block.mlp, SwiGLU)
+def test_rows_zero_is_refused_not_an_empty_table() -> None:
+    """`memory_ffn_rows = 0` used to mean the dense control arm; the mechanism refuses it."""
+    with pytest.raises(LoudError, match="empty table"):
+        MemoryFFN(8, 4, rows=0, shards=1)
 
 
 def test_block_runs_with_the_addressed_ffn() -> None:
     """The replacement keeps the block's interface, including the second loop pass."""
-    block = Block(_config(32))
+    block = Block(_config())
+    block.mlp = MemoryFFN(8, 4, rows=32, shards=4)
     x = torch.randn(1, 8, 8)
     out, state = block.run(x)
     assert out.shape == x.shape

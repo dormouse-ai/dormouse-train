@@ -1,24 +1,11 @@
 """EGGROLL: low-rank evolution strategies that never build a graph.
 
-THE UPDATE. For an isotropic draw `E` and a scalar reward `f`,
-
-    grad = (1 / sigma) * E[E * f(M + sigma E)]
-    M <- M + alpha * (1 / N) sum_i E_i f_i
-
-so the model only has to run forward. `f` is any scalar plan: a verifier score, a
-rule reward, minus a held-out loss. There is no backward, no optimizer state and no
-fp32 master copy beyond the shadow the model already holds.
-
-LOW RANK, NOT LOW INFORMATION. `E_i = (1/sqrt(r)) A_i B_i^T` with `A_i [m, r]` and
-`B_i [n, r]`. The per-entry variance is still one, so the estimate is the full-shape
-ES estimate at `(m + n) r` storage. The factors are regenerated from
-`(seed, step, member, parameter)` in the second pass, which is why the population is
-never held in memory.
-
-FORWARD-ONLY IS ENFORCED, NOT PROMISED. Every evaluation runs under `torch.no_grad`,
-parameters are restored from one clone between members, and `p.grad` is left exactly
-as it was. A ternary forward reads its codes from the perturbed shadow, so the same
-call trains a ternary model as the deployment kernel sees it.
+For an isotropic draw `E` and scalar reward `f`, `grad = E[E * f(M + sigma E)] / sigma`
+and `M <- M + alpha * grad`: only a forward pass is needed. `E_i = A_i B_i^T / sqrt(r)`
+keeps per-entry variance one at `(m + n) r` storage, and the factors are regenerated from
+`(seed, step, member, parameter)` so the population is never held in memory. Every
+evaluation runs under `torch.no_grad`, parameters are restored from one clone between
+members, and `p.grad` is left exactly as it was.
 """
 
 from __future__ import annotations
@@ -180,9 +167,9 @@ class EGGROLL:
 def ternary_flip_fraction(shadow: torch.Tensor, delta: torch.Tensor) -> float:
     """Return the fraction of ternary codes `delta` would change.
 
-    The boundary moves too: `quant` recomputes `mean|w|` from the perturbed shadow.
-    A tiny delta is the point, so a caller tuning `sigma` can check that most codes
-    survive rather than turning ES into a genetic search over codes.
+    The boundary moves too: `quant` recomputes `mean|w|` from the perturbed shadow. A
+    caller tuning `sigma` can check that most codes survive rather than turning ES into
+    a genetic search over codes.
     """
     if shadow.shape != delta.shape:
         raise ValueError(

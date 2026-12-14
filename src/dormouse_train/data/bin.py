@@ -1,13 +1,5 @@
-"""Flat token streams: memmap in, deterministic `(seed, step)` windows out.
+"""Flat token streams: headerless native-order ids, deterministic `(seed, step)` windows."""
 
-Layout: headerless native-order `uint16` ids, one file per split (nanoGPT
-`train.bin` pattern). A batch is a pure function of `(seed, step)`; the pinned
-pipeline lands later behind `prefetch`/`window_starts`, identity unchanged.
-"""
-
-from __future__ import annotations
-
-import contextlib
 import os
 import threading
 from pathlib import Path
@@ -33,10 +25,8 @@ def _span(batch_size: int, seq_len: int) -> int:
 
 
 def _shifted(buf: np.ndarray, starts: np.ndarray, need: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Copy windows at `starts` (contiguous slices); return int64 `(x, y)`, `y` shifted one left."""
-    out = np.empty((starts.size, need), dtype=np.int64)
-    for row, start in enumerate(starts.tolist()):
-        out[row] = buf[start : start + need]
+    """Copy windows at `starts`; return int64 `(x, y)` with `y` shifted one left."""
+    out = np.stack([buf[start : start + need] for start in starts.tolist()]).astype(np.int64)
     window = torch.from_numpy(out)
     return window[:, :-1], window[:, 1:]
 
@@ -51,42 +41,29 @@ class TokenBin:
         self.dtype = np.dtype(dtype)
         self._buf = np.memmap(self.path, dtype=self.dtype, mode="r")
         self._prefetch_pool: list[threading.Thread] = []
-        self._memo: tuple[tuple[int, int, int, int], np.ndarray] | None = None
 
     @property
     def tokens(self) -> np.ndarray:
-        """The read-only array, for loaders that derive a mask from the ids."""
         return self._buf
 
     def __len__(self) -> int:
-        """How many tokens the file holds."""
         return int(self._buf.size)
 
     def _starts(self, step: int, batch_size: int, seq_len: int, seed: int) -> np.ndarray:
         """Raw `default_rng([seed, step])` starts; callers validate bounds first."""
-        rng = np.random.default_rng([seed, step])
-        return rng.integers(0, len(self) - seq_len, size=batch_size)
+        return np.random.default_rng([seed, step]).integers(0, len(self) - seq_len, size=batch_size)
 
     def window_starts(self, step: int, batch_size: int, seq_len: int, seed: int) -> np.ndarray:
-        """Validated starts for `(seed, step)` — the prebuilt-index hook (R4 DESIGN).
-
-        A future epoch prebuild caches these on GPU; today drawn per call here.
-        """
-        if step < 0:
-            raise _Refusal(f"step must be >= 0, got {step}", "pass a non-negative step")
-        if seed < 0:
-            raise _Refusal(f"seed must be >= 0, got {seed}", "pass a non-negative seed")
+        """Validated starts for `(seed, step)` - the prebuilt-index hook (R4 DESIGN)."""
+        for name, value in (("step", step), ("seed", seed)):
+            if value < 0:
+                raise _Refusal(f"{name} must be >= 0, got {value}", f"pass a non-negative {name}")
         need = _span(batch_size, seq_len)
         if len(self) < need:
             raise _Refusal(
                 f"file holds {len(self)} tokens, a window needs {need}", "shorten seq_len"
             )
-        key = (seed, step, batch_size, seq_len)  # file/len fixed per instance
-        if self._memo is not None and self._memo[0] == key:
-            return self._memo[1].copy()  # prefetch(k+1) then batch(k+1): skip the second RNG draw
-        starts = self._starts(step, batch_size, seq_len, seed)
-        self._memo = (key, starts)
-        return starts.copy()
+        return self._starts(step, batch_size, seq_len, seed)
 
     def prefetch(self, step: int, batch_size: int, seq_len: int, seed: int) -> None:
         """Advise the kernel to read step's windows now (daemon thread, non-blocking).
@@ -106,26 +83,21 @@ class TokenBin:
             ) from exc
         itemsize = int(self.dtype.itemsize)
         span = (seq_len + 1) * itemsize
+
+        def run() -> None:
+            try:
+                for start in starts.tolist():  # starts are bounded: offset + span <= file size
+                    advise(fd, int(start) * itemsize, span, os.POSIX_FADV_WILLNEED)
+            finally:
+                os.close(fd)
+
         try:
-            size = self.path.stat().st_size
-
-            def run() -> None:
-                try:
-                    for start in starts.tolist():
-                        offset = int(start) * itemsize
-                        if offset < size:
-                            advise(fd, offset, min(span, size - offset), os.POSIX_FADV_WILLNEED)
-                finally:
-                    os.close(fd)
-
             thread = threading.Thread(target=run, daemon=True, name="tokenbin-prefetch")
+            thread.start()
             self._prefetch_pool = [t for t in self._prefetch_pool if t.is_alive()]
             self._prefetch_pool.append(thread)
-            thread.start()
-        except (OSError, RuntimeError) as exc:
-            with contextlib.suppress(OSError):
-                os.close(fd)
-            self._prefetch_pool = [t for t in self._prefetch_pool if t.is_alive()]
+        except RuntimeError as exc:
+            os.close(fd)
             raise _Refusal(
                 f"cannot prefetch {self.path}: {exc}",
                 "check the token file is present and readable",
@@ -134,7 +106,7 @@ class TokenBin:
     def batch(
         self, step: int, batch_size: int, seq_len: int, seed: int
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return `(x, y)` `[batch_size, seq_len]` int64; `y` is `x` shifted one left."""
+        """`(x, y)` `[batch_size, seq_len]` int64; `y` is `x` shifted one left."""
         starts = self.window_starts(step, batch_size, seq_len, seed)
         return _shifted(self._buf, starts, seq_len + 1)
 

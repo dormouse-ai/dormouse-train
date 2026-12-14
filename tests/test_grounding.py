@@ -13,7 +13,6 @@ from dormouse_train.data.grounding import (
     grounded,
     is_refusal,
     parse,
-    refusal,
 )
 
 
@@ -41,13 +40,13 @@ def test_surrounding_whitespace_is_stripped_on_both_sides() -> None:
 
 
 def test_the_refusal_is_the_one_fixed_spelling() -> None:
-    text = refusal()
-    assert text == REFUSAL
-    assert is_refusal(text)
+    assert is_refusal(REFUSAL)
     assert is_refusal(f"  {REFUSAL}\n")
-    assert parse(text).refused is True
-    assert parse(text).answer == ""
-    assert parse(text).citations == ()
+    assert not is_refusal("an answer")
+    turn = parse(REFUSAL)
+    assert turn.refused is True
+    assert turn.answer == ""
+    assert turn.citations == ()
 
 
 def test_a_grounded_turn_is_not_a_refusal() -> None:

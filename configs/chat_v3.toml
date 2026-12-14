@@ -4,18 +4,9 @@
 # The second pass shares parameters, so capacity per parameter is what grows.
 [model]
 embed_rank = 128
-loop_no_skip = false
-loop_form = "residual"
 hi_precision_blocks = 1
-loop_loss_late_boost = 0.0
-loop_stagger = false
 loop_scan = false
-loop_gqa_every = 2
 loop_scan_halo = 32
-loop_stagger_ramp = 0.3
-loop_agree_stop = 0.995
-loop_loss_weight = 0.5
-loop_spectral = 0.9
 delta_experts = 32
 delta_rank = 32
 #: TSCT product phase: ternary weights from a dense start, FFN factorised to rank 256.
@@ -36,7 +27,6 @@ kda_chunk = 64
 loop_passes = 8
 loop_start_frac = 0.0
 loop_end_frac = 1.0
-loop_log_pass_loss = false
 
 [data]
 train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/train.bin"

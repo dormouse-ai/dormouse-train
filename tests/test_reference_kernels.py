@@ -23,7 +23,6 @@ from dormouse_train.model.decode import DecodeSession
 from dormouse_train.model.gqa import ROPE_BASE
 from dormouse_train.model.lowbit import E2M1_LEVELS
 from dormouse_train.model.lowbit_mm import quantise
-from dormouse_train.model.pyramid import KeyPyramid
 
 #: The row tolerances from the verification framework.
 TIGHT = 1e-6
@@ -306,25 +305,6 @@ def test_kv_cache_step_rebuilds_the_full_attention() -> None:
             assert _rel(got[0, 0], want[0]) <= STANDARD
 
 
-# ------------------------------------------------------------------ pyramid
-def _manual_pyramid(keys: torch.Tensor, levels: int, fanout: int) -> KeyPyramid:
-    """Build the levels with a brute-force max so the descent is tested, not `load`."""
-    index = KeyPyramid(levels=levels, fanout=fanout)
-    index._levels = [keys]
-    index._spans = []
-    span = 1
-    for _ in range(levels):
-        if span >= keys.shape[0]:
-            break
-        span *= max(2, fanout)
-        blocks = -(-keys.shape[0] // span)
-        padded = torch.zeros(blocks * span, keys.shape[1], dtype=keys.dtype)
-        padded[: keys.shape[0]] = keys
-        index._levels.append(padded.reshape(blocks, span, keys.shape[1]).amax(dim=1))
-        index._spans.append(span)
-    return index
-
-
 def test_kv_cache_bf16_kda_step_keeps_the_model_dtype() -> None:
     """A bf16 checkpoint must decode a carried KDA state, not raise on the conv."""
     torch.manual_seed(0)
@@ -351,55 +331,3 @@ def test_kv_cache_bf16_kda_step_keeps_the_model_dtype() -> None:
         step = session.step()
         assert step.dtype == torch.bfloat16
         assert torch.isfinite(step).all()
-
-
-def test_pyramid_parent_map_matches_a_brute_force_construction() -> None:
-    """Every coarse key is the coordinate-wise maximum of its own leaf span."""
-    torch.manual_seed(0)
-    keys = torch.rand(16, 4, dtype=torch.float64)
-    index = KeyPyramid.load(keys, levels=3, fanout=2)
-    assert index._spans == [2, 4, 8]
-    for level, span in enumerate(index._spans, start=1):
-        for block in range(index._levels[level].shape[0]):
-            want = keys[block * span : (block + 1) * span].amax(dim=0)
-            assert torch.equal(index._levels[level][block], want)
-
-
-def test_pyramid_eight_leaf_descent_matches_exhaustive() -> None:
-    """8 leaves, fanout 2: the true branch is the fourth-best parent, so a beam drops it."""
-    keys = torch.zeros(8, 2, dtype=torch.float64)
-    keys[0] = torch.tensor([1.0, 1.0])  # score 2.0: the global top leaf
-    keys[2], keys[3] = torch.tensor([1.50, 0.0]), torch.tensor([0.0, 1.50])  # parent 3.0
-    keys[4], keys[5] = torch.tensor([1.60, 0.0]), torch.tensor([0.0, 1.60])  # parent 3.2
-    keys[6], keys[7] = torch.tensor([1.55, 0.0]), torch.tensor([0.0, 1.55])  # parent 3.1
-    query = torch.ones(1, 2, dtype=torch.float64)
-    index = _manual_pyramid(keys, levels=3, fanout=2)
-    scores, positions = index.search(query, top_k=1)
-    exact = query @ keys.T
-    assert int(positions[0, 0]) == int(exact.argmax()) == 0
-    assert _rel(scores[0, 0], exact.max()) <= STANDARD
-
-
-def test_pyramid_sixteen_leaf_fanout_four_matches_exhaustive() -> None:
-    """16 leaves, fanout 4: the leaf stage is exhaustive only if every parent is kept."""
-    torch.manual_seed(0)
-    keys = torch.rand(16, 4, dtype=torch.float64)
-    query = torch.rand(1, 4, dtype=torch.float64)
-    index = KeyPyramid.load(keys, levels=3, fanout=4)
-    scores, positions = index.search(query, top_k=1)
-    exact = query @ keys.T
-    assert int(positions[0, 0]) == int(exact.argmax())
-    assert _rel(scores[0, 0], exact.max()) <= STANDARD
-
-
-def test_pyramid_dense_descent_matches_exhaustive_top1() -> None:
-    """The headline: dense keys, 4096 leaves; every returned top-1 must be the scan's."""
-    torch.manual_seed(0)
-    keys = torch.randn(4096, 64, dtype=torch.float64).abs()
-    query = torch.randn(8, 64, dtype=torch.float64).abs()
-    index = KeyPyramid.load(keys, levels=3, fanout=4)
-    scores, positions = index.search(query, top_k=1)
-    exact_scores = query @ keys.T
-    exact_positions = exact_scores.argmax(dim=-1)
-    assert int((positions[:, 0] == exact_positions).sum()) == query.shape[0]
-    assert _rel(scores[:, 0], exact_scores.max(dim=-1).values) <= STANDARD

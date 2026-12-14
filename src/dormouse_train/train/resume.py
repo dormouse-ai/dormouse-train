@@ -1,10 +1,9 @@
 """Resume: refuse a directory that would be overwritten, then restore its state.
 
-A fresh run must not replace a finished one's journal, and a resume must not continue a
-checkpoint written for a different token stream or a different config: both are silent
-changes of the run under one journal. The identity checks and the load order live here,
-apart from the loop that steps the model. `restore` returns the next step and the
-journal, reopened to drop the steps a crash journaled after its checkpoint.
+A fresh run must not replace a finished one's journal, and a resume must not continue
+a checkpoint written for a different token stream or config: both silently change the
+run under one journal. `restore` returns the next step and the journal, reopened to
+drop the steps a crash journaled after its checkpoint.
 """
 
 from __future__ import annotations
@@ -73,16 +72,11 @@ _RESUME_KEYS = (
     ("model", "c_lat"),
     ("model", "ffn_tsct_rank"),
     ("model", "embed_rank"),
-    #: The loop's contraction and its window. Changing any of them alters what the
-    #: repeated passes compute; a resume that ignored one would train a different
-    #: mechanism under the same journal.
-    ("model", "loop_spectral"),
-    ("model", "loop_anchor"),
+    #: The loop's window and gate curriculum. Changing one alters what the repeated
+    #: passes compute; a resume that ignored one would train a different mechanism
+    #: under the same journal.
     ("model", "loop_start_frac"),
     ("model", "loop_end_frac"),
-    ("model", "loop_no_skip"),
-    ("model", "loop_pure_norm"),
-    ("model", "loop_contract"),
     ("model", "loop_bias_start"),
     ("model", "loop_bias_end"),
     #: Pretraining and SFT read different files with different masks; resuming one as the other
@@ -92,16 +86,9 @@ _RESUME_KEYS = (
     ("data", "train"),
     ("data", "heldout"),
     ("data", "tokenizer"),
-    #: The objective switches: a resume may not turn the pass loss, the scan or the stagger on.
-    ("model", "loop_loss_weight"),
-    ("model", "loop_loss_passes"),
+    #: The objective switches: a resume may not turn the scan on or change the pass count.
     ("model", "loop_scan"),
-    ("model", "loop_stagger"),
-    ("model", "loop_self_distill"),
     ("model", "loop_passes"),
-    ("model", "loop_streams"),
-    ("model", "loop_form"),
-    ("model", "loop_pass_signal"),
     ("model", "weight_qat"),
     #: The arithmetic and the activation store change the function and the memory, not
     #: only the speed; resuming across them would mix two runs under one journal.
@@ -112,29 +99,11 @@ _RESUME_KEYS = (
     ("train", "param_clip_decay"),
     ("train", "weight_average"),
     ("train", "weight_average_start"),
-    #: A slot checkpoint is a different address space; resuming across a change would
-    #: read slots the run never wrote.
-    ("model", "slot_bits"),
-    ("model", "slot_dim"),
-    ("model", "slot_key_dim"),
-    ("model", "slot_corpus_write"),
-    ("model", "slot_copy_weight"),
-    ("model", "slot_copy_sample"),
-    #: The addressed FFN is an address space and a table shape; resuming across a
-    #: change would gather rows the run never trained.
-    ("model", "memory_ffn_rows"),
-    ("model", "memory_ffn_shards"),
-    ("model", "memory_ffn_act_before"),
-    #: The gate and the routed experts change the FFN's shape and what a resume would
-    #: train; a checkpoint may not silently reload into a different FFN.
-    ("model", "memory_ffn_hybrid"),
+    #: The routed experts change the FFN's shape and what a resume would train; a
+    #: checkpoint may not silently reload into a different FFN.
     ("model", "moe_experts"),
     ("model", "moe_topk"),
     ("model", "moe_shared"),
-    #: The merge shortens the block input and changes the mask; a resume across a
-    #: different ratio or window is a different architecture.
-    ("model", "token_merge_ratio"),
-    ("model", "token_merge_window"),
 )
 
 
@@ -161,9 +130,7 @@ def _changed_config(saved: dict[str, Any], config: Config) -> list[str]:
 
 def _draws_randomly(config: Config) -> bool:
     """True when a step reads the process RNG, not only `(seed, step)`."""
-    return config.model.loop_depth_sampling or (
-        config.train.optimizer == "adamw8bit" and config.train.shadow_dtype == "bf16"
-    )
+    return config.train.optimizer == "adamw8bit" and config.train.shadow_dtype == "bf16"
 
 
 def preflight(out: Path, *, resume: bool, init_from: str | Path | None) -> None:

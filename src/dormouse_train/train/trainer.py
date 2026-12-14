@@ -1,18 +1,8 @@
-"""The loop: deterministic batches → step → journal → periodic eval and checkpoint.
+"""The loop: deterministic batches -> step -> journal -> periodic eval and checkpoint.
 
-Every number the run will be judged by lands in `run.jsonl` as one JSON object per
-line: `step` events carry loss, gradient norm, learning rate, seconds per step and
-tokens per second; `eval` events carry held-out loss and BPB. A resumed run appends
-to the same journal, so the record is the run and not a shell transcript.
-
-RESUME MEANS THE SAME BATCHES. `TokenBin` derives a window from `(seed, step)` alone.
-The checkpoint's `step` is the next step to run, so a restart after step 99 asks for
-step 100 and reads exactly the windows the uninterrupted run would have read.
-
-THE COUNTERS CLOSE THE WIRING. `grad_checkpoint=true` enables a mechanism whose only
-proof is that `model._hidden` reported `ckpt_blocks`; if the flag never reached the
-model, the first step raises `MissingReport` instead of quietly training at a third
-of the activation memory.
+The journal is the run record: every judged number lands in `run.jsonl`. Resume
+means the same batches, because `TokenBin` derives a window from `(seed, step)`
+alone. Counters prove each enabled mechanism reported instead of training inert.
 """
 
 from __future__ import annotations
@@ -32,7 +22,6 @@ from ..data.replay import ReplayMix
 from ..data.sft import SFTBin
 from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from ..model import lowbit_mm, quant
-from ..model.block import Block
 from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
@@ -69,10 +58,8 @@ def _graph_optimizer(
     model: DormouseModel, *, lr: float, device: torch.device
 ) -> torch.optim.Optimizer:
     """The captured step's AdamW: eager betas and decay, tensor lr, capturable."""
-    # capturable=True keeps AdamW's step counter in a tensor; `.item()` during
-    # capture synchronises, which capture refuses. The learning rate has to be a
-    # tensor for the same reason: a float is baked into the captured arguments and
-    # would freeze the schedule at capture.
+    # capturable keeps the step counter in a tensor (`.item()` would synchronise
+    # during capture); a tensor lr keeps the schedule live inside the capture.
     return torch.optim.AdamW(
         model.parameters(),
         lr=torch.tensor(lr, device=device),
@@ -83,10 +70,9 @@ def _graph_optimizer(
 
 
 class _RankJournal(Journal):
-    """Rank>0's no-op journal: rank0 owns the canonical `run.jsonl` (WAVE2-DDP B6).
+    """Rank>0's no-op journal: rank0 owns the canonical `run.jsonl`.
 
-    Same write/begin/flush/close surface the loop and the gate already call, so
-    no write site branches on rank; nothing reaches the file from here.
+    Same write/begin/flush/close surface, so no write site branches on rank.
     """
 
     def write(self, kind: str, **fields: Any) -> dict[str, Any]:
@@ -120,8 +106,7 @@ class Trainer:
     ) -> None:
         """Bind one config; `steps` overrides the budget, `resume` continues `ckpt.pt`.
 
-        `init_from` warm-starts the weights from another checkpoint without its
-        optimizer state or step count, which is what pretrain → SFT is.
+        `init_from` warm-starts the weights without optimizer state or step count.
         """
         self.config = config
         #: Resume the weights but rebuild AdamW's moments; see `--reset-optimizer`.
@@ -170,10 +155,7 @@ class Trainer:
         self.heldout_bytes = heldout_bytes_per_token(
             config.data.heldout, config.train.bytes_per_token
         )
-        if device is None:
-            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        else:
-            self.device = torch.device(device)
+        self.device = torch.device(resolved)
         #: The launch shape the step path reads: world=1 is a plain singleton.
         self.topology = (
             topology if topology.world_size > 1 else Topology(1, 0, 0, self.device, "none")
@@ -216,12 +198,7 @@ class Trainer:
     ) -> tuple[
         DormouseModel, torch.optim.Optimizer, PerParamClip | None, WeightAverage | None, str
     ]:
-        """Build the model, optimizer, gradient cap and weight average for this run.
-
-        `run` calls this once; a test can call it without stepping the trainer, which is
-        how the activation test reads the objects that will actually train rather than
-        the config that asked for them.
-        """
+        """Build the model, optimizer, gradient cap and weight average for this run."""
         config = self.config
         #: The arithmetic is a process global the model reads at every projection; set it
         #: before the first forward so the captured step records the branch that runs.
@@ -249,7 +226,6 @@ class Trainer:
         #: The store's cells are fixed addresses a captured replay writes; size them for
         #: one window before any optimizer state or checkpoint touches the model. A packed
         #: window is `pack_docs` documents on the store's batch axis, one seq_len each.
-        model.prepare_keystore(config.train.batch * config.train.pack_docs, config.model.seq_len)
         initial = Path(self.init_from) if self.init_from is not None else config.train.init_from
         if initial is not None:
             warm_start(model, load(initial, allow_code_drift=self.allow_code_drift).model)
@@ -378,23 +354,6 @@ class Trainer:
         refuse_graph_distributed(self.topology.world_size, cuda_graph=config.train.cuda_graph)
         model, optimizer, clip, average, engine = self.build(total)
         initial = self.initial
-        if model.selfcost is not None:
-            #: The file anchor is known before the first step: the quantised artifact is a
-            #: function of the built modules, not of the weights. The memory anchor needs
-            #: one real step, so it is set below.
-            from ..model.bits import buckets_of, file_size_mb, weight_bits_for
-
-            weight_bits = weight_bits_for(config.model.weight_qat)
-            model.selfcost.set_cost(
-                file_mb=file_size_mb(
-                    buckets_of(model),
-                    weight_bits=weight_bits,
-                    factor_bits=config.model.factor_bits,
-                ),
-                reference=True,
-            )
-
-        max_passes = model.loop_passes
         start = 0
         checkpoint_path = out / FILENAME
         preflight(out, resume=self.resume, init_from=self.init_from)
@@ -452,14 +411,6 @@ class Trainer:
             # compiling the step. dynamic=False: batch and window never change.
             model.loss = torch.compile(model.loss, dynamic=False)  # type: ignore[method-assign]
 
-        bound = None
-        if config.model.loop_spectral:
-            from .spectral import SpectrumBound
-
-            bound = SpectrumBound(
-                model.blocks[model.loop_start : model.loop_end],
-                target=config.model.loop_spectral,
-            )
         if config.train.max_file_mb:
             from ..model.bits import buckets_of, file_size_mb, weight_bits_for
 
@@ -477,15 +428,6 @@ class Trainer:
                     "budget; a design that misses the budget is wrong before training starts",
                 )
         counters = wire(config, model, engine=engine, clip=clip, device=self.device)
-        if bound is not None:
-            #: The bound returned a count and nothing read it: a configured mechanism with
-            #: no report is indistinguishable from an inert one. `checked` is the proof it
-            #: ran every step; `scaled` is how far outside the target the weights were.
-            counters.enable(
-                "loop_spectral",
-                counter="spectral_checked",
-                why="every looped matrix is projected inside the bound after every step",
-            )
         #: Identity of the token stream, taken once, journalled and checkpointed. A rebuild in
         #: place keeps the path and changes every window, so a path is not an identity.
         corpus = corpus_stamp(config.data.train)
@@ -519,11 +461,6 @@ class Trainer:
             cuda_graph=config.train.cuda_graph,
             init_from=None if initial is None else str(initial),
             weight_bits_schedule=config.model.weight_bits_schedule or None,
-            #: From the built model, not the config dict: a field the builder ignored
-            #: reads as zero here instead of pretending the run had the mechanism.
-            mtp_tokens=model.mtp_tokens,
-            mtp_mode=model.mtp.mode if model.mtp_tokens else None,
-            mtp_weights=list(model.mtp.normalized) if model.mtp_tokens else None,
         )
         journal.write("code_identity", **identity)
         self.code = {
@@ -599,38 +536,72 @@ class Trainer:
         #: graph path never appends: its result tensors alias the captured
         #: step's static buffers, which the next replay overwrites.
         pending_bad: list[torch.Tensor] = []
+        body = sum(
+            parameter.numel()
+            for name, parameter in model.named_parameters()
+            if name.startswith("blocks")
+        )
+        replay = 2.0 if config.train.grad_checkpoint else 1.0
+
+        def gemm_share(seen: int) -> float:
+            """Projection share: low-bit forward FLOPs over the body's 6 per param-token-pass."""
+            return (
+                round(
+                    lowbit_total.get("flops", 0)
+                    / replay
+                    / (6.0 * body * seen * config.model.loop_factor),
+                    4,
+                )
+                if seen and body
+                else 0.0
+            )
+
+        def quantised(stats: dict[str, int]) -> int:
+            return sum(value for key, value in stats.items() if key.startswith("quantise_"))
+
+        def score() -> float:
+            return heldout_loss(
+                model,
+                heldout_bin,
+                batches=config.train.eval_batches,
+                batch=config.train.batch,
+                seq_len=config.model.seq_len,
+                seed=config.train.seed,
+                device=self.device,
+            )
+
+        def save_now(at: int, *, copy: bool = False) -> Path | None:
+            """The one checkpoint write: rank0 only, journal already flushed."""
+            if not rank0:
+                return None
+            return save(
+                checkpoint_path,
+                model=model,
+                optimizer=optimizer,
+                step=at,
+                config=config,
+                corpus=corpus,
+                code=getattr(self, "code", None),
+                average=(average.state() if average is not None and average.updates else None),
+                clip=(clip.state() if clip is not None else None),
+                rng=rng_state(),
+                #: Env-gated pass-curve copy, written under the save's own lock.
+                copy_to=(
+                    out / f"ckpt_step{at}.pt"
+                    if copy and os.environ.get("DORMOUSE_CKPT_COPY", "")
+                    else None
+                ),
+            )
+
         for step in range(start, total):
             #: Checked before the step's work, not at an eval boundary: a stop that waits
             #: for an eval is a stop whose tool times out, and an operator who then kills
             #: the process loses the run. `stop_at.py` waits fifteen minutes for it.
             if self.stop.set:
                 _journal_call(journal, "flush")
-                saved: Path | None = None
-                if rank0:
-                    saved = save(
-                        checkpoint_path,
-                        model=model,
-                        optimizer=optimizer,
-                        step=step,
-                        config=config,
-                        corpus=corpus,
-                        code=getattr(self, "code", None),
-                        average=(
-                            average.state() if average is not None and average.updates else None
-                        ),
-                        clip=(clip.state() if clip is not None else None),
-                        rng=rng_state(),
-                    )
-                journal.write("stop", step=step, signal=self.stop.name(), saved=bool(saved))
+                saved = save_now(step)
+                journal.write("stop", step=step, signal=self.stop.name(), saved=saved is not None)
                 return
-            if config.model.loop_depth_sampling:
-                #: Every step sees a different budget, so no single pass count is special
-                #: and the model can be stopped early at inference.
-                model.loop_passes = int(
-                    torch.randint(
-                        min(config.model.loop_depth_min, max_passes), max_passes + 1, (1,)
-                    )
-                )
             model.set_loop_progress(step / total)
             step_width: int | None = None
             if schedule:
@@ -694,13 +665,6 @@ class Trainer:
             mask = (
                 None if not masks else (masks[0] if config.train.accum == 1 else torch.stack(masks))
             )
-            slot_before = counters.snapshot() if config.model.slot_bits else {}
-            cascade_before = counters.counts.get("cascade_stopped", 0)
-            cascade_passes_before = counters.counts.get("cascade_passes", 0)
-            cascade_easy_before = counters.counts.get("cascade_windows_easy", 0)
-            if model.keystore is not None:
-                #: One measurement per step, over every token the forward read.
-                model.keystore.reset_gate_stats()
             if graph is not None:
                 result = graph.step(x, y, lr=lr)
             else:
@@ -715,9 +679,6 @@ class Trainer:
                     param_clip=clip,
                     dist=self.grad_sync,
                 )
-            #: FlipOpt reports its own step: the code flips are not visible in loss or
-            #: gradient norm, and a frozen model looks exactly like a converging one.
-            flip_step = optimizer.take_stats() if hasattr(optimizer, "take_stats") else None
             step_lowbit: dict[str, int] = {}
             if graph is None:
                 #: The eager step reports its own forward calls; the graph reports the
@@ -741,33 +702,10 @@ class Trainer:
                             why="the exponential average must take every step after its start",
                         )
                     counters.count("weight_avg_updates")
-            if bound is not None:
-                counters.count("spectral_checked", len(bound.modules) + len(bound.factors))
-                counters.count("spectral_scaled", bound.step())
-            if config.model.slot_corpus_write:
-                #: The write is outside the optimizer: a buffer is filled, no parameter
-                #: or moment is read or written. Arm C needs it before the gate check.
-                assert model.slots is not None
-                model.slots.write(x.to(self.device), model.embed, counters=counters)
             #: No `counters.check()` per step: it runs at eval boundaries
             #: with the loss read below, so a mechanism that never reports
             #: surfaces at the next boundary instead of mid-interval.
-            slot_after = counters.snapshot() if config.model.slot_bits else {}
-            slot_hit = slot_after.get("slot_hit", 0) - slot_before.get("slot_hit", 0)
-            slot_read = slot_after.get("slot_read", 0) - slot_before.get("slot_read", 0)
-            slot_copy = slot_after.get("slot_copy", 0) - slot_before.get("slot_copy", 0)
             step_s = time.perf_counter() - began
-            if (
-                model.selfcost is not None
-                and not model.selfcost.mem_anchored
-                and self.device.type == "cuda"
-            ):
-                #: The first completed step is the reference peak: it includes the
-                #: largest activation, the logits transient and the backward graph.
-                model.selfcost.set_cost(
-                    mem_mb=torch.cuda.max_memory_allocated(self.device) / 2**20,
-                    reference=True,
-                )
             tokens_seen += result.tokens
             done = step + 1
             is_boundary = done % config.train.eval_every == 0 or done == total
@@ -777,54 +715,32 @@ class Trainer:
             #: Off-boundary step records carry null loss/norm by design.
             boundary_loss: float | None = None
             boundary_norm: float | None = None
-            if graph is not None:
-                if is_boundary:
-                    read_values = getattr(graph, "boundary_values", None)
-                    if callable(read_values):
-                        boundary_loss, boundary_norm, nan_delta = read_values()
-                        if nan_delta:
-                            counters.count("nan_guard", nan_delta)
-            elif isinstance(result.loss, torch.Tensor):
+            nan_delta = 0
+            if graph is None and isinstance(result.loss, torch.Tensor):
                 bad_steps = getattr(result, "bad_steps", None)
                 if isinstance(bad_steps, torch.Tensor):
                     pending_bad.append(bad_steps)
-                if is_boundary:
-                    loss_t: Any = result.loss
-                    norm_t: Any = result.grad_norm
-                    if pending_bad:
-                        bad_total = torch.stack(pending_bad).sum()
-                    else:
-                        bad_total = torch.zeros((), device=loss_t.device)
+            if is_boundary:
+                if graph is not None:
+                    read_values = getattr(graph, "boundary_values", None)
+                    if callable(read_values):
+                        boundary_loss, boundary_norm, nan_delta = read_values()
+                elif isinstance(result.loss, torch.Tensor):
+                    bad_total = (
+                        torch.stack(pending_bad).sum()
+                        if pending_bad
+                        else torch.zeros((), device=result.loss.device)
+                    )
                     values = torch.stack(
-                        [loss_t.double(), norm_t.double(), bad_total.double()]
+                        [result.loss.double(), result.grad_norm.double(), bad_total.double()]
                     ).tolist()
                     boundary_loss, boundary_norm = values[0], values[1]
                     nan_delta = round(values[2])
-                    if nan_delta:
-                        counters.count("nan_guard", nan_delta)
                     pending_bad.clear()
+                if nan_delta:
+                    counters.count("nan_guard", nan_delta)
             if is_boundary:
                 counters.check()
-            store_stats = model.keystore.gate_stats() if model.keystore is not None else None
-            store_grad = (
-                float(model.keystore.last_gate_grad)
-                if model.keystore is not None and model.keystore.last_gate_grad is not None
-                else None
-            )
-            selfcost = None
-            if model.selfcost is not None:
-                selfcost = model.selfcost.summary()
-                #: `loss` is the objective the optimiser saw; the task term is what BPB
-                #: measures, and the penalty is the price the gates were charged.
-                selfcost["penalty"] = round(model.selfcost.last_penalty, 6)
-                selfcost["task_loss"] = (
-                    round(boundary_loss - model.selfcost.last_penalty, 6)
-                    if boundary_loss is not None
-                    else None
-                )
-                selfcost["objective"] = (
-                    round(boundary_loss, 6) if boundary_loss is not None else None
-                )
             journal.write(
                 "step",
                 step=step,
@@ -836,45 +752,7 @@ class Trainer:
                 tok_s=round(result.tokens / step_s, 1),
                 tokens=result.tokens,
                 lowbit_calls=step_lowbit.get("calls", 0) or None,
-                lowbit_quantise=sum(
-                    value for key, value in step_lowbit.items() if key.startswith("quantise_")
-                )
-                or None,
-                loop_pass_loss=model.last_pass_losses or None,
-                mtp_losses=model.last_mtp_losses or None,
-                slot_read=slot_read or None,
-                slot_hit=slot_hit or None,
-                slot_copy=slot_copy or None,
-                cascade_stopped=(
-                    counters.counts.get("cascade_stopped", 0) - cascade_before
-                    if config.model.loop_depth_cascade
-                    else None
-                ),
-                cascade_passes=(
-                    counters.counts.get("cascade_passes", 0) - cascade_passes_before
-                    if config.model.cascade_entropy_threshold
-                    else None
-                ),
-                cascade_easy=(
-                    counters.counts.get("cascade_windows_easy", 0) - cascade_easy_before
-                    if config.model.cascade_entropy_threshold
-                    else None
-                ),
-                cascade_entropy=(
-                    round(model.last_cascade_entropy, 4)
-                    if config.model.cascade_entropy_threshold
-                    and model.last_cascade_entropy is not None
-                    else None
-                ),
-                loop_passes=(model.loop_passes if config.model.loop_depth_sampling else None),
-                merge_rate=(
-                    round(model.last_merge_rate, 4) if config.model.token_merge_ratio else None
-                ),
-                flip_flips=(flip_step["flips"] if flip_step is not None else None),
-                flip_reversals=(flip_step["reversals"] if flip_step is not None else None),
-                selfcost=selfcost,
-                keystore=store_stats,
-                keystore_gate_grad=store_grad,
+                lowbit_quantise=quantised(step_lowbit) or None,
             )
             if gate is not None and done % config.train.gate_every == 0:
                 gate.check(done, journal)
@@ -890,21 +768,7 @@ class Trainer:
                     #: the card, so it is deliberately not called here.
                     del graph
                     graph = None
-                if config.model.loop_depth_sampling:
-                    #: Eval reports the full budget, not the last step's sampled depth.
-                    model.loop_passes = max_passes
-                if model.keystore is not None:
-                    model.keystore.reset_gate_stats()
-                loss = heldout_loss(
-                    model,
-                    heldout_bin,
-                    batches=config.train.eval_batches,
-                    batch=config.train.batch,
-                    seq_len=config.model.seq_len,
-                    seed=config.train.seed,
-                    device=self.device,
-                )
-                eval_store = model.keystore.gate_stats() if model.keystore is not None else None
+                loss = score()
                 #: The average is the checkpoint the save writes, so eval scores the same
                 #: weights: the live weights are put back immediately after.
                 average_bpb = None
@@ -913,205 +777,57 @@ class Trainer:
                         name: value.detach().clone() for name, value in model.state_dict().items()
                     }
                     average.copy_to(model)
-                    average_loss = heldout_loss(
-                        model,
-                        heldout_bin,
-                        batches=config.train.eval_batches,
-                        batch=config.train.batch,
-                        seq_len=config.model.seq_len,
-                        seed=config.train.seed,
-                        device=self.device,
-                    )
+                    average_loss = score()
                     model.load_state_dict(live)
                     average_bpb = round(bpb(average_loss, eval_bytes), 6)
                 if bool(alpha_clamped(model)):
                     journal.write("alpha_clamped", step=done)
                     reset_alpha_clamped(model)
 
-                memory = None
-                mlp_gate = None
-                if config.model.memory_ffn_rows:
-                    #: Cumulative over the run: the collapse question is about what the
-                    #: trained model has been selecting, not one eval batch.
-                    from ..model.hybrid_ffn import HybridFFN, gate_stats
-                    from ..model.memory_ffn import MemoryFFN, usage_stats
-
-                    tables: list[torch.Tensor] = []
-                    gates: list[HybridFFN] = []
-                    for block in model.blocks:
-                        if not isinstance(block, Block):
-                            continue
-                        if isinstance(block.mlp, MemoryFFN):
-                            tables.append(block.mlp.usage)
-                        elif isinstance(block.mlp, HybridFFN):
-                            tables.append(block.mlp.memory.usage)
-                            gates.append(block.mlp)
-                    pooled = sum(tables[1:], tables[0])
-                    memory = usage_stats(pooled)
-                    if gates:
-                        hist = sum((gate.gate_hist for gate in gates[1:]), gates[0].gate_hist)
-                        count = sum(gate.gate_count for gate in gates)
-                        mlp_gate = gate_stats(hist, count)
-                #: The projection share of the step. The numerator is the low-bit calls'
-                #: own forward FLOPs; a checkpointed segment runs its forward twice (the
-                #: replay is the second), so the raw count is halved before dividing by
-                #: the body's six FLOPs per parameter per token per pass.
-                body = sum(
-                    parameter.numel()
-                    for name, parameter in model.named_parameters()
-                    if name.startswith("blocks")
-                )
-                replay = 2.0 if config.train.grad_checkpoint else 1.0
-                gemm_share = (
-                    lowbit_total.get("flops", 0)
-                    / replay
-                    / (6.0 * body * tokens_seen * config.model.loop_factor)
-                    if tokens_seen and body
-                    else 0.0
-                )
-                flip_stats = optimizer.stats() if hasattr(optimizer, "stats") else None
-                if model.selfcost is not None:
-                    #: Re-read the measured anchors at the eval boundary. File cannot move
-                    #: without a structural delete; memory is the run's peak so far.
-                    from ..model.bits import buckets_of, file_size_mb, weight_bits_for
-
-                    weight_bits = weight_bits_for(config.model.weight_qat)
-                    model.selfcost.set_cost(
-                        mem_mb=(
-                            torch.cuda.max_memory_allocated(self.device) / 2**20
-                            if self.device.type == "cuda"
-                            else None
-                        ),
-                        file_mb=file_size_mb(
-                            buckets_of(model),
-                            weight_bits=weight_bits,
-                            factor_bits=config.model.factor_bits,
-                        ),
-                    )
                 journal.write(
                     "eval",
                     step=step,
                     loss=round(loss, 6),
                     bpb=round(bpb(loss, eval_bytes), 6),
                     bpb_avg=average_bpb,
-                    flip_total=(flip_stats["flips"] if flip_stats is not None else None),
-                    flip_reversals_total=(
-                        flip_stats["reversals"] if flip_stats is not None else None
-                    ),
-                    flip_ever_frac=(
-                        round(flip_stats["ever"] / flip_stats["numel"], 6)
-                        if flip_stats is not None and flip_stats["numel"]
-                        else None
-                    ),
-                    flip_scale=(flip_stats["scales"] if flip_stats is not None else None),
                     weight_avg_updates=(average.updates if average is not None else None),
-                    lowbit_gemm_share=round(gemm_share, 4),
+                    lowbit_gemm_share=gemm_share(tokens_seen),
                     lowbit_calls=lowbit_total.get("calls", 0),
-                    lowbit_quantise=sum(
-                        value for key, value in lowbit_total.items() if key.startswith("quantise_")
-                    ),
+                    lowbit_quantise=quantised(lowbit_total),
                     param_clip_scaled=(int(clip.scaled) if clip is not None else None),
                     param_clip_worst=(float(clip.worst) if clip is not None else None),
                     state_absmax=round(model.state_absmax, 4),
                     activation_store=config.model.activation_store,
                     fp4_act_store=counters.counts.get("fp4_act_store", 0),
                     counters=counters.snapshot(),
-                    selfcost=(model.selfcost.summary() if model.selfcost is not None else None),
                     peak_gib=(
                         round(torch.cuda.max_memory_allocated(self.device) / 2**30, 3)
                         if self.device.type == "cuda"
                         else None
                     ),
-                    memory=memory,
-                    gate=mlp_gate,
-                    keystore=eval_store,
                 )
-            if (
-                config.model.loop_lipschitz
-                and done % config.model.loop_lipschitz_every == 0
-                and config.model.loop_no_skip
-            ):
-                from ..model.loops import calibrate_lipschitz
-
-                measured = calibrate_lipschitz(model, config.model.loop_lipschitz, self.device)
-                journal.write("lipschitz", step=done, measured=round(measured, 4))
             if done % config.train.ckpt_every == 0 or done == total:
                 #: The journal reaches this step before the checkpoint does,
                 #: so a resume never replays a step the journal lacks.
                 _journal_call(journal, "flush")
-                if rank0:
-                    save(
-                        checkpoint_path,
-                        model=model,
-                        optimizer=optimizer,
-                        step=done,
-                        config=config,
-                        corpus=corpus,
-                        code=getattr(self, "code", None),
-                        average=(
-                            average.state() if average is not None and average.updates else None
-                        ),
-                        clip=(clip.state() if clip is not None else None),
-                        rng=rng_state(),
-                        #: One file is all a resume needs; a pass curve at intermediate steps
-                        #: needs the artifact, not the final weights. Env-gated so an ordinary
-                        #: run pays no disk for copies nobody measured. The save writes it
-                        #: under its own lock, so a copy can never hold another save's step.
-                        copy_to=(
-                            out / f"ckpt_step{done}.pt"
-                            if os.environ.get("DORMOUSE_CKPT_COPY", "")
-                            else None
-                        ),
-                    )
-        body = sum(
-            parameter.numel()
-            for name, parameter in model.named_parameters()
-            if name.startswith("blocks")
-        )
-        replay = 2.0 if config.train.grad_checkpoint else 1.0
+                save_now(done, copy=True)
         #: One line per run for the arithmetic: the share the low-bit projections
         #: actually reached, and how many quantiser kernels paid for it. A run can
         #: never silently use the wrong branch without this line disagreeing.
         journal.write(
             "lowbit",
             mode=config.model.lowbit_mode,
-            gemm_share=round(
-                lowbit_total.get("flops", 0)
-                / replay
-                / (6.0 * body * tokens_seen * config.model.loop_factor)
-                if tokens_seen and body
-                else 0.0,
-                4,
-            ),
+            gemm_share=gemm_share(tokens_seen),
             calls=lowbit_total.get("calls", 0),
-            quantiser_kernels=sum(
-                value for key, value in lowbit_total.items() if key.startswith("quantise_")
-            ),
+            quantiser_kernels=quantised(lowbit_total),
             tokens=tokens_seen,
         )
-        flip_end = optimizer.stats() if hasattr(optimizer, "stats") else None
         journal.write(
             "end",
             step=total,
-            flip_total=(flip_end["flips"] if flip_end is not None else None),
-            flip_reversals_total=(flip_end["reversals"] if flip_end is not None else None),
-            flip_ever_frac=(
-                round(flip_end["ever"] / flip_end["numel"], 6)
-                if flip_end is not None and flip_end["numel"]
-                else None
-            ),
-            lowbit_gemm_share=round(
-                lowbit_total.get("flops", 0)
-                / replay
-                / (6.0 * body * tokens_seen * config.model.loop_factor)
-                if tokens_seen and body
-                else 0.0,
-                4,
-            ),
+            lowbit_gemm_share=gemm_share(tokens_seen),
             lowbit_calls=lowbit_total.get("calls", 0),
-            lowbit_quantise=sum(
-                value for key, value in lowbit_total.items() if key.startswith("quantise_")
-            ),
+            lowbit_quantise=quantised(lowbit_total),
             param_clip_scaled=(int(clip.scaled) if clip is not None else None),
             peak_gib=(
                 round(torch.cuda.max_memory_allocated(self.device) / 2**30, 3)

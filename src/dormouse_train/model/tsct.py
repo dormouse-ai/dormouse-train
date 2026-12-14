@@ -2,9 +2,9 @@
 
 Var identity: W'[j,k]=sum_i u[j,i]*v[i,k], rank products of N(0,sigma^2), so
 Var(W')=rank*sigma^4; dense std^2 gives sigma=sqrt(std)*rank^-1/4 (`factor_std`).
-Quantised arm: bits=2 reads scale*{-1,0,+1} per factor; bits=4 reads per-row
-INT4 (hbit.quantize_int4 dense, packed transposed codes on the decode path).
-state_dict: u, v (+ scale_u, scale_v at bits=2 only, as before).
+Quantised arm: bits=2 reads scale*{-1,0,+1} per factor; bits=4 reads per-row INT4
+(`quantize_int4` dense, packed transposed codes on decode). state_dict: u, v
+(+ scale_u, scale_v at bits=2 only).
 """
 
 from __future__ import annotations
@@ -98,19 +98,19 @@ class NativeFactorLinear(FactorLinear):
             _register(self, "u", self.u, self.scale_u)
             _register(self, "v", self.v, self.scale_v)
 
-    def u_code(self) -> torch.Tensor:
+    def _code(self, slot: str) -> torch.Tensor:
+        shadow = getattr(self, slot)
         if self.bits == 4:
             if torch.is_grad_enabled():
-                return quantize_int4(self.u)
-            return cached_read(self, "u", (self.u,), lambda: quantize_int4(self.u))
-        return cached_ternarized(self, "u", self.u, self.scale_u)
+                return quantize_int4(shadow)
+            return cached_read(self, slot, (shadow,), lambda: quantize_int4(shadow))
+        return cached_ternarized(self, slot, shadow, getattr(self, f"scale_{slot}"))
+
+    def u_code(self) -> torch.Tensor:
+        return self._code("u")
 
     def v_code(self) -> torch.Tensor:
-        if self.bits == 4:
-            if torch.is_grad_enabled():
-                return quantize_int4(self.v)
-            return cached_read(self, "v", (self.v,), lambda: quantize_int4(self.v))
-        return cached_ternarized(self, "v", self.v, self.scale_v)
+        return self._code("v")
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if packed.enabled_for(x):

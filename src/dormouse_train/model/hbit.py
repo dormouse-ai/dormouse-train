@@ -1,18 +1,10 @@
 """BitNet v2 building blocks: an online Hadamard rotation and native INT4 activations.
 
-The paper (arXiv:2504.18415) replaces the attention output and FFN down projections with
-`H-BitLinear`: the activation is rotated by a Hadamard matrix, then quantised to INT4 with
-a per-token absmean scale. Rotation is what makes 4 bits survivable, because it spreads
-the outlier channels that the intermediate states carry; without it the paper's models
-diverge at both 8 and 4 bits.
-
-Two differences from the paper, both forced by our geometry:
-
-* Our `d_ffn=2304` and `d_model=576` are not powers of two, so the rotation is applied in
-  blocks of the largest power of two that divides the width (256 and 64). A block-diagonal
-  Hadamard is still orthogonal, and it keeps the fast transform's `O(n log n)` cost.
-* The weights stay ternary through `NativeTernaryLinear`; this module only touches the
-  activation path, which is what the paper's ablation says is sufficient.
+The paper (arXiv:2504.18415) rotates attention-output and FFN-down activations with a
+Hadamard matrix, then quantises to INT4 with a per-token absmean scale; rotation spreads
+outlier channels, and 4 bits diverge without it. Our widths are not powers of two, so
+the rotation is block-diagonal in the largest power of two dividing the width (256 and
+64): still orthogonal, still O(n log n). Weights stay ternary; only activations change.
 """
 
 from __future__ import annotations

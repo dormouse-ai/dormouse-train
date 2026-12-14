@@ -1,32 +1,16 @@
 """One whole optimizer step captured as a CUDA graph, replayed per step.
 
-Captured: pinned host-to-device batch copy, zero-grad, forward with chunked
-cross-entropy, backward, optional per-parameter cap, arithmetic finite
-scrub, global-norm clip, and (unless body-only) the optimizer step. A replay
-is one graph launch instead of a Python-dispatched kernel per operator.
-The cap-before-mask order and the loss-or-grad bad definition match the
-eager step exactly (F1 Option A / F2, see step.py).
+Captured: pinned batch copy, zero-grad, forward with chunked CE, backward, optional
+per-parameter cap, finite scrub, global-norm clip, and (unless body-only) the
+optimizer step. The cap-before-mask order and bad definition match the eager step.
+Arms whose Python control flow reads a device value mid-forward are refused at load,
+never captured-and-hoped. Capture warmups are undone: weights, buffers, clip state
+and moments are snapshotted and restored in place.
 
-REFUSED AT LOAD, never captured-and-hoped: arms whose Python control flow
-reads a device value mid-forward (loop pass-loss logging, entropy cascade,
-depth cascade gather), data-dependent routing (MoD/MoR), the multi-chunk
-sleep arm, ternary weights whose STE count is a backward side effect beyond
-the measured replay constant, and any optimizer but tensor-lr AdamW or the
-body-only 8-bit arm. Capture executes warmup steps and then undoes them, so
-capture does not move the run: weights, buffers, clip state and optimizer
-moments are snapshotted to the host and restored in place.
-
-ZERO HOST READS PER REPLAY. The captured body decides finiteness on device
-and scrubs arithmetically (the same semantics as the eager step: a bad step
-steps on zero gradients, moments decay). The last replay's loss/norm and the
-cumulative bad-loss count stay in static device buffers. The ONLY host read
-of those scalars is `boundary_values()`, one stacked copy, which the caller
-runs at an eval boundary before the next replay overwrites the buffers;
-its returned nan delta is what the caller counts into `nan_guard`.
-
-Body-only mode keeps `optimizer.step()` outside the graph for AdamW8Bit,
-whose state rebinding and stochastic rounding cannot be recorded; the replay
-writes the gradient buffers the eager step then reads.
+Zero host reads per replay: the captured body decides finiteness on device, and the
+only host read of loss/norm/bad counters is `boundary_values()`, one stacked copy at
+an eval boundary. Body-only mode keeps `optimizer.step()` outside the graph for
+AdamW8Bit, whose state rebinding cannot be recorded.
 """
 
 from __future__ import annotations
@@ -86,13 +70,8 @@ def _restore_in_place(live: Any, saved: Any) -> None:
             _restore_in_place(item, other)
 
 
-def _refuse(model: DormouseModel, *, distributed: bool = False, split: bool = False) -> None:
-    """Name every arm whose Python path cannot be recorded, before capture.
-
-    `split=True` is the F4 forward-only capture: the backward (where the fp4
-    dx kernels live) runs eagerly after each replay, so the dx/both refusal
-    does not apply to it. Every other refusal is forward-side and stays.
-    """
+def _refuse(model: DormouseModel, *, distributed: bool = False) -> None:
+    """Name every arm whose Python path cannot be recorded, before capture."""
     if distributed:
         #: Manual grad sync sits between replay and optimizer; a captured replay
         #: runs kernels only, so the collective could never fire (WAVE2-DDP B4).
@@ -101,7 +80,7 @@ def _refuse(model: DormouseModel, *, distributed: bool = False, split: bool = Fa
             "disable cuda_graph or launch single-rank",
         )
     config = model.config
-    if not split and config.lowbit_backward in ("dx", "both"):
+    if config.lowbit_backward in ("dx", "both"):
         raise LoudError(
             f"cuda_graph cannot capture lowbit_backward={config.lowbit_backward!r}: the fp4 "
             "dx backward segfaults cuGraphLaunch on replay at production shapes (12 layers, "
@@ -109,19 +88,12 @@ def _refuse(model: DormouseModel, *, distributed: bool = False, split: bool = Fa
             "clean. The crash moves with pool layout changes and no kernel fault reproduces "
             "under compute-sanitizer, so it is refused rather than captured",
             "set lowbit_backward='dw' or 'off' with cuda_graph, or run dx/both eager "
-            "(cuda_graph=false); split_backward=True captures the forward only and runs "
-            "the dx backward eagerly",
+            "(cuda_graph=false)",
         )
     if config.weight_qat not in ("none", "ternary_native", "int4_native"):
         raise LoudError(
             f"cuda_graph cannot report weight_qat={config.weight_qat!r}",
             "only the shadow arms know their per-replay backward count by construction",
-        )
-    if config.mod or config.mor:
-        raise LoudError(
-            f"cuda_graph cannot record routing (mod={config.mod}, mor={config.mor})",
-            "MoD and MoR choose tokens from device values inside the forward; capture "
-            "would record one routing and replay it for every batch",
         )
     if config.sleep_chunks > 1:
         raise LoudError(
@@ -129,25 +101,6 @@ def _refuse(model: DormouseModel, *, distributed: bool = False, split: bool = Fa
             "the sleep arm re-enters the stack once per chunk and carries KDA's state "
             "between them; the captured step is the single-window step. Run "
             "sleep_chunks<=1 with cuda_graph.",
-        )
-    if config.loop_log_pass_loss:
-        raise LoudError(
-            "cuda_graph cannot record loop_log_pass_loss",
-            "the per-pass loss reads a device scalar inside the forward; "
-            "turn loop_log_pass_loss off or cuda_graph off",
-        )
-    if config.loop_depth_cascade:
-        raise LoudError(
-            f"cuda_graph cannot record loop_depth_cascade={config.loop_depth_cascade}",
-            "the cascade gathers each row's hard tokens with nonzero/index_select and "
-            "scatters them back, so the window's shape is a device value; run the "
-            "cascade arm eager, or replace the gather with a fixed-window mask",
-        )
-    if config.cascade_entropy_threshold:
-        raise LoudError(
-            "cuda_graph cannot record cascade_entropy_threshold",
-            "the window cascade reads its mean entropy on the host and picks the pass "
-            "count from it; a replay cannot branch on a device value",
         )
 
 
@@ -168,17 +121,8 @@ class GraphStep:
         param_clip: PerParamClip | None = None,
         body_only: bool = False,
         distributed: bool = False,
-        split_backward: bool = False,
     ) -> None:
-        """Warm up, capture, and put the model and optimizer back where they were.
-
-        `split_backward=True` is the F4 split of RESEARCH50-fp4dx-graph: only
-        the forward (plus the loss) is captured; the backward, the cap, the
-        finite mask, the clip and the optimizer step run eagerly after each
-        replay on the autograd graph the captured forward built once. The fp4
-        dx backward is therefore never a graph node, which is the arm that
-        segfaulted cuGraphLaunch. It loses the backward's graph win by design.
-        """
+        """Warm up, capture, and put the model and optimizer back where they were."""
         if math.isnan(clip):
             raise LoudError(
                 f"clip={clip} is NaN and would poison every scrubbed gradient",
@@ -190,21 +134,8 @@ class GraphStep:
                 "use the loss-unit ceiling (1.0 in this recipe) or math.inf for none",
             )
         self.body_only = body_only
-        self.split_backward = split_backward
-        self._captured_loss: torch.Tensor | None = None
-        self._fwd_rotations = 0
-        self._fwd_lowbit: dict[str, int] = {}
-        self._fused_fwd: str | None = None
         lr = optimizer.param_groups[0]["lr"]
-        if split_backward:
-            # The optimizer step is eager, so it reads the group's rate directly:
-            # a Python float is fine and a tensor rate is only moved to the card.
-            for group in optimizer.param_groups:
-                group_lr = group["lr"]
-                if isinstance(group_lr, torch.Tensor) and group_lr.device != device:
-                    group["lr"] = group_lr.to(device)
-            self.lr_tensor = None
-        elif body_only:
+        if body_only:
             # The eager step after the replay reads a Python rate: a tensor
             # rate would synchronise there, inside the zero-sync path. Check
             # every group (not just group 0); this refusal stays first,
@@ -245,7 +176,7 @@ class GraphStep:
                 f"cuda_graph needs a CUDA device, got {device.type}",
                 "turn train.cuda_graph off on CPU, or run on the card",
             )
-        _refuse(model, distributed=distributed, split=split_backward)
+        _refuse(model, distributed=distributed)
         self.model = model
         self.optimizer = optimizer
         self.clip = clip
@@ -261,9 +192,6 @@ class GraphStep:
         self.counters = counters
         self.hooks = hooks or contextlib.nullcontext
         self.param_clip = param_clip
-        if model.keystore is not None:
-            docs = max(seq_len // model.config.seq_len, 1)
-            model.prepare_keystore(batch * docs, model.config.seq_len)
         self.ste_per_replay = 0
         self.rotations_per_replay = 0
         self.lowbit_per_replay: dict[str, int] = {}
@@ -300,17 +228,12 @@ class GraphStep:
         self._bad = torch.zeros((), dtype=torch.int64, device=self.device)
         self._nan_steps = torch.zeros((), dtype=torch.int64, device=self.device)
         self.graph = torch.cuda.CUDAGraph()
-        if self.split_backward:
-            self._capture_split()
-        else:
-            self._capture()
+        self._capture()
 
     def _forward(self) -> torch.Tensor:  # pragma: no cover - runs inside a capture
         """The forward half of the step: batch copy, code rebuild, loss.
 
-        Shared by the full capture and the F4 split, so both record the same
-        forward kernels. `counters` is deliberately not passed: capture and
-        warmup are undone, so their counts would be phantom.
+        Shared by capture and replay; counters are deliberately not passed.
         """
         self.x.copy_(self.host_x, non_blocking=True)
         self.y.copy_(self.host_y, non_blocking=True)
@@ -392,15 +315,8 @@ class GraphStep:
             assert isinstance(self.optimizer, AdamW8Bit)
             self.optimizer.materialize()
         torch.cuda.empty_cache()
-        store_builds = self.model.keystore.builds if self.model.keystore is not None else 0
         with torch.cuda.graph(self.graph):
             self._body()
-        if self.model.keystore is not None and self.model.keystore.builds != store_builds:
-            raise LoudError(
-                "the keystore allocated state inside the captured region",
-                "a graph replays fixed addresses; size the cells with prepare_keystore "
-                "before capture, or the replay will read the buffer it captured once",
-            )
         self.ste_per_replay = take_ste_backward()
         # Rotations are a Python-side counter, like ste: measured once here
         # per captured body (forward issuance, recompute included), then
@@ -433,98 +349,12 @@ class GraphStep:
         self._nan_reported = 0
         torch.cuda.empty_cache()
 
-    def _capture_split(self) -> None:  # pragma: no cover - needs a CUDA card
-        """Warm up and capture ONLY the forward; the backward stays eager.
-
-        The captured forward builds the autograd graph once; a replay refreshes
-        the activations that graph saved, and `step` runs
-        `loss.backward(retain_graph=True)` eagerly after each replay. The fp4 dx
-        GEMM (and every other backward kernel) is therefore never a graph node,
-        which is the F4 split of RESEARCH50-fp4dx-graph: the segfault lives in
-        the captured dx backward. The cost is the backward's graph win.
-        """
-        weights = _to_host(self.model.state_dict())
-        buffers = _to_host(list(self.model.buffers()))
-        self.model.train()
-        from ..model.quant import set_code_cache, take_ste_backward
-
-        set_code_cache(not self.body_only)
-        stream = torch.cuda.Stream(device=self.device)  # type: ignore[no-untyped-call]
-        stream.wait_stream(torch.cuda.current_stream(self.device))
-        with torch.cuda.stream(stream):
-            for _ in range(WARMUP):
-                self._forward()
-        torch.cuda.current_stream(self.device).wait_stream(stream)
-        torch.cuda.synchronize(self.device)
-        take_ste_backward()  # reset: a forward issues no STE, but keep the global clean
-        hbit.take_rotations()  # warmup rotations are phantom
-        lowbit_mm.set_stats(lowbit_mm.enabled())
-        torch.cuda.empty_cache()
-        store_builds = self.model.keystore.builds if self.model.keystore is not None else 0
-        with torch.cuda.graph(self.graph):
-            self._captured_loss = self._forward()
-        if self.model.keystore is not None and self.model.keystore.builds != store_builds:
-            raise LoudError(
-                "the keystore allocated state inside the captured region",
-                "a graph replays fixed addresses; size the cells with prepare_keystore "
-                "before capture, or the replay will read the buffer it captured once",
-            )
-        # Forward-only side effects happen at capture, never at replay: measure
-        # each once here and credit it per replay in _report_split.
-        self._fwd_rotations = hbit.take_rotations()
-        self._fwd_lowbit = {
-            key: value for key, value in lowbit_mm.take_stats().items() if key != "on"
-        }
-        self._fused_fwd = fused.kernel_counter() if fused.available() else None
-        self.codes_per_replay = self._code_builds
-        self.lowbit_per_replay = dict(self._fwd_lowbit)
-        with torch.no_grad():
-            _restore_in_place(self.model.state_dict(), weights)
-            _restore_in_place(list(self.model.buffers()), buffers)
-        self._nan_steps.zero_()
-        self._bad.zero_()
-        self._nan_reported = 0
-        torch.cuda.empty_cache()
-
-    def _after_forward(self) -> None:  # pragma: no cover - eager tail of a split step
-        """The eager half of the split step: backward, cap, mask, clip, optimizer.
-
-        Runs on the autograd graph the captured forward built once, with
-        `retain_graph=True` so each replay can be differentiated again. Order is
-        `_body`'s contract, unchanged.
-        """
-        assert self._captured_loss is not None
-        self.optimizer.zero_grad(set_to_none=not self.body_only)
-        with quant.deferred_scale():
-            self._captured_loss.backward(retain_graph=True)  # type: ignore[no-untyped-call]
-            self.scales_per_replay = quant.scale_grads(self.model)
-        if self.param_clip is not None:
-            self.param_clip()
-        grads = [p.grad for p in self.model.parameters() if p.grad is not None]
-        finite_bool = torch.isfinite(self._captured_loss)
-        for grad in grads:
-            finite_bool = finite_bool & torch.isfinite(grad).all()
-        bad = (~finite_bool).to(torch.int64)
-        self._bad.copy_(bad)
-        self._nan_steps.add_(bad)
-        finite = finite_bool.to(self._captured_loss.dtype)
-        for grad in grads:
-            torch.nan_to_num_(grad, nan=0.0, posinf=0.0, neginf=0.0)
-            grad.mul_(finite)
-        norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.clip)
-        self.loss.copy_(self._captured_loss.detach())
-        self.norm.copy_(norm.detach())
-        self.optimizer.step()
-
     def set_lr(self, lr: float) -> None:
         """Write the schedule's value into the tensor the captured step reads.
 
-        A rate of 0 is written as `FLOOR` (see module constant). Every
-        param group's tensor is filled (groups may hold distinct tensors;
-        the trainer shares one). Body-only: the eager step reads the
-        group's scalar rate, so the group is written.
+        A rate of 0 is written as `FLOOR`. Body-only writes each group's scalar.
         """
-        if self.body_only or self.split_backward:
+        if self.body_only:
             for group in self.optimizer.param_groups:
                 group["lr"] = lr
             return
@@ -535,8 +365,7 @@ class GraphStep:
     def boundary_values(self) -> tuple[float, float, int]:
         """`(loss, grad_norm, nan_delta)` of the last replay: ONE host read.
 
-        The only place the captured scalars reach the host. Run at an eval
-        boundary, before the next replay overwrites the static buffers;
+        Run at an eval boundary, before the next replay overwrites the buffers;
         count `nan_delta` into `nan_guard` there.
         """
         # tolist() on the stacked fp64 tensor already returns Python floats:
@@ -552,17 +381,14 @@ class GraphStep:
     def _report_replay(self, counters: Counters) -> None:
         """Credit one replay with everything its Python body would have counted.
 
-        Counter calls are Python side effects: they ran during capture, not
-        during replay. `nan_guard` is NOT counted here; its total lives on
-        device and the caller reports the delta at the next boundary.
+        Counter calls are Python side effects: they ran during capture, not during
+        replay. `nan_guard` is not counted here; its delta is reported at the
+        boundary from the device total.
         """
         counters.count("fwd", self.tokens)
         counters.count("bwd", self.tokens)
         counters.count("clip")
         counters.count("graph_replay")
-        if self.model.keystore is not None:
-            counters.count("keystore_read", self.model.keystore.replayed_reads)
-            counters.count("keystore_write", self.model.keystore.replayed_writes)
         if self.model.grad_checkpoint:
             blocks = self.model.config.layers
             if self.model.config.loop_scan:
@@ -578,18 +404,8 @@ class GraphStep:
                     1 for block in self.model.blocks[start:end] if isinstance(block.attn, KDA)
                 )
                 counters.count("scan_carry", (passes - 1) * kda)
-                if self.model.config.loop_loss_weight:
-                    counters.count("pass_loss", passes)
             else:
                 counters.count("loop_fwd", self.model.loop_passes - 1)
-                if self.model.config.loop_loss_weight:
-                    counters.count(
-                        "pass_loss",
-                        min(
-                            self.model.config.loop_loss_passes or self.model.loop_passes - 1,
-                            self.model.loop_passes - 1,
-                        ),
-                    )
         counters.count("nan_check")
         if self.ste_per_replay:
             counters.count("ternary_ste_bwd", self.ste_per_replay)
@@ -610,73 +426,6 @@ class GraphStep:
         if fused.available():
             counters.count(fused.kernel_counter() or fused.EAGER_COUNTER)
 
-    def _report_split(self, counters: Counters) -> None:
-        """Credit one split step: the captured forward's constants plus the eager half.
-
-        The backward ran in Python this step, so its take_* counters are live
-        and are added to the forward constants measured at capture.
-        """
-        counters.count("fwd", self.tokens)
-        counters.count("bwd", self.tokens)
-        counters.count("clip")
-        counters.count("graph_replay")
-        counters.count("optim_steps")
-        counters.count("eightbit_steps", take_8bit_steps())
-        counters.count("nan_check")
-        ste = take_ste_backward()
-        if ste:
-            counters.count("ternary_ste_bwd", ste)
-        rotations = self._fwd_rotations + hbit.take_rotations()
-        if rotations:
-            counters.count("hbit_act", rotations)
-        if self.param_clip is not None:
-            counters.count("param_clip")
-        if self.model.keystore is not None:
-            counters.count("keystore_read", self.model.keystore.replayed_reads)
-            counters.count("keystore_write", self.model.keystore.replayed_writes)
-        if self.model.grad_checkpoint:
-            blocks = self.model.config.layers
-            if self.model.config.loop_scan:
-                blocks *= self.model.loop_passes
-            counters.count("ckpt_blocks", blocks)
-        if self.model.loop_passes > 1:
-            if self.model.config.loop_scan:
-                passes = self.model.loop_passes
-                counters.count("loop_fwd", passes)
-                counters.count("loop_scan", passes)
-                start, end = self.model.loop_start, self.model.loop_end
-                kda = sum(
-                    1 for block in self.model.blocks[start:end] if isinstance(block.attn, KDA)
-                )
-                counters.count("scan_carry", (passes - 1) * kda)
-                if self.model.config.loop_loss_weight:
-                    counters.count("pass_loss", passes)
-            else:
-                counters.count("loop_fwd", self.model.loop_passes - 1)
-                if self.model.config.loop_loss_weight:
-                    counters.count(
-                        "pass_loss",
-                        min(
-                            self.model.config.loop_loss_passes or self.model.loop_passes - 1,
-                            self.model.loop_passes - 1,
-                        ),
-                    )
-        if self.codes_per_replay:
-            counters.count("code_builds", self.codes_per_replay)
-        if self._fp4_store:
-            counters.count("fp4_act_store")
-        merged = dict(self._fwd_lowbit)
-        for key, value in lowbit_mm.take_stats().items():
-            if key == "on":
-                continue
-            merged[key] = merged.get(key, 0) + value
-        self.lowbit_per_replay = merged
-        for key, value in merged.items():
-            counters.count(f"lowbit_{key}", value)
-            self.lowbit_totals[key] = self.lowbit_totals.get(key, 0) + value
-        if self._fused_fwd is not None or fused.available():
-            counters.count(self._fused_fwd or fused.EAGER_COUNTER)
-
     def step(
         self,
         x: torch.Tensor,
@@ -686,9 +435,7 @@ class GraphStep:
     ) -> StepResult:  # pragma: no cover - replays a captured graph
         """Replay one recorded step on `x`/`y [batch, seq]`; results stay on device.
 
-        The returned tensors alias the static buffers the next replay
-        overwrites: read them through `boundary_values()` at a boundary
-        before replaying again if the values must survive.
+        The returned tensors alias the static buffers the next replay overwrites.
         """
         if tuple(x.shape) != (self.batch, self.seq_len) or tuple(y.shape) != (
             self.batch,
@@ -703,15 +450,10 @@ class GraphStep:
         self.host_x.copy_(x)
         self.host_y.copy_(y)
         self.graph.replay()
-        if self.split_backward:
-            self._after_forward()
-        elif self.body_only:
+        if self.body_only:
             self.optimizer.step()
         if self.counters is not None:
-            if self.split_backward:
-                self._report_split(self.counters)
-            else:
-                self._report_replay(self.counters)
+            self._report_replay(self.counters)
         return StepResult(
             loss=self.loss.detach(),
             grad_norm=self.norm.detach(),

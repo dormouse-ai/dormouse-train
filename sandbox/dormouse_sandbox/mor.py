@@ -37,9 +37,9 @@ from dormouse_core.errors import LoudError
 from torch import nn
 from torch.nn import functional as F
 
-from .block import Block
-from .gqa import GQA
-from .kda import KDA
+from dormouse_train.model.block import Block
+from dormouse_train.model.gqa import GQA
+from dormouse_train.model.kda import KDA
 
 __all__ = ["MoRRouter", "run_mor", "select_by_confidence"]
 
@@ -129,8 +129,8 @@ def run_mor(
         if not isinstance(block, Block):
             raise LoudError(
                 f"run_mor received a {type(block).__name__} in its window",
-                "recursive routing needs dense Block layers; MoD routes tokens inside a "
-                "block, so mor and mod cannot share a window",
+                "recursive routing needs dense Block layers; a wrapper that "
+                "changes the block's return shape cannot share the window",
             )
     shared = [isinstance(block.attn, GQA) for block in blocks]
     cache: list[tuple[torch.Tensor, torch.Tensor]] | None = None
@@ -200,3 +200,35 @@ def _budget(seq: int, step: int, passes: int, tile: int = 1) -> int:
             )
         k = max(tile, (k // tile) * tile)
     return min(k, seq)
+
+
+def run_mor_in_stack(
+    model: Any,
+    h: torch.Tensor,
+    counters: Counters | None,
+    on_pass: Any,
+) -> torch.Tensor:
+    """Route the middle window's extra passes per token, sharing first-pass KV.
+
+    This is the glue `DormouseModel._run_mor` used to be. The engine no longer carries
+    MoR, so a sandbox harness must supply the attributes it reads: `mor_router`,
+    `_mor_inputs`, `loop_passes`, `mor_aux_coef`, `adaptive_loop`, `adaptive_threshold`,
+    `loop_start`/`loop_end`, `blocks`, `_aux` and `last_recursion_count`.
+    """
+    router = model.mor_router
+    assert router is not None
+    window = list(model.blocks[model.loop_start : model.loop_end])
+    stream, auxes, recursions = run_mor(
+        h,
+        window,
+        router,
+        model._mor_inputs,
+        passes=model.loop_passes,
+        counters=counters,
+        adaptive=model.adaptive_loop,
+        threshold=model.adaptive_threshold,
+        on_pass=on_pass,
+    )
+    model._aux += [(aux, model.mor_aux_coef) for aux in auxes]
+    model.last_recursion_count = recursions
+    return stream

@@ -181,7 +181,7 @@ def test_nothing_is_published_when_the_dw_arm_is_off() -> None:
     x = torch.randn((m, k), device="cuda", dtype=torch.bfloat16)
     lowbit_mm.set_mode("fp4")
     lowbit_mm.set_backward("off")
-    codes, _ = lowbit_mm._quantised(x, "fp4")
+    codes, _ = lowbit_mm._quantised(x)
     assert fp4_bwd.take_tpack(x) is None
     want, _ = lowbit_mm.quantise(x, "fp4")
     assert torch.equal(_bytes(codes), _bytes(want))

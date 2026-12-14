@@ -1,19 +1,12 @@
 """File size of a model, measured on the built modules, before a single step is trained.
 
-An ultra-low-bit model is chosen by its bit budget, not by its parameter count: the file
-is what ships, and a design that misses the budget is wrong at init, not after training.
-This module buckets a built model's parameters into what a storage policy treats
-differently, and reports the file size. A run can then refuse to start when its design
-does not fit.
-
-The accounting is deliberately conservative:
-
-* a ternary matrix is 2 bits per weight (1.58 is the entropy of the alphabet, not what a
-  packed file can hold) plus one scale per group of `group` weights;
-* a low-rank pair stores `r(m+n)` numbers, not `mn`;
-* embeddings are a matrix like any other, counted at the policy's bit width;
-* norms, gates and biases stay at 16 bits;
-* `scale_overhead` covers per-group scales and container headers.
+An ultra-low-bit model is chosen by its bit budget, not its parameter count: the file is
+what ships, and a design that misses the budget is wrong at init. This module buckets a
+built model's parameters into what a storage policy treats differently and reports the
+file size, so a run can refuse to start when its design does not fit. The accounting is
+deliberately conservative: ternary is 2 bits per weight plus one scale per `group`; a
+low-rank pair stores `r(m+n)`; embeddings count at the policy width; norms, gates and
+biases stay at 16 bits; `scale_overhead` covers scales and headers.
 
     python -m dormouse_train.model.bits configs/archive/train_100m_tsct.toml
 """

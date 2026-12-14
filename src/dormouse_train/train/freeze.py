@@ -1,11 +1,9 @@
 """Freeze all but a named slice of the model, so a format can be added without
 overwriting the language.
 
-The measured failure this answers: full supervision of a 400M base on 163k chat tokens
-for three epochs moved the held-out BPB from 1.933 to 5.5 and produced a model that never
-emitted its stop token. The corpus was not the problem; every weight was free to move.
-A frozen base with a small trainable slice keeps the language and only learns the
-dialect.
+Full supervision once moved a base's held-out BPB from 1.933 to 5.5 and produced a
+model that never emitted its stop token. A frozen base with a small trainable slice
+keeps the language and learns only the dialect.
 """
 
 from __future__ import annotations

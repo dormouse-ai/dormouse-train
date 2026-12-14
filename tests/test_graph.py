@@ -360,24 +360,6 @@ def test_capture_refuses_the_sleep_arm() -> None:
         _refuse(model)
 
 
-def test_capture_refuses_the_token_gather_cascade() -> None:
-    """A gathered hard-token subsequence is a shape chosen on the device."""
-    torch.manual_seed(20)
-    config = dataclasses.replace(HYBRID, loop_passes=3, loop_depth_cascade=1)
-    model = DormouseModel(config)
-    with pytest.raises(LoudError, match="loop_depth_cascade"):
-        _refuse(model)
-
-
-def test_capture_refuses_the_window_cascade() -> None:
-    """The window cascade reads the mean entropy and branches on it on the host."""
-    torch.manual_seed(21)
-    config = dataclasses.replace(HYBRID, loop_passes=3, cascade_entropy_threshold=0.5)
-    model = DormouseModel(config)
-    with pytest.raises(LoudError, match="cascade_entropy_threshold"):
-        _refuse(model)
-
-
 def test_capture_refuses_a_device_without_cuda() -> None:
     torch.manual_seed(15)
     model = DormouseModel(SMALL)
@@ -546,57 +528,3 @@ def test_a_resumed_graph_run_keeps_the_trajectory(tmp_path: Path) -> None:
     assert isinstance(full_final, float) and isinstance(split_final, float)
     assert split_final == pytest.approx(full_final, abs=1e-6)
     assert [r["step"] for r in _records(split) if r["kind"] == "step"] == [0, 1, 2, 3]
-
-
-#: The store arm is the one measured architectural win; it must replay, not fall back.
-STORE = dataclasses.replace(SMALL, keystore_bits=4)
-
-
-@needs_cuda
-@pytest.mark.gpu
-def test_the_captured_step_matches_eager_with_the_key_store() -> None:
-    """The store's cells, gate statistic and read are inside the graph, not beside it.
-
-    A captured step that silently stopped writing cells would still train a model whose
-    gate is frozen at 0.5; the counters and the read parity are what rule that out.
-    """
-    eager_model, eager_optimizer = _pair(23, STORE)
-    graph_model, graph_optimizer = _pair(23, STORE)
-    counters = Counters()
-    counters.enable("cuda_graph", counter="graph_replay")
-    counters.enable("keystore_read", counter="keystore_read")
-    counters.enable("keystore_write", counter="keystore_write")
-    graph = GraphStep(
-        graph_model,
-        graph_optimizer,
-        batch=BATCH,
-        seq_len=STORE.seq_len,
-        clip=1.0,
-        device=DEVICE,
-        counters=counters,
-    )
-    x, y = _batch(24, STORE)
-    want = train_step(eager_model, eager_optimizer, x.to(DEVICE), y.to(DEVICE), clip=1.0)
-    got = graph.step(x, y, lr=LR)
-
-    assert float(got.loss) == pytest.approx(float(want.loss), abs=1e-5)
-    #: Two identical eager runs differ by ~1e-5 in the norm on a shared card: the
-    #: backward's bf16 reductions are not bit-stable, so the tolerance is the floor.
-    assert float(got.grad_norm) == pytest.approx(float(want.grad_norm), abs=1e-4)
-    eager_store = eager_model.keystore
-    graph_store = graph_model.keystore
-    assert eager_store is not None and graph_store is not None
-    torch.testing.assert_close(
-        graph_store.last_read.float(), eager_store.last_read.float(), atol=0.0, rtol=0.0
-    )
-    torch.testing.assert_close(
-        graph_store.last_gate.float(), eager_store.last_gate.float(), atol=0.0, rtol=0.0
-    )
-    assert graph_store.gate_stats()["mean"] == pytest.approx(
-        eager_store.gate_stats()["mean"], abs=1e-7
-    )
-    assert graph_store.gate_stats()["count"] == eager_store.gate_stats()["count"]
-    snap = counters.snapshot()
-    assert snap["graph_replay"] == 1
-    assert snap["keystore_read"] == STORE.seq_len
-    assert snap["keystore_write"] == STORE.seq_len

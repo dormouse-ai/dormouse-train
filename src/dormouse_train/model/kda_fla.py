@@ -1,8 +1,8 @@
 """Backend switch for the fused KDA kernel.
 
 On CUDA the default is the adapter in `dormouse_kernels.engine.kda_fla`;
-`DORMOUSE_KDA_FLA=0` selects the eager chunk core in `kda.py`. A missing
-kernels package is a LoudError, never a silent fall back to eager timings.
+`DORMOUSE_KDA_FLA=0` selects the eager chunk core in `kda.py`. A missing kernels
+package is a LoudError, never a silent fall back to eager timings.
 """
 
 from __future__ import annotations

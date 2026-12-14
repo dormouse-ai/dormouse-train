@@ -1,12 +1,8 @@
 """One checkpoint file: version, step, config and both state dicts.
 
-`ckpt.pt` is a single artifact because a model without its optimizer state resumes as
-a different run: AdamW's moments are part of the trajectory, not a cache. The `step`
-is the number of completed optimizer steps, so resuming continues at `step` and asks
-`TokenBin` for the same windows the interrupted run would have seen.
-
-The version is checked on load. A checkpoint written before the schema changed is
-refused by name instead of being half-restored.
+`ckpt.pt` carries the optimizer state too: a model without its moments resumes as a
+different run. `step` is the number of completed optimizer steps. The version is
+checked on load, so an old payload is refused by name instead of half-restored.
 """
 
 from __future__ import annotations
@@ -136,11 +132,9 @@ class Checkpoint:
 
 
 def corpus_stamp(path: str | Path) -> dict[str, Any]:
-    """Length and digest of a token stream, cheap enough to take at every checkpoint.
-
-    Hashing 4 GB at every save would stall the run, so the digest covers the head and the tail:
-    a rebuild changes both, and the length catches the rest.
-    """
+    """Length and digest of a token stream, cheap enough to take at every checkpoint."""
+    # The digest covers head and tail: hashing 4 GB at every save would stall the run,
+    # and a rebuild changes both edges while the length catches the rest.
     source = Path(path)
     size = source.stat().st_size
     digest = hashlib.sha256()
@@ -155,8 +149,7 @@ def corpus_stamp(path: str | Path) -> dict[str, Any]:
 def rng_state() -> dict[str, Any]:
     """The generators a training step draws from, as a checkpoint payload.
 
-    The CUDA state is taken only when this process has already initialized the card: a
-    CPU run must not create a context on a shared GPU just to write a checkpoint.
+    CUDA state is taken only when this process already initialised the card.
     """
     state: dict[str, Any] = {"torch": torch.get_rng_state()}
     if _CUDA_INITIALIZED():
@@ -414,8 +407,7 @@ def save(
 ) -> Path:
     """Write `ckpt.pt`, creating its directory; return the path written.
 
-    `copy_to` is written under the same directory lock, so a copy cannot hold another
-    save's weights: the copy is made from the checkpoint this call just published.
+    `copy_to` is written under the same lock, from the checkpoint just published.
     """
     target = Path(path)
     if step < 0:
@@ -514,10 +506,8 @@ def save(
 def _stranded_by_kill(directory: Path, stamped: int, step: int) -> bool:
     """True when a kill between the two renames stranded a lagging stamp.
 
-    The weights payload is one atomic rename, so it is always a whole save; a
-    complete stamp tmp still naming exactly its step proves the stamp lag is that
-    save's interrupted publish, not a second save's marker. Anything else (no tmp,
-    a partial tmp, a stamp ahead of the weights) is not evidence and stays refused.
+    A complete stamp tmp naming exactly the payload's step proves the lag is that
+    save's interrupted publish, not a second save's marker.
     """
     if stamped >= step:
         return False
@@ -542,17 +532,11 @@ def _backup(path: Path) -> Path | None:
 def truncate_journal(path: str | Path, step: int) -> None:
     """Record a resume boundary in the journal without removing a single byte.
 
-    A crash can journal step N after its checkpoint is written; resuming from the
-    checkpoint then re-runs N and would append it a second time.
-
-    The first version rewrote the live file in place and lost every record a concurrent
-    writer appended between the read and the `os.replace` (4000 written, 809 kept, 3191
-    lost). The second moved the file aside and created a new head afterwards; a kill in
-    that window left no `run.jsonl` at all and 140 orphaned bytes in the segment, so the
-    next resume started fresh. This version appends one `resume` record to the live file:
-    the journal never disappears, the append is one `write` under `O_APPEND`, and the
-    reader drops the records at or after `step` that precede the marker. Nothing is
-    rewritten and nothing is renamed, so no window can lose the chain.
+    A crash can journal step N after its checkpoint is written; resuming then re-runs
+    N. Two earlier versions rewrote or replaced the file and lost records (4000
+    written, 809 kept; then no `run.jsonl` at all in a kill window). This appends one
+    `resume` record under `O_APPEND`: nothing is rewritten or renamed, and the reader
+    drops the records at or after `step` that precede the marker.
     """
     target = Path(path)
     if not target.exists():
@@ -578,8 +562,8 @@ def _at_or_after(record: dict[str, Any], step: int) -> bool:
 def _plain(value: Any) -> Any:
     """Recursively turn a config into tensors, primitives and containers only.
 
-    `weights_only=True` refuses anything else, and a `Path` in the payload is enough to
-    make a checkpoint unreadable by the safe loader. Paths travel as strings.
+    `weights_only=True` refuses anything else: a `Path` in the payload is enough to
+    make a checkpoint unreadable by the safe loader, so paths travel as strings.
     """
     if isinstance(value, Path):
         return str(value)
@@ -593,15 +577,11 @@ def _plain(value: Any) -> Any:
 def load(path: str | Path, *, allow_code_drift: bool = True) -> Checkpoint:
     """Read `ckpt.pt`, refusing a missing file, an unknown version or a different tree.
 
-    The directory flock is shared with `save`: reading the weights after a save has
-    published them but before it has published its `ckpt.step` would compare two
-    different saves and refuse a pair that is about to become consistent.
-
-    A checkpoint that recorded its source tree is refused when the running tree's
-    digest differs: the weights are otherwise loadable but no longer reproducible from
-    this checkout. A different tree is warned about and recorded, not refused: this
-    project edits its own engine between runs, so a fatal drift check would make
-    every resume impossible. `allow_code_drift=False` is the strict arm.
+    The directory flock is shared with `save`, so a reader never pairs weights with
+    another save's step stamp. A recorded source tree that differs is refused only
+    with `allow_code_drift=False`; by default it is warned about and recorded, since
+    this project edits its own engine between runs. `weights_only=True` means a
+    shared checkpoint cannot execute code on load.
     """
     source = Path(path)
     if not source.exists():
@@ -704,25 +684,17 @@ def _read_checkpoint(source: Path) -> Checkpoint:
 def warm_start(model: nn.Module, state: dict[str, Any]) -> None:
     """Load a base checkpoint into a model that may carry a brand-new output head.
 
-    A format run adds `head.*` on top of the base shape, so those keys are legitimately
-    absent from the base checkpoint and keep their construction values (`up` is zero,
-    which makes the correction exactly zero at step 0). A keystore or StepJEPA arm
-    (`keystore.*` / `step_jepa.*`) is the same case: the store or head is new to the
-    base weights and this run is its first training. Any other absence would train a
-    parameter from its random init, and an unexpected key means the checkpoint holds a
-    different model; both are refused instead of loaded silently.
+    `head.*` (and the StepJEPA head) may be absent and keep their construction values;
+    any other missing key or unexpected key is refused, because it would train a
+    parameter from its random init or mean the checkpoint is another shape.
     """
     result = model.load_state_dict(state, strict=False)
-    missing = [
-        key
-        for key in result.missing_keys
-        if not key.startswith(("head.", "keystore.", "step_jepa."))
-    ]
+    missing = [key for key in result.missing_keys if not key.startswith(("head.", "step_jepa."))]
     if missing:
         raise LoudError(
             f"warm start is missing {len(missing)} parameter(s): {', '.join(missing[:5])}",
             "the checkpoint is for a different shape; only a new `head.*`, "
-            "`keystore.*` or `step_jepa.*` may be absent",
+            "`step_jepa.*` may be absent",
         )
     if result.unexpected_keys:
         raise LoudError(
@@ -735,9 +707,9 @@ def warm_start(model: nn.Module, state: dict[str, Any]) -> None:
 def stamp_structure(path: str | Path, structure: dict[str, Any]) -> None:
     """Attach a structural history to an existing checkpoint, atomically.
 
-    The trainer writes the weights; the self-modification loop writes the shape it
-    reached after the run has already saved. Rewriting the payload instead of the
-    file keeps a crash from truncating the only artifact that can be resumed.
+    The self-modification loop writes the shape it reached after the run saved;
+    rewriting the payload rather than the file keeps a crash from truncating the
+    only resumable artifact.
     """
     target = Path(path)
     raw = cast(dict[str, Any], torch.load(target, map_location="cpu", weights_only=True))
@@ -766,12 +738,10 @@ def _optimizer_names(model: nn.Module, optimizer: torch.optim.Optimizer) -> list
 def realign_optimizer(ckpt: Checkpoint, model: nn.Module, optimizer: torch.optim.Optimizer) -> int:
     """Reindex saved optimizer slots into the live optimizer's slot order.
 
-    `_optimizer_names` records the saved names in `optimizer.param_groups` order, which
-    the decay split does not keep in model order. Adam pairs a moment with a gradient by
-    position, so the saved slots must be permuted into the live optimizer's order, not
-    the model's, before `load_state_dict` can assign them. A checkpoint from before the
-    names were recorded is left alone and the caller can pass `--reset-optimizer`.
-    Returns how many slots moved.
+    Adam pairs a moment with a gradient by position, and the saved names are in
+    `param_groups` order, which the decay split does not keep in model order. A
+    checkpoint from before names were recorded is left alone (`--reset-optimizer`
+    exists for that). Returns how many slots moved.
     """
     saved = ckpt.param_names
     if not saved:

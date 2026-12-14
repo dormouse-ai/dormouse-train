@@ -1,7 +1,8 @@
-"""Binary and FP4 (E2M1, group-32) weight arms: formats around ternary.
+"""FP4 (E2M1, group-32) weight arm: a format around ternary.
 
 Shadows stay fp32/bf16 for the optimizer; forwards read codes only. E2M1 levels
-0,.5,1,1.5,2,3,4,6 (sign in bit 3) — the spec grid NVIDIA's NVFP4 blog lists.
+0,.5,1,1.5,2,3,4,6 (sign in bit 3), the grid NVIDIA's NVFP4 blog lists. The binary arm
+(no shipped config can select it) lives in sandbox/dormouse_sandbox/quant_variants.py.
 """
 
 from __future__ import annotations
@@ -13,61 +14,18 @@ from torch import nn
 from torch.nn import functional
 
 from . import packed
-from .quant import cached_read, note_ste_backward, scale_for_rms
+from .quant import cached_read, note_ste_backward
 
 __all__ = [
     "E2M1_LEVELS",
     "INT4_GROUP",
-    "NativeBinaryLinear",
     "NativeInt4Linear",
-    "binarize",
     "int4_quantized",
     "native_int4ize",
 ]
 
 INT4_GROUP = 32
 E2M1_LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
-
-
-class _BinarySTE(torch.autograd.Function):
-    @staticmethod
-    def forward(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-        return torch.sign(shadow) * scale
-
-    @staticmethod
-    def setup_context(ctx: Any, inputs: tuple[Any, ...], output: Any) -> None:
-        ctx.save_for_backward(torch.sign(inputs[0]))
-
-    @staticmethod
-    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        note_ste_backward()
-        (codes,) = ctx.saved_tensors
-        return grad, (grad * codes).sum()
-
-
-def binarize(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    return cast("torch.Tensor", _BinarySTE.apply(shadow, scale))
-
-
-class NativeBinaryLinear(nn.Linear):
-    """sign(w)*scale read. state_dict: weight, scale."""
-
-    scale: torch.Tensor
-
-    def __init__(
-        self,
-        in_features: int,
-        out_features: int,
-        bias: bool = False,
-        device: torch.device | str | None = None,
-        dtype: torch.dtype | None = None,
-    ) -> None:
-        super().__init__(in_features, out_features, bias=bias, device=device, dtype=dtype)
-        with torch.no_grad():
-            self.scale = nn.Parameter(scale_for_rms(self.weight))
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return functional.linear(x, binarize(self.weight, self.scale), self.bias)
 
 
 class _Int4STE(torch.autograd.Function):

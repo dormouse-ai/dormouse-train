@@ -34,15 +34,8 @@ hi_precision_blocks = 1
 loop_passes = 1
 loop_start_frac = 0.0
 loop_end_frac = 1.0
-loop_no_skip = false
-loop_form = "residual"
-loop_pure_norm = true
 # Zero: the bound is what made the loop blind. Stability does not need it.
-loop_spectral = 0.0
 # Half: trained only on the final pass, the model has no reason to build depth.
-loop_loss_weight = 0.0
-loop_loss_passes = 1
-loop_agree_stop = 1.0
 loop_scan = false
 delta_experts = 32
 delta_rank = 32
