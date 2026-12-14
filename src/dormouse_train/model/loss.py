@@ -8,9 +8,12 @@ a zero denominator would make the loss NaN and the run silent.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import lru_cache
 from typing import cast
 
 import torch
+from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch import nn
 from torch.nn import functional as F
@@ -18,7 +21,12 @@ from torch.utils.checkpoint import checkpoint
 
 __all__ = ["LOSS_CHUNK", "chunked_loss", "chunked_slice_loss"]
 
-#: Tokens per cross-entropy chunk: 256 MiB of fp32 logits at vocab 32 768.
+#: Tokens per cross-entropy chunk. Measured on the production head (8192 rows, vocab
+#: 32 768, d_model 768, rank 128, fwd+bwd, RTX 5060 Ti, fused CE): 2048 = 634 MiB /
+#: 35.9 ms, 1024 = 378 / 41.9, 512 = 249 / 77.5, 256 = 201 / 66.7 (the 128-row run
+#: compiled on first use and is not a timing). Eager CE at 2048 is 938 MiB / 46.9 ms.
+#: Every smaller chunk costs more than 3% ms for its peak saving, so 2048 stays; a
+#: CPU-only analysis had pointed at 512 and the GPU table contradicted it.
 LOSS_CHUNK = 2048
 
 
@@ -81,14 +89,48 @@ def chunked_slice_loss(
     return total / total_mass, [part / mass for part, mass in zip(sums, masses, strict=True)]
 
 
+@lru_cache(maxsize=1)
+def _fused_ce() -> Callable[..., torch.Tensor]:
+    """The shipped Triton CE.
+
+    CUDA-only by structure: the caller never asks for it on a CPU tensor, so a CPU
+    install does not import Triton at all. On a CUDA box a missing kernel is a
+    configuration error, not a reason to train the slow path without saying so.
+    """
+    try:
+        from .ce_fused import fused_ce
+    except Exception as error:
+        raise LoudError(
+            "the fused CE kernel is not importable on a CUDA tensor",
+            f"import failed with {error!r}; install the kernels extra (Triton), or run on CPU",
+        ) from error
+    return fused_ce
+
+
 def _chunk_sum(
     head: nn.Module,
     hidden: torch.Tensor,
     targets: torch.Tensor,
     weights: torch.Tensor | None,
+    counters: Counters | None,
 ) -> torch.Tensor:
     """One chunk's summed CE; a checkpoint recomputes its logits in the backward."""
     logits = cast(torch.Tensor, head(hidden))
+    if logits.is_cuda and logits.dtype == torch.float32:
+        fused = _fused_ce()
+        if counters is not None:
+            #: One per launch: a checkpoint's recompute launches it a second time.
+            counters.count("loss_ce_fused")
+        if weights is None:
+            #: `fused` returns a mean; `_chunk_sum` sums so chunked_loss can divide once.
+            return fused(logits, targets, None) * logits.shape[0]
+        mass = weights.sum()
+        if float(mass) <= 0.0:
+            #: The eager path's weighted sum of an empty mask is exactly zero; the
+            #: fused mean has no denominator, so say the zero and let the caller
+            #: decide whether the whole loss is empty (chunked_loss raises then).
+            return logits.new_zeros((), dtype=torch.float32)
+        return fused(logits, targets, weights) * mass
     if weights is None:
         return F.cross_entropy(logits, targets, reduction="sum")
     return (F.cross_entropy(logits, targets, reduction="none") * weights).sum()
@@ -101,10 +143,13 @@ def chunked_loss(
     *,
     weights: torch.Tensor | None = None,
     chunk: int = LOSS_CHUNK,
+    counters: Counters | None = None,
 ) -> torch.Tensor:
     """Mean cross-entropy of `targets` under `head(hidden)`, summed in chunks.
 
     With `weights`, the mean is over the weighted targets instead of every token.
+    `counters`, when given, records `loss_ce_fused` once per fused kernel launch; a
+    CPU chunk never launches it, so its counter stays absent.
 
     THE LOGITS OF EVERY CHUNK WOULD OTHERWISE STAY ALIVE UNTIL THE BACKWARD. Autograd
     keeps each chunk's `[chunk, vocab]` fp32 logits, so the loss is O(tokens x vocab):
@@ -120,9 +165,11 @@ def chunked_loss(
         target = targets[start : start + chunk]
         weight = None if weights is None else weights[start : start + chunk]
         if replay:
-            total = total + checkpoint(_chunk_sum, head, piece, target, weight, use_reentrant=False)
+            total = total + checkpoint(
+                _chunk_sum, head, piece, target, weight, counters, use_reentrant=False
+            )
         else:
-            total = total + _chunk_sum(head, piece, target, weight)
+            total = total + _chunk_sum(head, piece, target, weight, counters)
     if weights is None:
         return total / hidden.shape[0]
     supervised = weights.sum()

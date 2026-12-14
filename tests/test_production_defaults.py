@@ -169,8 +169,11 @@ def test_the_weight_average_takes_a_step_and_moves() -> None:
         parameter.add_(1.0)
     assert average.update(model, progress=1.0) is True
     assert average.updates == 1
-    assert torch.equal(average.average[name], parameter.detach())
-    assert not torch.equal(average.average[name], before)
+    #: The average is stored as int8 codes plus a block scale, so the contract is
+    #: the decoded value, not tensor identity with the parameter.
+    held = average._expand(name, average.average[name])
+    assert torch.allclose(held, parameter.detach(), rtol=0.02, atol=1e-4)
+    assert not torch.allclose(held, before, rtol=0.02, atol=1e-4)
 
 
 def test_packing_changes_the_step_budget() -> None:

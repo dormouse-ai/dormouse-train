@@ -53,7 +53,9 @@ class LossMixin:
             value, auxes = self._sleep_loss(x, y, weights, counters, chunk, chunks)
         else:
             hidden = self._hidden(x, counters).reshape(-1, self.config.d_model)
-            value = chunked_loss(self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk)
+            value = chunked_loss(
+                self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk, counters=counters
+            )
             auxes = self._aux
         if self.training:
             for aux, coefficient in auxes:
@@ -101,6 +103,7 @@ class LossMixin:
                 chunk_targets,
                 weights=chunk_weights,
                 chunk=chunk,
+                counters=counters,
             )
             #: `chunked_loss` already divides by the weight of the chunk it scored, so
             #: the mixture weight is that chunk's supervised mass, not its token count.

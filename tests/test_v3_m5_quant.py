@@ -259,3 +259,31 @@ def test_weight_codes_fp4_exact_and_api_surface() -> None:
         assert name in quant.__all__
     assert "transposed_int4_codes" in packed.__all__
     assert not hasattr(lowbit_mm, "register_fused_pack")  # dead def removed (F-fix)
+
+
+def test_weight_codes_fp4_needs_one_cast_not_two_compares() -> None:
+    """The ternary code's int8 bits already carry level and sign: compare kernels are waste.
+
+    {-1, 0, +1} as int8 is {255, 0, 1} as uint8, so bit 0 is |code| and bit 7 is the
+    sign. The old path ran `t != 0` and `t < 0` (each followed by a cast); this pins
+    that the nibble comes from one cast and bit ops, and that the values are exact.
+    """
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class Count(TorchDispatchMode):
+        def __init__(self) -> None:
+            self.names: list[str] = []
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):  # type: ignore[no-untyped-def]
+            self.names.append(str(func))
+            return func(*args, **(kwargs or {}))
+
+    t = torch.tensor([[-1, 0, 1, 1], [0, -1, 0, 1]], dtype=torch.int8)
+    mode = Count()
+    with mode:
+        nib = lowbit_mm.weight_codes(t, "fp4").view(torch.uint8)
+    assert not any(name.startswith(("aten.ne", "aten.lt")) for name in mode.names), mode.names
+    assert sum(name.startswith("aten._to_copy") for name in mode.names) == 1, mode.names
+    got = np.stack([nib.numpy() & 0xF, (nib.numpy() >> 4) & 0xF], axis=-1).reshape(2, 4)
+    signed = np.where(got & 8, -LEVELS[got & 7], LEVELS[got & 7])
+    assert np.array_equal(signed, t.numpy().astype(np.float64))

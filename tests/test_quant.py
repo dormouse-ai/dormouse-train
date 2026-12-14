@@ -477,3 +477,78 @@ def test_int4_checkpoint_state_dict_round_trips() -> None:
     restored.load_state_dict(state)
     x = torch.randint(0, FOUR_BIT.vocab, (2, 8))
     assert torch.equal(model(x), restored(x))
+
+
+def test_int8_codes_are_the_same_three_integers_and_the_same_ste() -> None:
+    """The code dtype is a memory decision: int8 holds the fp32 code's values exactly.
+
+    The cache keeps one code per weight for the whole step and the STE saves it for the
+    backward, so a dtype change here must be value-identical. The reference is the same
+    `_TernarySTE` fed the fp32 code: forward, shadow grad and scale grad must all match
+    bit for bit.
+    """
+    from dormouse_train.model.quant import _TernarySTE
+
+    torch.manual_seed(11)
+    shadow = torch.randn(8, 4)
+    scale = torch.tensor(0.37)
+    code = ternary_codes(shadow)
+    assert code.dtype == torch.int8, "the cached code must be the compact exact integer"
+    wide = code.to(torch.float32)
+    expected = torch.clamp(torch.round(shadow / shadow.abs().mean()), -1.0, 1.0)
+    assert torch.equal(wide, expected), "int8 must store exactly the fp32 codes"
+
+    grad = torch.randn(8, 4)
+    results = []
+    for codes in (code, wide):
+        held_shadow = shadow.detach().clone().requires_grad_()
+        held_scale = scale.detach().clone().requires_grad_()
+        out = _TernarySTE.apply(held_shadow, held_scale, codes)
+        out.backward(grad)
+        results.append((out.detach(), held_shadow.grad, held_scale.grad))
+    for got, want in zip(results[0], results[1], strict=True):
+        assert torch.equal(got, want), "the int8 code changed the read or a gradient"
+
+
+class _DispatchCount:
+    """Context manager recording every ATen op dispatched inside (CPU or CUDA)."""
+
+    def __init__(self) -> None:
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        self.names: list[str] = []
+        outer = self
+
+        class Mode(TorchDispatchMode):
+            def __torch_dispatch__(self, func, types, args=(), kwargs=None):  # type: ignore[no-untyped-def]
+                outer.names.append(str(func))
+                return func(*args, **(kwargs or {}))
+
+        self._mode = Mode()
+
+    def __enter__(self) -> _DispatchCount:
+        self._mode.__enter__()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._mode.__exit__(*exc)
+
+
+def test_threshold_keeps_the_floor_and_is_linear() -> None:
+    from dormouse_train.model import quant
+
+    zero = torch.zeros(8, 4)
+    assert torch.equal(quant._threshold(zero), torch.tensor(1e-8))
+    shadow = torch.randn(16, 8)
+    assert torch.allclose(quant._threshold(3.0 * shadow), 3.0 * quant._threshold(shadow), rtol=1e-6)
+
+
+def test_ternary_codes_fold_the_clamp_into_one_kernel_bitwise() -> None:
+    """`maximum(-1).minimum(1)` is two full passes; one clamp is the same values exactly."""
+    torch.manual_seed(6)
+    shadow = torch.randn(64, 16).to(torch.bfloat16)
+    with _DispatchCount() as seen:
+        code = ternary_codes(shadow)
+    assert not any(name.startswith(("aten.maximum", "aten.minimum")) for name in seen.names)
+    assert sum(name.startswith("aten.clamp_.") for name in seen.names) == 1
+    assert torch.equal(code, codes(shadow).to(torch.int8))
