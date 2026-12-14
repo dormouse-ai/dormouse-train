@@ -7,7 +7,7 @@ at the same parameters. Residual writes draw N(0, (0.02/sqrt(2L))^2).
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 import torch
 from dormouse_core.counters import Counters
@@ -15,7 +15,7 @@ from dormouse_core.errors import LoudError
 from torch import nn
 
 from ..config import ATTENTION_KINDS, FFN_ACTS, ModelConfig
-from . import fused, lowbit, quant, tsct
+from . import fused, lowbit, lowbit_mm, packed, quant, tsct
 from .gqa import GQA
 from .kda import KDA
 from .moe import MoEFFN
@@ -30,6 +30,78 @@ EPS = 1e-6
 
 #: Std of the atom projections.
 INIT_STD = 0.02
+
+#: Columns of `d_ffn` per tiled factor-GLU pass. Two 8192x512 bf16 tiles are
+#: 16.8 MB, inside the L2 of every card this trains on, so a tile is written and
+#: read back without an HBM round trip; the full `[tokens, d_ffn]` pair never exists.
+GLU_TILE = 512
+
+#: Proof counter: the tiled factor epilogue ran for this many output elements.
+FACTOR_GLU = "factor_glu_tiled"
+
+
+class _FactorGlu(torch.autograd.Function):
+    """``silu((x@u_g)@v_g) * ((x@u_u)@v_u)`` tiled over ``d_ffn``.
+
+    Forward writes each output tile from transient gate/up tiles; backward
+    recomputes them from the saved ``x@u`` operands and writes the four factor
+    gradients directly. The ``[tokens, d_ffn]`` gate/up and their two adjoints
+    never exist, which is what the dense packed epilogue buys; the tile width is
+    what keeps the transient in cache.
+    """
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        x: torch.Tensor,
+        u_g: torch.Tensor,
+        v_g: torch.Tensor,
+        u_u: torch.Tensor,
+        v_u: torch.Tensor,
+        tile: int,
+        counters: Counters | None,
+    ) -> torch.Tensor:
+        flat = x.reshape(-1, x.shape[-1])
+        xu_g = flat @ u_g
+        xu_u = flat @ u_u
+        out = torch.empty(flat.shape[0], v_g.shape[1], device=x.device, dtype=x.dtype)
+        for start in range(0, v_g.shape[1], tile):
+            stop = min(start + tile, v_g.shape[1])
+            gate = xu_g @ v_g[:, start:stop]
+            up = xu_u @ v_u[:, start:stop]
+            out[:, start:stop] = fused.glu(gate, up)
+        if counters is not None:
+            counters.count(FACTOR_GLU, out.numel())
+        ctx.save_for_backward(flat, xu_g, xu_u, u_g, u_u, v_g, v_u)
+        ctx.tile, ctx.shape, ctx.counters = tile, x.shape, counters
+        return out.view(*x.shape[:-1], v_g.shape[1])
+
+    @staticmethod
+    def backward(ctx: Any, dout: torch.Tensor | None) -> tuple[torch.Tensor | None, ...]:
+        if dout is None:
+            return (None,) * 7
+        flat, xu_g, xu_u, u_g, u_u, v_g, v_u = ctx.saved_tensors
+        d = dout.reshape(-1, dout.shape[-1])
+        dxu_g = torch.zeros_like(xu_g)
+        dxu_u = torch.zeros_like(xu_u)
+        dv_g = torch.zeros_like(v_g)
+        dv_u = torch.zeros_like(v_u)
+        for start in range(0, v_g.shape[1], ctx.tile):
+            stop = min(start + ctx.tile, v_g.shape[1])
+            gate = xu_g @ v_g[:, start:stop]
+            up = xu_u @ v_u[:, start:stop]
+            sig = torch.sigmoid(gate)
+            ds = d[:, start:stop]
+            d_gate = ds * up * sig * (1.0 + gate * (1.0 - sig))
+            d_up = ds * gate * sig
+            dv_g[:, start:stop] = xu_g.T @ d_gate
+            dv_u[:, start:stop] = xu_u.T @ d_up
+            dxu_g += d_gate @ v_g[:, start:stop].T
+            dxu_u += d_up @ v_u[:, start:stop].T
+        dx = torch.addmm(dxu_u @ u_u.T, dxu_g, u_g.T).view(ctx.shape)
+        if ctx.counters is not None:
+            ctx.counters.count(FACTOR_GLU + "_bwd", d.numel())
+        return dx, flat.T @ dxu_g, dv_g, flat.T @ dxu_u, dv_u, None, None
 
 
 class RMSNorm(nn.Module):
@@ -84,6 +156,25 @@ class SwiGLU(nn.Module):
         # exact `nn.Linear` gate/up pair (rank=0, bias-free) at act="swiglu" goes
         # through it with no repacking. Factorised, quantised (the class-swapped
         # `Native*Linear` arms) and `situ` keep the materialising chain.
+        if (
+            self.act == "swiglu"
+            and type(self.gate) is tsct.NativeFactorLinear
+            and type(self.up) is tsct.NativeFactorLinear
+            and self.gate.bits == 2
+            and self.up.bits == 2
+            and not packed.enabled_for(x)
+            and not lowbit_mm.enabled()
+        ):
+            hidden = _FactorGlu.apply(
+                x,
+                self.gate.u_code(),
+                self.gate.v_code(),
+                self.up.u_code(),
+                self.up.v_code(),
+                GLU_TILE,
+                counters,
+            )
+            return cast(torch.Tensor, self.down(hidden))
         if (
             self.act == "swiglu"
             and type(self.gate) is nn.Linear

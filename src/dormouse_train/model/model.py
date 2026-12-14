@@ -21,7 +21,7 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint
 
 from ..config import ModelConfig, expand_pattern
-from . import actstore, embed, hbit, loops, lowbit_mm, scan
+from . import actstore, embed, fused, hbit, loops, lowbit_mm, scan
 from .block import Block, RMSNorm
 from .delta import DeltaExperts, load_balance_loss
 from .format_head import FormatHead
@@ -385,6 +385,9 @@ class DormouseModel(LossMixin, nn.Module):
         """
         if self.experts is not None:
             correction, probabilities, _ = self.experts(h)
-            h = h + correction
+            #: One fused pass: the correction is added and the sum normalised from the
+            #: same registers, so the post-add stream is never a second full write.
+            _, h = fused.residual_norm(h, correction, self.norm.weight, self.norm.eps)
             self._aux.append((load_balance_loss(probabilities), self.config.delta_balance))
+            return h
         return cast(torch.Tensor, self.norm(h))
