@@ -29,21 +29,14 @@ __all__ = ["StepResult", "train_step"]
 
 
 def _grads_finite(grads: list[torch.Tensor]) -> torch.Tensor:
-    """One device bool scalar: every gradient element finite.
+    """One bool scalar: every gradient element finite, via 0-d per-parameter flags.
 
-    One multi-tensor kernel (the AMP foreach check) instead of an
-    isfinite+all+stack per parameter, so the check costs no launch per
-    parameter and no host read. `inv_scale=1` is an exact identity scale;
-    only `found_inf` is consumed, and a non-finite grad stays non-finite
-    for the scrub that follows.
+    The AMP foreach check has no BFloat16 kernel (torch 2.15), so the per-parameter
+    loop stays; a future fused version must check dtype support first.
     """
-    device = grads[0].device if grads else torch.device("cpu")
-    found_inf = torch.zeros((), dtype=torch.float32, device=device)
-    if grads:
-        torch._amp_foreach_non_finite_check_and_unscale_(
-            grads, found_inf, torch.ones((), dtype=torch.float32, device=device)
-        )
-    return found_inf == 0
+    if not grads:
+        return torch.ones((), dtype=torch.bool, device="cpu")
+    return torch.stack([torch.isfinite(grad).all() for grad in grads]).all()
 
 
 def _scrub(grads: list[torch.Tensor], mask: torch.Tensor) -> None:
@@ -204,8 +197,8 @@ def train_step(
         #: Rank-uniform decision: any rank's bad verdict zeroes the step everywhere.
         finite_mask = (local_ok & dist.sync_min_flag(local_ok)).to(loss_sum.dtype)
     else:
-        # One multi-tensor check: a 0-d verdict on device, not a bool mask
-        # per parameter (the optimizer's fp32 margin).
+        # Stack only 0-d flags: a full bool mask per parameter would eat the
+        # optimizer's fp32 margin.
         grad_ok = _grads_finite(grads) if grads else torch.ones((), dtype=torch.bool, device=device)
         finite_mask = (torch.isfinite(loss_sum) & grad_ok).to(loss_sum.dtype)
     bad_steps = (finite_mask == 0.0).to(torch.int64)

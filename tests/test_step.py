@@ -110,55 +110,12 @@ def test_accumulated_gradient_is_the_mean_over_every_supervised_token() -> None:
     assert math.isclose(float(result.loss), float(full.detach()), rel_tol=1e-5, abs_tol=1e-5)
 
 
-def _legacy_grads_finite(grads: list) -> object:
-    """The pre-fusion per-parameter loop, kept only as the parity oracle."""
-    import torch
+def test_a_bf16_step_completes_and_the_bad_mask_holds_for_every_non_finite_case() -> None:
+    """bf16 grads must not hit a missing foreach kernel; the bad mask still flips.
 
-    if not grads:
-        return torch.ones((), dtype=torch.bool, device="cpu")
-    return torch.stack([torch.isfinite(grad).all() for grad in grads]).all()
-
-
-def test_the_fused_finite_check_matches_the_per_parameter_reference() -> None:
-    """Every bad-mask case: finite, NaN, inf, NaN loss, empty, and 2000 parameters."""
-    import torch
-
-    from dormouse_train.train.step import _grads_finite
-
-    torch.manual_seed(0)
-    cases = {
-        "finite all": [torch.randn(4, 4), torch.randn(7)],
-        "one NaN grad": [torch.randn(4), torch.tensor([1.0, float("nan")])],
-        "one inf grad": [torch.randn(4), torch.tensor([float("inf"), 2.0])],
-        "one -inf grad": [torch.randn(4), torch.tensor([1.0, float("-inf")])],
-        "2000 finite": [torch.randn(2) for _ in range(2000)],
-        "2000 with one NaN": [torch.randn(2) for _ in range(1999)]
-        + [torch.tensor([float("nan"), 1.0])],
-        "2000 with one inf": [torch.randn(2) for _ in range(1999)]
-        + [torch.tensor([1.0, float("inf")])],
-        "empty grads": [],
-    }
-    for name, grads in cases.items():
-        for loss in (torch.tensor(1.5), torch.tensor(float("nan"))):
-            legacy_bad = ~(torch.isfinite(loss) & _legacy_grads_finite(grads))
-            fused_bad = ~(torch.isfinite(loss) & _grads_finite(grads))
-            assert fused_bad.dtype == torch.bool
-            assert bool(fused_bad) == bool(legacy_bad), (
-                f"{name} with loss={float(loss)}: {bool(fused_bad)} != {bool(legacy_bad)}"
-            )
-    #: inv_scale=1 is an identity: the scrub still sees the original values.
-    grads = [torch.randn(3), torch.tensor([float("nan"), 1.0])]
-    before = [grad.clone() for grad in grads]
-    _grads_finite(grads)
-    for grad, prior in zip(grads, before, strict=True):
-        torch.testing.assert_close(grad, prior, equal_nan=True)
-
-
-def test_the_finite_check_is_one_foreach_kernel_per_step(monkeypatch) -> None:
-    """The per-parameter loop was one kernel per parameter; the fused check is one.
-
-    Counting the foreach call and the scalar isfinite calls fails if the
-    per-parameter loop comes back, with or without the fused path.
+    The non-finite check is per parameter because the AMP foreach op has no
+    BFloat16 kernel (torch 2.15). A bad step is reported and still scrubs:
+    no non-finite value reaches a parameter.
     """
     import torch
 
@@ -177,28 +134,28 @@ def test_the_finite_check_is_one_foreach_kernel_per_step(monkeypatch) -> None:
         seq_len=16,
         attn_pattern=("gqa",),
     )
-    model = DormouseModel(config)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2)
-    foreach_calls: list[int] = []
-    isfinite_calls: list[tuple[int, ...]] = []
-    original_foreach = torch._amp_foreach_non_finite_check_and_unscale_
-    original_isfinite = torch.isfinite
 
-    def counting_foreach(grads, found_inf, inv_scale):  # type: ignore[no-untyped-def]
-        foreach_calls.append(len(grads))
-        return original_foreach(grads, found_inf, inv_scale)
+    def run(bad: str | None) -> tuple[int, float]:
+        torch.manual_seed(0)
+        model = DormouseModel(config).to(torch.bfloat16)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2)
+        x = torch.zeros(1, config.seq_len, dtype=torch.long)
+        y = torch.zeros(1, config.seq_len, dtype=torch.long)
+        if bad == "loss NaN":
+            original = model.loss
+            model.loss = lambda *a, **k: original(*a, **k) * float("nan")
+        elif bad in ("NaN grad", "inf grad"):
+            value = float("nan") if bad == "NaN grad" else float("inf")
+            next(model.parameters()).register_hook(lambda grad, v=value: grad.fill_(v))
+        result = train_step(model, optimizer, x, y, clip=1.0)
+        #: The scrub is the contract: a bad step still leaves finite weights.
+        assert all(torch.isfinite(parameter).all() for parameter in model.parameters())
+        return int(result.bad_steps), float(result.loss)
 
-    def counting_isfinite(value):  # type: ignore[no-untyped-def]
-        isfinite_calls.append(tuple(value.shape))
-        return original_isfinite(value)
-
-    monkeypatch.setattr(torch, "_amp_foreach_non_finite_check_and_unscale_", counting_foreach)
-    monkeypatch.setattr(torch, "isfinite", counting_isfinite)
-    x = torch.zeros(1, config.seq_len, dtype=torch.long)
-    y = torch.zeros(1, config.seq_len, dtype=torch.long)
-    train_step(model, optimizer, x, y, clip=1.0)
-
-    #: Exactly one multi-tensor call, covering every parameter that has a grad.
-    assert foreach_calls == [sum(p.grad is not None for p in model.parameters())]
-    #: Only the loss scalar: no per-parameter isfinite in the default path.
-    assert isfinite_calls == [()]
+    bad_steps, loss = run(None)
+    assert bad_steps == 0
+    assert loss == loss  # finite
+    for case in ("NaN grad", "inf grad", "loss NaN"):
+        bad_steps, loss = run(case)
+        assert bad_steps == 1, case
+        assert (loss != loss) == (case == "loss NaN"), case
