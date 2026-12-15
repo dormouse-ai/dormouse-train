@@ -184,10 +184,21 @@ class PerParamClip:
             reference = table.ref[row]
             seeded = table.seeded[row]
             peak = grad.detach().abs().amax()
+            #: The scrubbed peak: a non-finite peak (inf/nan element) reads as 0, the
+            #: `nan_to_num_` production's pre-scrub does to the gradient itself. The
+            #: reference only ever reads this, so one bad step can seed or move it to
+            #: nan/inf and zero every later gradient for the parameter (audit 2026-12-15
+            #: case1/case2). The factor below still reads the RAW peak, so an inf/nan
+            #: step keeps its old zeroed gradient and counters; only the reference
+            #: update and the seeding step change.
+            clean = torch.nan_to_num(peak, nan=0.0, posinf=0.0, neginf=0.0)
             if not self._seeded_host[index]:
-                reference.copy_(peak)
+                reference.copy_(clean)
                 seeded.fill_(1)
                 self._seeded_host[index] = True
+                #: `continue` used to return the gradient untouched, unlike the fused
+                #: arm whose scale kernel scrubs. Scrub it identically now.
+                grad.nan_to_num_(nan=0.0, posinf=0.0, neginf=0.0)
                 continue
             #: A parameter whose first gradient is exactly zero (a low-rank factor whose
             #: partner is still zero at step 0) would otherwise keep a zero ceiling and
@@ -200,8 +211,20 @@ class PerParamClip:
             self.scaled += (factor < 1.0).to(torch.int32)
             self.worst.copy_(torch.minimum(self.worst, factor))
             #: `lerp_` reads the clipped part only, so the reference cannot chase a spike.
-            reference.lerp_(torch.minimum(peak, ceiling), 1.0 - self.decay)
-            reference.copy_(torch.where(empty, peak, reference))
+            #: One base rate for every move: with the target capped at the ceiling,
+            #: an upward step gains at most `(1-decay)*(multiple-1)` of the reference
+            #: and a downward step loses at most `1-decay` of it (see module docstring).
+            #: `torch.minimum` propagates a NaN operand and the ceiling itself is
+            #: inf/nan when `peak` is and the reference is empty, so the target is
+            #: built from the scrubbed peak and scrubbed again: a non-finite peak
+            #: moves the reference toward 0 (then the `empty` re-seed below refills
+            #: it from the next finite step) instead of poisoning it permanently.
+            #: A merely overflowing finite ceiling still reads as the peak.
+            target = torch.nan_to_num(
+                torch.minimum(clean, ceiling), nan=0.0, posinf=0.0, neginf=0.0
+            )
+            reference.lerp_(target, 1.0 - self.decay)
+            reference.copy_(torch.where(empty, clean, reference))
             #: `inf * 0` is `nan`, and a `nan` element multiplies through its whole row.
             #: Clearing after the scale is what makes the cap able to bound an overflow
             #: instead of only shrinking a large but finite gradient.

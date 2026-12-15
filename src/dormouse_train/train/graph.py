@@ -249,6 +249,10 @@ class GraphStep:
         #: Python that increments them, so this is what each replay is credited with.
         self.lowbit_per_replay: dict[str, int] = {}
         self.lowbit_totals: dict[str, int] = {}
+        #: Capture-entry buffer identities, held for this GraphStep's lifetime (see
+        #: `_capture`): the graph's exec reads the allocations live at capture entry,
+        #: and a module that rebinds a buffer in its forward drops them right after.
+        self._pinned: list[torch.Tensor] = []
         self._code_builds = 0
         self.codes_per_replay = 0
         self.scales_per_replay = 0
@@ -377,8 +381,19 @@ class GraphStep:
         #: 1.6B shape with other jobs on the card.
         torch.cuda.empty_cache()
         store_builds = self.model.keystore.builds if self.model.keystore is not None else 0
+        #: The warmups rebind every buffer a module assigns inside its forward (KDA's
+        #: `_alpha_floor_hit/_seen = ... | hit`, model/kda.py), so the capture reads
+        #: the identities live NOW: after capture the module points at the graph's own
+        #: output and drops these. Their blocks return to the allocator, and the
+        #: `empty_cache` below can unmap a fully free segment while the exec still
+        #: reads it (wt-v3 569bb2c: an illegal address on replay, the read faulting in
+        #: the KDA flag kernel). The snapshot above holds host clones for the undo,
+        #: not identities; pin one reference per capture-entry buffer until this
+        #: GraphStep dies.
+        pinned = list(self.model.buffers())
         with torch.cuda.graph(self.graph):
             self._body()
+        self._pinned = pinned
         if self.model.keystore is not None and self.model.keystore.builds != store_builds:
             raise LoudError(
                 "the keystore allocated state inside the captured region",

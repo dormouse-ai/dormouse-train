@@ -91,3 +91,83 @@ def test_a_zero_first_gradient_does_not_pin_the_ceiling_to_zero() -> None:
     clip()
     assert torch.equal(parameter.grad, torch.tensor([1.0, -2.0]))
     assert float(clip.average[0]) > 0.0
+
+
+def test_an_infinite_seeding_gradient_is_scrubbed_and_the_reference_recovers() -> None:
+    """Audit case 1: a first-step `inf` must not seed an infinite reference.
+
+    The seeding step used to copy the raw peak into the reference and return the
+    gradient untouched, so the `inf` element walked into the optimizer and every
+    later step lerp-ed toward `inf`, landing on `nan` and zeroing the parameter
+    forever. The seeding grad is scrubbed like production's pre-scrub (non-finite
+    elements to zero) and the reference seeds from the scrubbed peak.
+    """
+    import torch
+
+    from dormouse_train.train.gradclip import PerParamClip
+
+    parameter = torch.nn.Parameter(torch.zeros(3))
+    parameter.grad = torch.tensor([float("inf"), 1.0, 2.0])
+    clip = PerParamClip([parameter], multiple=4.0, decay=0.99)
+    clip()
+
+    assert torch.isfinite(parameter.grad).all()
+    assert torch.equal(parameter.grad, torch.tensor([0.0, 1.0, 2.0]))
+    assert float(clip.average[0]) == 0.0  # scrubbed peak: never inf
+
+    for _ in range(3):
+        parameter.grad = torch.tensor([1.0, 1.0, 1.0])
+        clip()
+        assert torch.equal(parameter.grad, torch.tensor([1.0, 1.0, 1.0]))
+        reference = float(clip.average[0])
+        assert reference == reference and reference != float("inf")  # finite again
+
+def test_a_nan_seeding_gradient_is_scrubbed_and_the_reference_stays_finite() -> None:
+    """Audit case 2: an all-NaN first gradient used to poison the reference for good."""
+    import torch
+
+    from dormouse_train.train.gradclip import PerParamClip
+
+    parameter = torch.nn.Parameter(torch.zeros(3))
+    parameter.grad = torch.tensor([float("nan"), float("nan"), float("nan")])
+    clip = PerParamClip([parameter], multiple=4.0, decay=0.99)
+    clip()
+
+    assert torch.isfinite(parameter.grad).all()
+    assert torch.equal(parameter.grad, torch.zeros(3))
+    assert float(clip.average[0]) == 0.0  # scrubbed peak: never nan
+
+    for _ in range(3):
+        parameter.grad = torch.tensor([1.0, -1.0, 1.0])
+        clip()
+        assert torch.equal(parameter.grad, torch.tensor([1.0, -1.0, 1.0]))
+        reference = float(clip.average[0])
+        assert reference == reference and reference != float("inf")
+
+def test_a_nan_gradient_after_seeding_does_not_poison_the_reference() -> None:
+    """The ref update reads the scrubbed peak, so a later NaN step cannot nan it.
+
+    `torch.minimum` propagates a NaN operand, so the old update moved the reference
+    to NaN in one step; every later gradient for that parameter was then zeroed.
+    """
+    import torch
+
+    from dormouse_train.train.gradclip import PerParamClip
+
+    parameter = torch.nn.Parameter(torch.zeros(2))
+    parameter.grad = torch.tensor([1.0, 1.0])
+    clip = PerParamClip([parameter], multiple=4.0, decay=0.99)
+    clip()
+    assert float(clip.average[0]) == 1.0
+
+    parameter.grad = torch.tensor([float("nan"), 1.0])
+    clip()
+    assert torch.isfinite(parameter.grad).all()
+    reference = float(clip.average[0])
+    assert reference == reference and reference != float("inf")
+
+    parameter.grad = torch.tensor([0.5, -0.5])
+    clip()
+    assert torch.equal(parameter.grad, torch.tensor([0.5, -0.5]))
+    reference = float(clip.average[0])
+    assert reference == reference and reference != float("inf")

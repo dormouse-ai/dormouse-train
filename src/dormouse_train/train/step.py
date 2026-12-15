@@ -104,6 +104,14 @@ def train_step(
     device = x.device
     masses = None if mask is None else mask.reshape(accum, -1).to(torch.float32).sum(dim=1)
     total_mass = 0.0 if masses is None else float(masses.sum())
+    if masses is not None and total_mass == 0.0:
+        #: `share = mass / total_mass` below would divide by zero (the trainer's
+        #: redraw guarantees make this unreachable in a run; the public API must
+        #: still refuse cleanly, before any forward or backward runs).
+        raise LoudError(
+            "train_step got a mask with no supervised tokens",
+            "pass a mask selecting at least one token, or mask=None for an unmasked step",
+        )
     model.train()
     optimizer.zero_grad(set_to_none=True)
     #: One repack of every low-bit weight per step, so a captured graph records the

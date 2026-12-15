@@ -159,12 +159,18 @@ def factor_kernel(
     factor = _round(libdevice.div_rn(ceiling, floor), CODE)
     #: `clamp(max=1)` copies a NaN through, which a `minimum` would flatten to one.
     factor = tl.where(factor > 1.0, 1.0, factor)
-    #: `torch.minimum` propagates a NaN operand; this is the same rule.
-    end = tl.minimum(peak, ceiling)
-    end = tl.where((peak != peak) | (ceiling != ceiling), float("nan"), end)
+    #: The reference only reads the scrubbed peak (a non-finite peak reads as 0,
+    #: the loop path's `nan_to_num` rule): seeding or moving from the raw peak
+    #: poisoned the reference with nan/inf permanently (audit 2026-12-15).
+    #: The factor above still reads the raw peak, as the loop does. The target
+    #: is scrubbed too, because `tl.minimum` propagates a NaN ceiling; a merely
+    #: overflowing finite ceiling still reads as the (finite) scrubbed peak.
+    clean = tl.where((peak != peak) | (peak == float("inf")), 0.0, peak)
+    end = tl.minimum(clean, ceiling)
+    end = tl.where((end != end) | (end == float("inf")), 0.0, end)
     moved = _fma(alpha, _sub(end, kept, CODE), kept, CODE)
-    moved = tl.where(empty, peak, moved)
-    moved = tl.where(flag == 0, peak, moved)
+    moved = tl.where(empty, clean, moved)
+    moved = tl.where(flag == 0, clean, moved)
     tl.store(ref + pid, moved)
     tl.store(seeded + pid, 1)
     tl.store(factors + pid, factor)

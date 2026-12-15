@@ -90,3 +90,43 @@ def test_accumulated_gradient_is_the_mean_over_every_supervised_token() -> None:
             msg=lambda m, n=name: f"gradient of {n}: {m}",
         )
     assert math.isclose(result.loss, float(full.detach()), rel_tol=1e-5, abs_tol=1e-5)
+
+
+def test_an_all_zero_mask_is_refused_before_any_step() -> None:
+    """A mask supervising no token divides by `total_mass == 0`: refuse it loudly.
+
+    The refusal must land before the forward/backward, so no partial step runs:
+    parameters untouched, no gradients left behind.
+    """
+    import pytest
+    import torch
+    from dormouse_core.errors import LoudError
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.step import train_step
+
+    config = ModelConfig(
+        layers=1,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        head_dim=8,
+        d_ffn=64,
+        vocab=256,
+        seq_len=16,
+        attn_pattern=("gqa",),
+    )
+    model = DormouseModel(config)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2)
+    before = [p.detach().clone() for p in model.parameters()]
+
+    x = torch.zeros(1, config.seq_len, dtype=torch.long)
+    y = torch.zeros(1, config.seq_len, dtype=torch.long)
+    mask = torch.zeros(1, config.seq_len, dtype=torch.bool)
+    with pytest.raises(LoudError, match="no supervised tokens"):
+        train_step(model, optimizer, x, y, clip=1.0, mask=mask)
+
+    for parameter, prior in zip(model.parameters(), before, strict=True):
+        assert torch.equal(parameter.detach(), prior)
+        assert parameter.grad is None
