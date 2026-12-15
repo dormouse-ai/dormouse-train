@@ -1,10 +1,10 @@
 # 600M smoke: train138m.toml scaled by width/depth only, every shipped
 # mechanism kept (ternary_native, nvfp4 read, KDA/KDA/GQA pattern, one
 # residual loop pass, bf16 shadow + adamw8bit, grad checkpointing).
-# cuda_graph=false: capture segfaulted (exit 139, 2026-12-16 smoke attempt
-# at HEAD cd1ece8) in this env before step 0; eager path is the measured
-# path here. 200 steps at 8,192 tok/step = 1,638,400 tokens; this file
-# proves fit and measures step time, it is not the long-run budget.
+# cuda_graph=true: proven on HEAD 55a9241 without expandable_segments
+# (reachable-tensor capture pin; drill 200 steps, graph_replay=200,
+# 9,149 tok/s median, peak 10.072 GiB). 200 steps at 8,192 tok/step =
+# 1,638,400 tokens; this file proves fit, it is not the long-run budget.
 #   meta-count DormouseModel(...).parameters() = 649,638,543
 #   (d_model 1280, layers 15, n_heads 20, d_ffn 5120, vocab 32773)
 # vocab 32773 (not 32768): the on-disk pretrain corpus carries the five
@@ -61,7 +61,7 @@ param_clip_decay = 0.99
 weight_average = 0.995
 bytes_per_token = 3.63578
 grad_checkpoint = true
-cuda_graph = false
+cuda_graph = true
 shadow_dtype = "bf16"
 optimizer = "adamw8bit"
 max_file_mb = 220
