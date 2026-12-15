@@ -57,6 +57,55 @@ def _to_host(value: Any) -> Any:
     return value
 
 
+#: Pin cap for reachable tensors: at/above the caching allocator's 1 MiB
+#: small/large split a tensor occupies large segments that stay mapped while
+#: weights live; the replay crash came from small tensors in dict/list caches
+#: (quant scales, lowbit reads) whose shared segments go fully free.
+_PIN_MAX_BYTES = 1024 * 1024
+
+
+def _reachable_cuda_tensors(module: torch.nn.Module) -> list[torch.Tensor]:
+    """Small CUDA tensors reachable from module state, held by reference only.
+
+    Registered buffers are not the whole live set the captured exec reads:
+    plain tensor attributes inside dict/list caches are missed by
+    `model.buffers()`, and a segment holding only such a tensor is fully
+    free after capture, so the allocator can release and unmap it under the
+    exec (measured at 600M/pack4: SIGSEGV in cuGraphLaunch on the first
+    replay, fixed by holding these identities; removing the post-capture
+    `empty_cache` alone did not fix it). Holding references (no copies, no
+    host sync) keeps those segments mapped. Tensors over `_PIN_MAX_BYTES`
+    are not pinned: pinning every reachable tensor retained ~2.9 GiB of
+    cache copies and OOMed the EMA boundary (measured). The container walk
+    is depth- and count-bounded.
+    """
+    seen: set[int] = set()
+    pinned: list[torch.Tensor] = []
+
+    def visit(value: Any, depth: int) -> None:
+        if depth > 3 or len(pinned) >= 8192:
+            return
+        if isinstance(value, torch.Tensor):
+            if (
+                id(value) not in seen
+                and value.device.type == "cuda"
+                and value.numel() * value.element_size() <= _PIN_MAX_BYTES
+            ):
+                seen.add(id(value))
+                pinned.append(value)
+        elif isinstance(value, dict):
+            for item in value.values():
+                visit(item, depth + 1)
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            for item in value:
+                visit(item, depth + 1)
+
+    for submodule in module.modules():
+        for value in vars(submodule).values():
+            visit(value, 0)
+    return pinned
+
+
 def _restore_in_place(live: Any, saved: Any) -> None:
     """Write a snapshot back into the live objects; never rebind a tensor."""
     if isinstance(saved, torch.Tensor):
@@ -321,9 +370,11 @@ class GraphStep:
         #: graph's own output and drops these; their blocks return to the
         #: allocator, and `empty_cache` below can unmap a fully free segment while
         #: the exec still reads it (measured: an illegal address on replay, the
-        #: read faulting in the KDA flag kernel). Hold one reference per buffer
-        #: until this GraphStep dies.
-        pinned = list(self.model.buffers())
+        #: read faulting in the KDA flag kernel). At 600M the same fault came
+        #: from small tensors in module dict/list caches that `buffers()`
+        #: misses, so hold every reachable small tensor (see
+        #: `_reachable_cuda_tensors`) until this GraphStep dies.
+        pinned = _reachable_cuda_tensors(self.model)
         with torch.cuda.graph(self.graph):
             self._body()
         self._pinned = pinned
