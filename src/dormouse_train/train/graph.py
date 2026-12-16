@@ -192,12 +192,19 @@ class GraphStep:
             for group in optimizer.param_groups:
                 group_lr = group["lr"]
                 if isinstance(group_lr, torch.Tensor):
-                    raise LoudError(
-                        "cuda_graph body_only needs a Python-float learning rate, "
-                        f"got a tensor ({type(group_lr).__name__})",
-                        "build AdamW8Bit with a float lr for body_only, "
-                        "or drop body_only so the step stays captured",
-                    )
+                    # A resumed run hands back a device tensor rate (resume.
+                    # restore tensorises it for a graph run). Fold it to a
+                    # float once here, before capture: never per replay, so
+                    # the eager step after the replay stays sync-free. The
+                    # trainer overwrites the rate from the schedule each step.
+                    if group_lr.numel() != 1:
+                        raise LoudError(
+                            "cuda_graph body_only needs a scalar learning rate, "
+                            f"got a tensor with {group_lr.numel()} elements",
+                            "build AdamW8Bit with a float lr for body_only, "
+                            "or drop body_only so the step stays captured",
+                        )
+                    group["lr"] = float(group_lr.detach())
             if not isinstance(optimizer, AdamW8Bit):
                 raise LoudError(
                     f"cuda_graph body_only needs AdamW8Bit, got {type(optimizer).__name__}",

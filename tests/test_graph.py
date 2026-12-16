@@ -267,6 +267,54 @@ def test_the_body_only_graph_steps_eagerly_and_reports_both_counters() -> None:
     assert counters.snapshot().get("eightbit_steps", 0) >= 3
 
 
+@needs_cuda
+@pytest.mark.gpu
+def test_a_body_only_graph_accepts_a_resumed_tensor_learning_rate() -> None:
+    """A resumed run hands body-only a device tensor rate; fold it once, pre-capture.
+
+    `resume.restore` tensorises the rate for a graph run, but the eager
+    `AdamW8Bit.step()` after a body-only replay reads a Python float per step:
+    a tensor there would synchronise every step. `GraphStep` converts the
+    scalar tensor once at construction, so replays stay sync-free.
+    """
+    model, optimizer = _eightbit_pair(21)
+    rate = torch.tensor(LR, device=DEVICE)
+    for group in optimizer.param_groups:
+        group["lr"] = rate
+    counters = Counters()
+    graph = GraphStep(
+        model,
+        optimizer,
+        batch=BATCH,
+        seq_len=EIGHT.seq_len,
+        clip=1.0,
+        device=DEVICE,
+        counters=counters,
+        body_only=True,
+    )
+    for group in optimizer.param_groups:
+        assert isinstance(group["lr"], float)
+        assert group["lr"] == pytest.approx(LR)
+    x, y = _batch(22, EIGHT)
+    result = graph.step(x, y, lr=LR)
+    assert math.isfinite(float(result.loss))
+    assert counters.snapshot().get("graph_replay", 0) == 1
+    # A non-scalar rate has no float reading; refuse it at construction.
+    _, bad = _eightbit_pair(23)
+    for group in bad.param_groups:
+        group["lr"] = torch.tensor([LR, LR], device=DEVICE)
+    with pytest.raises(LoudError, match="scalar"):
+        GraphStep(
+            model,
+            bad,
+            batch=BATCH,
+            seq_len=EIGHT.seq_len,
+            clip=1.0,
+            device=DEVICE,
+            body_only=True,
+        )
+
+
 def _eightbit_pair(seed: int) -> tuple[DormouseModel, AdamW8Bit]:
     """Two models from one seed with the optimizer the body-only graph needs."""
     torch.manual_seed(seed)
