@@ -1,0 +1,86 @@
+# 600M first long run: train600m_smoke.toml scaled to 500M tokens, every
+# shipped mechanism kept (ternary_native, nvfp4 read, KDA/KDA/GQA pattern,
+# one residual loop pass, bf16 shadow + adamw8bit, grad checkpointing).
+#   meta-count DormouseModel(...).parameters() = 649,638,543
+#   (d_model 1280, layers 15, n_heads 20, d_ffn 5120, vocab 32773)
+# Data manifest (runprep 2026-12-16, sha256 streaming):
+#   train   /home/sehaxe/dormouse2/train/data-pretrain-bound/train.bin
+#           639,551,356 B = 319,775,678 uint16 tokens,
+#           sha256 0d0037a6b0022153c3f9fec3e550479a363bf50ec89ead75c0c6f65b8edabc4b
+#   heldout /home/sehaxe/dormouse2/train/data-agentic-special/heldout.bin
+#           460,390 B = 230,195 uint16 tokens,
+#           sha256 0bcc6f537abcae0ec1cfeb6f13a4ca55783eb09a085ddbcf91f049c45b801cef
+#           (heldout manifest tokens=230195 agrees; bytes_per_token=2.911783
+#           is the effective BPB denominator, trainer reads it from
+#           heldout.bin.json; this file's value is the fallback only)
+# Tokenizer identity: tokenizer32k_special.json is the file both corpora were
+# tokenized with (heldout manifest tokenizer_sha 0eaa43c9...bba77 matches
+# this file); its len with added tokens is 32773 == model.vocab.
+# Added ids 32768..32772 = <|user|> <|assistant|> <|end|> <|tool|> <|result|>.
+# In train.bin only 32770 (<|end|>) occurs (396,724x full corpus); the other
+# four never occur in pretrain (full-corpus count 0), they do occur in heldout.
+# Eval: fixed deterministic tiling from heldout token 0 (TokenBin.eval_batch),
+# eval_batches=16 x 2048 scored tokens = 32,768-token denominator, same
+# windows every eval. Max possible batches on this heldout: 112.
+# Checkpoint: single rolling ckpt.pt overwritten atomically
+# (train/checkpoint.py save() os.replace; trainer.py ckpt_every), retained
+# size = one checkpoint (~5.2 GB measured at smoke step 200) at any cadence;
+# ckpt_every=1000 (~15 min of steps) bounds lost work on a crash.
+# Steps: total = tokens // (batch*seq_len*pack_docs*accum)
+#        = 500,000,000 // 8192 = 61,035 steps (trainer.py step_budget).
+[model]
+layers = 15
+d_model = 1280
+n_heads = 20
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 5120
+vocab = 32773
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+activation_store = "bf16"
+
+[data]
+train = "/home/sehaxe/dormouse2/train/data-pretrain-bound/train.bin"
+heldout = "/home/sehaxe/dormouse2/train/data-agentic-special/heldout.bin"
+tokenizer = "tokenizer32k_special.json"
+dtype = "uint16"
+
+[train]
+tokens = 500000000
+batch = 1
+pack_docs = 4
+lr = 5e-6
+warmup = 0.02
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/train600m_run"
+eval_batches = 16
+eval_every = 500
+ckpt_every = 1000
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.995
+bytes_per_token = 2.911783
+grad_checkpoint = true
+cuda_graph = true
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 220
