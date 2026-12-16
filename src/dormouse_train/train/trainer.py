@@ -784,6 +784,22 @@ class Trainer:
                     journal.write("alpha_clamped", step=done)
                     reset_alpha_clamped(model)
 
+                #: AttnRes telemetry: the one host read of the device-side gate
+                #: accumulators and per-pass CEs, taken at this eval boundary
+                #: only (never per step), like the boundary loss read above.
+                attnres_gamma_mean: float | None = None
+                attnres_gamma_absmax: float | None = None
+                attnres_pass_ce: list[float] | None = None
+                if config.model.attnres:
+                    if model._gamma_sum is not None and model._gamma_elems:
+                        attnres_gamma_mean = round(float(model._gamma_sum) / model._gamma_elems, 6)
+                        attnres_gamma_absmax = (
+                            round(float(model._gamma_absmax), 6)
+                            if model._gamma_absmax is not None
+                            else None
+                        )
+                    if model._pass_ce:
+                        attnres_pass_ce = [round(float(value), 6) for value in model._pass_ce]
                 journal.write(
                     "eval",
                     step=step,
@@ -797,6 +813,9 @@ class Trainer:
                     param_clip_scaled=(int(clip.scaled) if clip is not None else None),
                     param_clip_worst=(float(clip.worst) if clip is not None else None),
                     state_absmax=round(model.state_absmax, 4),
+                    attnres_gamma_mean=attnres_gamma_mean,
+                    attnres_gamma_absmax=attnres_gamma_absmax,
+                    attnres_pass_ce=attnres_pass_ce,
                     activation_store=config.model.activation_store,
                     fp4_act_store=counters.counts.get("fp4_act_store", 0),
                     counters=counters.snapshot(),

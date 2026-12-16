@@ -25,9 +25,9 @@ from torch.utils.checkpoint import checkpoint
 
 from . import fused
 
-__all__ = ["GATE_CEIL", "GATE_FLOOR", "LoopGates"]
+__all__ = ["ANCHOR_RANK", "GATE_CEIL", "GATE_FLOOR", "GATE_RANK", "AttnResLoop", "LoopGates"]
 
-__concepts__ = ("LoopGates",)
+__concepts__ = ("LoopGates", "AttnResLoop")
 
 GATE_FLOOR = 0.05
 GATE_CEIL = 1.0
@@ -86,6 +86,192 @@ class LoopGates(nn.Module):
             f"passes={self.passes}, floor={GATE_FLOOR}, ceil={GATE_CEIL}, "
             f"exposure={float(self.exposure):.2f}"
         )
+
+
+#: Bottleneck width of the cross-loop gate (`P in R^{64 x 2d}`, PAPER formula).
+GATE_RANK = 64
+#: Rank of the FERN anchor's low-rank `W_h` (`d x 64` then `64 x d` per loop site).
+ANCHOR_RANK = 64
+
+
+def _rms(x: torch.Tensor) -> torch.Tensor:
+    """Per-token RMS in fp32, `[..., 1]`; the shared eps of every norm here."""
+    return torch.sqrt(x.float().pow(2).mean(dim=-1, keepdim=True) + 1e-6)
+
+
+def _vhat(v: torch.Tensor) -> torch.Tensor:
+    """`v / RMS(v)` in fp32 (the depth-mix normalisation, PAPER)."""
+    return v.float() / _rms(v)
+
+
+def _plain_rmsnorm(x: torch.Tensor) -> torch.Tensor:
+    """Gain-free RMSNorm in fp32: the gate reads `RMSNorm(x)`, not a learned norm."""
+    return x.float() / _rms(x)
+
+
+def _mix(q: torch.Tensor, candidates: list[torch.Tensor]) -> torch.Tensor:
+    """`sum_j alpha_j vhat_j`, `alpha = softmax(q^T vhat_j / sqrt(d))` per token."""
+    hats = [_vhat(v) for v in candidates]
+    qf = q.float()
+    scores = torch.stack([(hat * qf).sum(dim=-1) for hat in hats], dim=-1)
+    alpha = torch.softmax(scores / qf.numel() ** 0.5, dim=-1)
+    out = hats[0] * alpha[..., 0:1]
+    for index, hat in enumerate(hats[1:], start=1):
+        out = out + hat * alpha[..., index : index + 1]
+    return out.to(candidates[0].dtype)
+
+
+class AttnResLoop(nn.Module):
+    """AttnRes depth reads + gated cross-loop message for the loop arms.
+
+    Per sublayer site a learned depth query mixes the completed block sums
+    and the current block's running sum; in loop layers a second query mixes
+    the previous pass's block sums into a message `m`, admitted through
+    `x' = kappa x + gamma m` with `z = P[RMSNorm(x); RMSNorm(m)]`,
+    `kappa = 1 - tanh(Fz)`, `gamma = tanh(Gz)` (PAPER formulas).
+
+    Init: depth/cross queries zero (uniform mix), `P` small-random
+    (std 0.02 from the ambient RNG the trainer seeds before build), `F = G =
+    0` exactly, so `gamma == 0` and `kappa == 1` at init and the message is
+    blocked while gradients to `F`/`G` (through a nonzero `z`) are not.
+    All-zero `P` too would deadlock both. The optional FERN anchor frames
+    each previous-pass sum per site as `s = x0 + RMS(x0) * Wh RMSNorm(v)`
+    with low-rank `Wh` (rank `ANCHOR_RANK`), both factors small-random
+    (std 0.02); `s(alpha v) = s(v)`, so the message scale is set by the
+    prelude anchor `x0`, not by the carried state. At init `gamma == 0`
+    still blocks the framed message, so the P1-twin identity holds for the
+    anchor arm too (it need not, per the task, but it does).
+
+    Deviations forced by the allowed file set: the attn-Q/K/V cross-loop
+    readers collapse to one attn-input reader, because separate Q/K/V
+    mixing would edit `gqa.py`/`kda.py`; the mixed stream feeds `norm1`, so
+    Q, K and V all read the gated mixture. Readers are raw `nn.Parameter`
+    tensors, never `nn.Linear`, so the block ternarisation cannot reach
+    them (QAT exclusion by construction).
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        loop_layers: int,
+        coda_layers: int,
+        *,
+        anchor: bool = False,
+    ) -> None:
+        """Build depth readers for loop+coda layers, message gates for loop layers."""
+        super().__init__()
+        if d_model < 1 or loop_layers < 1:
+            raise LoudError(
+                f"AttnResLoop(d_model={d_model}, loop_layers={loop_layers})",
+                "the loop window and the residual width must be positive",
+            )
+        self.d_model = d_model
+        self.loop_layers = loop_layers
+        self.coda_layers = coda_layers
+        self.anchor = anchor
+        #: [attnres layer, sublayer, d]; zero = uniform depth mix at init.
+        self.depth_q = nn.Parameter(torch.zeros(loop_layers + coda_layers, 2, d_model))
+        #: Final-output reader over v0..v4.
+        self.final_q = nn.Parameter(torch.zeros(d_model))
+        #: [loop layer, sublayer, d]; zero = uniform message mix at init.
+        self.cross_u = nn.Parameter(torch.zeros(loop_layers, 2, d_model))
+        #: Gate bottleneck; P small-random, F/G exactly zero (see class docstring).
+        self.gate_P = nn.Parameter(torch.empty(loop_layers, 2, GATE_RANK, 2 * d_model))
+        nn.init.normal_(self.gate_P, std=0.02)
+        self.gate_F = nn.Parameter(torch.zeros(loop_layers, 2, d_model, GATE_RANK))
+        self.gate_G = nn.Parameter(torch.zeros(loop_layers, 2, d_model, GATE_RANK))
+        self.anchor_down: nn.Parameter | None
+        self.anchor_up: nn.Parameter | None
+        if anchor:
+            self.anchor_down = nn.Parameter(torch.empty(loop_layers, 2, d_model, ANCHOR_RANK))
+            nn.init.normal_(self.anchor_down, std=0.02)
+            self.anchor_up = nn.Parameter(torch.empty(loop_layers, 2, ANCHOR_RANK, d_model))
+            nn.init.normal_(self.anchor_up, std=0.02)
+        else:
+            self.anchor_down = None
+            self.anchor_up = None
+
+    def read_segment(
+        self,
+        attnres_layer: int,
+        loop_layer: int,
+        sublayer: int,
+        has_prev: int,
+        running: torch.Tensor,
+        x0: torch.Tensor,
+        prev0: torch.Tensor,
+        prev1: torch.Tensor,
+        *base: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """One sublayer's depth read plus gated message, as one checkpointable segment.
+
+        `prev0`/`prev1` are the previous pass's two block sums (zeros when
+        `has_prev` is 0); `loop_layer` -1 means no message site (coda). The
+        training path checkpoints this so the fp32 mixes are recomputed in
+        the backward instead of saved per site; `gamma` is returned for
+        device-side telemetry accumulated by the caller outside the segment
+        (replay must not re-count). No counters are touched in here.
+        """
+        stream = _mix(self.depth_q[attnres_layer, sublayer], [*base, running])
+        gamma = stream.new_zeros((), dtype=torch.float32)
+        if loop_layer >= 0 and has_prev:
+            stream, got = self.gated_input(loop_layer, sublayer, stream, [prev0, prev1], x0, None)
+            assert got is not None
+            gamma = got
+        return stream, gamma
+
+    def depth_input(
+        self, attnres_layer: int, sublayer: int, candidates: list[torch.Tensor]
+    ) -> torch.Tensor:
+        """Depth-mixed stream for one sublayer of a loop or coda layer."""
+        return _mix(self.depth_q[attnres_layer, sublayer], candidates)
+
+    def final_input(self, candidates: list[torch.Tensor]) -> torch.Tensor:
+        """Depth mix over v0..v4 for the output reader."""
+        return _mix(self.final_q, candidates)
+
+    def _frame(
+        self, loop_layer: int, sublayer: int, v: torch.Tensor, x0: torch.Tensor
+    ) -> torch.Tensor:
+        """FERN anchor framing of one previous-pass sum (scale-invariant in `v`)."""
+        assert self.anchor_down is not None and self.anchor_up is not None
+        down = self.anchor_down[loop_layer, sublayer].float()
+        up = self.anchor_up[loop_layer, sublayer].float()
+        framed = _plain_rmsnorm(v) @ down @ up
+        return (x0.float() + _rms(x0) * framed).to(v.dtype)
+
+    def gated_input(
+        self,
+        loop_layer: int,
+        sublayer: int,
+        x_mix: torch.Tensor,
+        prev_sums: list[torch.Tensor] | None,
+        x0: torch.Tensor,
+        counters: Counters | None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """`kappa x + gamma m` for passes >= 2; identity on pass 1 (`prev_sums` None).
+
+        Returns `(x', gamma)` with `gamma` fp32 on `x_mix`'s device; the
+        caller accumulates telemetry on device (no host read here).
+        """
+        if prev_sums is None:
+            return x_mix, None
+        if counters is not None:
+            counters.count("attnres_msg")
+        framed = (
+            [self._frame(loop_layer, sublayer, v, x0) for v in prev_sums]
+            if self.anchor
+            else prev_sums
+        )
+        message = _mix(self.cross_u[loop_layer, sublayer], framed)
+        pair = torch.cat(
+            [_plain_rmsnorm(x_mix), _plain_rmsnorm(message)], dim=-1
+        )  # [B, S, 2d] fp32
+        z = pair @ self.gate_P[loop_layer, sublayer].float().T  # [B, S, 64]
+        gamma = torch.tanh(z @ self.gate_G[loop_layer, sublayer].float().T)
+        kappa = 1.0 - torch.tanh(z @ self.gate_F[loop_layer, sublayer].float().T)
+        mixed_f = kappa * x_mix.float() + gamma * message.float()
+        return mixed_f.to(x_mix.dtype), gamma
 
 
 def pass_stream(

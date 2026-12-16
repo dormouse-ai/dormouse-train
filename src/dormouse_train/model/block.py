@@ -290,6 +290,53 @@ class Block(nn.Module):
         """`x [batch, seq, d_model]` in, the residual stream out, same shape."""
         return self.run(x, counters, positions=positions)[0]
 
+    def run_parts(
+        self,
+        x: torch.Tensor,
+        counters: Counters | None = None,
+        state0: torch.Tensor | None = None,
+        *,
+        attn_in: torch.Tensor | None = None,
+        mlp_in: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """The two sublayer writes and, for KDA, the new state.
+
+        `attn_in`/`mlp_in`, when given, replace the streams the sublayers read
+        (the AttnRes depth/message mix, `loops.AttnResLoop`); the writes are
+        still `attn(norm1(attn_in))` and `mlp(norm2(mlp_in))`. With neither
+        given this is exactly the plain pre-norm block: the MLP reads the
+        fused residual-norm of `x + attn_out`, so `run` below is unchanged.
+        """
+        _, attn_out, mlp_out, state = self._parts(x, counters, state0, attn_in, mlp_in, None)
+        return attn_out, mlp_out, state
+
+    def _parts(
+        self,
+        x: torch.Tensor,
+        counters: Counters | None,
+        state0: torch.Tensor | None,
+        attn_in: torch.Tensor | None,
+        mlp_in: torch.Tensor | None,
+        positions: torch.Tensor | None,
+    ) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """`run_parts` plus the plain residual stream when the MLP reads it.
+
+        The fused `residual_norm` runs once on the plain path and `run` uses
+        its first output, so the plain block is the same kernel sequence
+        (and the same counter) as before the tap existed.
+        """
+        attn_src = x if attn_in is None else attn_in
+        attn_out, state = self._branch(self.norm1(attn_src, counters), counters, state0, positions)
+        residual: torch.Tensor | None = None
+        if mlp_in is None:
+            residual, normed = fused.residual_norm(
+                x, attn_out, self.norm2.weight, self.norm2.eps, counters
+            )
+        else:
+            normed = self.norm2(mlp_in, counters)
+        mlp_out = cast(torch.Tensor, self.mlp(normed, counters))
+        return residual, attn_out, mlp_out, state
+
     def run(
         self,
         x: torch.Tensor,
@@ -298,9 +345,27 @@ class Block(nn.Module):
         positions: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Residual stream and, for KDA, the new state (`state0` carries it in)."""
-        attn_out, state = self._branch(self.norm1(x, counters), counters, state0, positions)
-        x, normed = fused.residual_norm(x, attn_out, self.norm2.weight, self.norm2.eps, counters)
-        return cast(torch.Tensor, x + self.mlp(normed, counters)), state
+        residual, _, mlp_out, state = self._parts(x, counters, state0, None, None, positions)
+        assert residual is not None
+        return residual + mlp_out, state
+
+    def attn_write(
+        self,
+        stream: torch.Tensor,
+        counters: Counters | None = None,
+        state0: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """`attn(norm1(stream))` and the KDA state: the write `run_parts` taps first.
+
+        Split out because the AttnRes MLP read depends on this write through
+        the block running sum, so one `run_parts` call cannot serve both
+        sublayer reads; the plain path never calls this.
+        """
+        return self._branch(self.norm1(stream, counters), counters, state0, None)
+
+    def mlp_write(self, stream: torch.Tensor, counters: Counters | None = None) -> torch.Tensor:
+        """`mlp(norm2(stream))`: the write `run_parts` taps second (see `attn_write`)."""
+        return cast(torch.Tensor, self.mlp(self.norm2(stream, counters), counters))
 
     def run_pure(
         self,

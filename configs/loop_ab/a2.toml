@@ -1,0 +1,74 @@
+# loop_ab arm a2 (diagnostic): arm a plus attnres=true at loop_passes=1, so
+# no loop pass ever runs. This is the P1 twin of the b/c/d AttnRes stack:
+# its init CE (~16, the AttnRes-init cost) against arm a's plain init CE
+# separates that cost from the loop effect (b/c/d minus a2 is the loop).
+# loop_anchor is deliberately unset: anchoring only frames the pass>=2
+# message and is inert at P1. All other fields are arm a's (train138m.toml
+# scaled by width/depth only, LR fields unchanged, schedule by run
+# fraction): ternary_native, nvfp4 read, KDA/KDA/GQA pattern, bf16 shadow
+# + adamw8bit, grad checkpointing.
+# cuda_graph=false: capture segfaulted (exit 139, 2026-12-16 smoke attempt
+# at HEAD cd1ece8) in this env before step 0; eager path is the measured
+# path here. IsoFLOP budget 491,520,000 layer-apps at 15 applications/token
+# (4 prelude + 11 loop+coda, one pass): 4,000 steps x 8,192 = 32,768,000 tokens.
+#   meta-count DormouseModel(...).parameters() = 649,638,543
+#   (d_model 1280, layers 15, n_heads 20, d_ffn 5120, vocab 32773)
+# vocab 32773 (not 32768): the on-disk pretrain corpus carries the five
+# added-token ids 32768..32772; production's /mnt corpus is absent here.
+[model]
+layers = 15
+d_model = 1280
+n_heads = 20
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 5120
+vocab = 32773
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+attnres = true
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+activation_store = "bf16"
+
+[data]
+train = "/home/sehaxe/dormouse2/train/data-pretrain-bound/train.bin"
+heldout = "/home/sehaxe/dormouse2/train/data-agentic-special/heldout.bin"
+tokenizer = "tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 32768000  # 4000 steps x 8192 tok/step
+batch = 1
+pack_docs = 4
+lr = 5e-6
+warmup = 0.02
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/loop_ab/a2"
+eval_batches = 2
+eval_every = 1
+ckpt_every = 200
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.995
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = false
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 220

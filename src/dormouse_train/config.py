@@ -74,6 +74,14 @@ class ModelConfig:
     loop_bias_end: float = 2.2
     loop_scan_halo: int = 0
     loop_scan: bool = False
+    #: AttnRes depth reads + gated cross-loop message (prelude/loop/coda form);
+    #: allowed at loop_passes=1 (the P1+AttnRes diagnostic arm). Empty weights
+    #: mean the spec default built from loop_passes: 0.5 per earlier pass, 1.0 last.
+    #: Entries are float strings ("0.5"): the TOML loader's only tuple reader is
+    #: tuple[str, ...], and the model parses each entry with float() at use.
+    attnres: bool = False
+    loop_anchor: bool = False
+    loop_pass_ce_weights: tuple[str, ...] = ()
     loop_scan_incompatible: tuple[str, ...] = ()
     delta_experts: int = 0
     delta_rank: int = 32

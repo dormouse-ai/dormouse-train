@@ -25,8 +25,8 @@ from . import actstore, embed, fused, hbit, loops, lowbit_mm, scan
 from .block import Block, RMSNorm
 from .delta import DeltaExperts, load_balance_loss
 from .format_head import FormatHead
-from .loops import LoopGates
-from .loss import LOSS_CHUNK
+from .loops import AttnResLoop, LoopGates
+from .loss import LOSS_CHUNK, chunked_loss
 from .model_loss import LossMixin
 
 __all__ = ["DormouseModel"]
@@ -57,8 +57,17 @@ class DormouseModel(LossMixin, nn.Module):
         self.loop_start = min(self.loop_start, config.layers - 1)
         self.loop_end = min(self.loop_end, config.layers)
         self.loop_gates: LoopGates | None = None
+        self.attnres_loop: AttnResLoop | None = None
+        #: Per-pass normalised hiddens of the last attnres forward, and their
+        #: detached CEs from the last loss call (trainer reads at boundaries).
+        self._pass_hiddens: list[torch.Tensor] = []
+        self._pass_ce: list[torch.Tensor] = []
+        #: Device-side gate telemetry accumulators; read once per eval boundary.
+        self._gamma_sum: torch.Tensor | None = None
+        self._gamma_absmax: torch.Tensor | None = None
+        self._gamma_elems = 0
 
-        if self.loop_passes > 1:
+        if self.loop_passes > 1 and not config.attnres:
             if not (0.0 <= config.loop_start_frac < config.loop_end_frac <= 1.0):
                 raise LoudError(
                     f"loop window [{config.loop_start_frac}, {config.loop_end_frac}] "
@@ -115,6 +124,17 @@ class DormouseModel(LossMixin, nn.Module):
                 config.format_vocab or config.vocab,
                 (config.format_vocab or config.vocab) - config.vocab,
             )
+        if config.attnres:
+            #: Built last so the gate's small-random draw cannot shift the
+            #: backbone's init draws from the plain twin at the same seed.
+            #: The full gate set exists even at loop_passes=1 (unused there),
+            #: so a P1 twin loads a P3 state dict strictly.
+            self.attnres_loop = AttnResLoop(
+                config.d_model,
+                self.loop_end - self.loop_start,
+                config.layers - self.loop_end,
+                anchor=config.loop_anchor,
+            )
 
     @property
     def _loop_end_at(self) -> int:
@@ -166,6 +186,23 @@ class DormouseModel(LossMixin, nn.Module):
         for on, name, counter, why in rows:
             if on:
                 counters.enable(name, counter=counter, why=why)
+        if cfg.attnres:
+            #: Materialise the zero: KDA state resets every pass, so the scan
+            #: carry must stay 0. Counted, not enabled: enable() would require
+            #: >0 at counters.check(), which a correct attnres run never reaches.
+            counters.count("scan_carry", 0)
+        if cfg.attnres and self.loop_passes > 1:
+            counters.enable(
+                "attnres_msg",
+                counter="attnres_msg",
+                why="every gated message application in passes >= 2 must report",
+            )
+            for index in range(self.loop_passes - 1):
+                counters.enable(
+                    f"attnres_pass_ce_{index + 1}",
+                    counter=f"attnres_pass_ce_{index + 1}",
+                    why=f"per-pass CE for pass {index + 1} must be scored every loss call",
+                )
 
     def _call_block(
         self,
@@ -241,6 +278,13 @@ class DormouseModel(LossMixin, nn.Module):
         if counters is not None:
             self._arm_counters(counters)
         h = cast(torch.Tensor, self.embed(x))
+        if self.config.attnres:
+            if state is not None or state_out is not None:
+                raise LoudError(
+                    "attnres cannot run sleep chunks: KDA state does not cross chunks here",
+                    "set sleep_chunks=0, or turn attnres off",
+                )
+            return self._merge_docs(self._hidden_attnres(h, counters), batch, docs)
         if self._full_loop_requested() and torch.is_grad_enabled():
             self._require_full_loop(state)
             h = self._full_loop(h, counters, mode=self._store_mode())
@@ -288,6 +332,264 @@ class DormouseModel(LossMixin, nn.Module):
                 h = loops.run_loop(self, h, counters, on_pass)
         return self._merge_docs(self._tail(h), batch, docs)
 
+    def _pass_ce_weights(self) -> tuple[float, ...]:
+        """Per-pass CE weights: config override, else 0.5 per earlier pass, 1.0 last."""
+        weights = self.config.loop_pass_ce_weights
+        if weights:
+            return tuple(float(weight) for weight in weights)
+        passes = max(1, self.loop_passes)
+        return (0.5,) * (passes - 1) + (1.0,)
+
+    def loss(
+        self,
+        x: torch.Tensor,
+        y: torch.Tensor,
+        *,
+        mask: torch.Tensor | None = None,
+        chunk: int | None = None,
+        counters: Counters | None = None,
+    ) -> torch.Tensor:
+        """AttnRes arms score every pass through coda+head; others defer to LossMixin.
+
+        `_hidden` has no targets, so the per-pass CEs are formed here from
+        the stored pass hiddens and appended to `_aux` as raw (ce, weight)
+        pairs. The training value is their normalised mean over all passes,
+        final pass included; eval returns the final CE only. At init
+        `gamma == 0`, so passes 2..P recompute pass 1 exactly and their CEs
+        start equal to the final CE, making the normalised value that CE.
+        """
+        if not self.config.attnres or int(self.config.sleep_chunks) > 1:
+            return super().loss(x, y, mask=mask, chunk=chunk, counters=counters)
+        chunk = self.loss_chunk if chunk is None else chunk
+        weights = self._target_weights(mask)
+        hidden = self._hidden(x, counters).reshape(-1, self.config.d_model)
+        value = chunked_loss(
+            self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk, counters=counters
+        )
+        pass_weights = self._pass_ce_weights()
+        self._pass_ce = []
+        #: Aux from the forward itself (e.g. delta balance); pass CEs append below.
+        forward_aux = list(self._aux)
+        pass_ces: list[torch.Tensor] = []
+        for index, pass_hidden in enumerate(self._pass_hiddens[:-1]):
+            ce = chunked_loss(
+                self.head,
+                pass_hidden.reshape(-1, self.config.d_model),
+                y.reshape(-1),
+                weights=weights,
+                chunk=chunk,
+                counters=counters,
+            )
+            pass_ces.append(ce)
+            self._pass_ce.append(ce.detach())
+            if counters is not None:
+                counters.count(f"attnres_pass_ce_{index + 1}")
+            self._aux.append((ce, pass_weights[index]))
+        if not self.training:
+            return value
+        #: Normalised per-pass mean, final weight included: at init this is
+        #: exactly the final CE (the old plain sum reported 2x it at P3).
+        weighted = pass_weights[-1] * value + sum(
+            weight * ce for weight, ce in zip(pass_weights[:-1], pass_ces, strict=True)
+        )
+        value = weighted / sum(pass_weights)
+        for aux, coefficient in forward_aux:
+            value = value + coefficient * aux
+        return value
+
+    def _accum_gamma(self, gamma: torch.Tensor | None) -> None:
+        """Device-side `sum|gamma|`/`max|gamma|` accumulation (no host read)."""
+        if gamma is None:
+            return
+        assert self._gamma_sum is not None and self._gamma_absmax is not None
+        #: Detached: telemetry must not pin the gate graph (every site's
+        #: fp32 pair/z activations) alive for the rest of the forward.
+        flat = gamma.detach().abs()
+        self._gamma_sum = self._gamma_sum + flat.sum()
+        self._gamma_absmax = torch.maximum(self._gamma_absmax, flat.max())
+        self._gamma_elems += int(flat.numel())
+
+    def _call_parts(
+        self, block: nn.Module, stream: torch.Tensor, counters: Counters | None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """`Block.run_parts` with the stack's checkpointing (state0 always None)."""
+        run_parts = cast(Callable[..., Any], block.run_parts)
+        if self.grad_checkpoint and torch.is_grad_enabled():
+            if counters is not None:
+                counters.count("ckpt_blocks")
+            outcome = checkpoint(run_parts, stream, counters, None, use_reentrant=False)
+        else:
+            outcome = run_parts(stream, counters, None)
+        return cast(tuple[torch.Tensor, torch.Tensor, torch.Tensor | None], outcome)
+
+    def _attnres_block(
+        self,
+        block: nn.Module,
+        *,
+        attnres_layer: int,
+        loop_layer: int | None,
+        base: list[torch.Tensor],
+        running: torch.Tensor,
+        prev_sums: list[torch.Tensor] | None,
+        x0: torch.Tensor,
+        counters: Counters | None,
+    ) -> torch.Tensor:
+        """One loop/coda block under AttnRes: depth read, gated message, writes.
+
+        `running` is this block-group's sum of sublayer writes so far this
+        pass; the returns add this block's two writes to it, in order.
+        KDA state is always fresh (`state0=None`): a pass re-reads the same
+        tokens from the prelude output, and carrying the gist across passes
+        would break the init identity.
+        """
+        loop = self.attnres_loop
+        assert loop is not None
+        attn_write = cast(Callable[..., Any], block.attn_write)
+        mlp_write = cast(Callable[..., Any], block.mlp_write)
+        checkpointed = self.grad_checkpoint and torch.is_grad_enabled()
+
+        def read_stream(sublayer: int, current: torch.Tensor) -> torch.Tensor:
+            """Depth read (+ gated message), checkpointed segment when training.
+
+            Counters and gamma telemetry happen here, outside the segment,
+            so a checkpoint replay recomputes tensors without re-counting.
+            """
+            if checkpointed:
+                if loop_layer is not None and prev_sums is not None and counters is not None:
+                    counters.count("attnres_msg")
+                zeros = torch.zeros_like(current)
+                prev0 = prev_sums[0] if prev_sums else zeros
+                prev1 = prev_sums[1] if prev_sums and len(prev_sums) > 1 else zeros
+                outcome = checkpoint(
+                    loop.read_segment,
+                    attnres_layer,
+                    -1 if loop_layer is None else loop_layer,
+                    sublayer,
+                    1 if prev_sums is not None else 0,
+                    current,
+                    x0,
+                    prev0,
+                    prev1,
+                    *base,
+                    use_reentrant=False,
+                )
+                stream, gamma = outcome
+                if loop_layer is not None and prev_sums is not None:
+                    self._accum_gamma(gamma)
+                return stream
+            stream = loop.depth_input(attnres_layer, sublayer, [*base, current])
+            if loop_layer is not None:
+                stream, gated_gamma = loop.gated_input(
+                    loop_layer, sublayer, stream, prev_sums, x0, counters
+                )
+                self._accum_gamma(gated_gamma)
+            return stream
+
+        gated: list[torch.Tensor] = []
+        for sublayer in (0, 1):
+            stream = read_stream(sublayer, running)
+            gated.append(stream)
+            if sublayer == 0:
+                if checkpointed:
+                    if counters is not None:
+                        counters.count("ckpt_blocks")
+                    outcome = checkpoint(attn_write, stream, counters, None, use_reentrant=False)
+                    attn_out = cast(tuple[torch.Tensor, torch.Tensor | None], outcome)[0]
+                else:
+                    attn_out = cast(
+                        tuple[torch.Tensor, torch.Tensor | None], attn_write(stream, counters, None)
+                    )[0]
+                #: The hi-precision block's attn write is fp32; the plain path
+                #: casts it via residual_norm's cast-like, the tap must too.
+                running = running + attn_out.to(running.dtype)
+        if checkpointed:
+            if counters is not None:
+                counters.count("ckpt_blocks")
+            mlp_out = cast(
+                torch.Tensor, checkpoint(mlp_write, gated[1], counters, use_reentrant=False)
+            )
+        else:
+            mlp_out = cast(torch.Tensor, mlp_write(gated[1], counters))
+        return running + mlp_out.to(running.dtype)
+
+    def _hidden_attnres(self, embed_out: torch.Tensor, counters: Counters | None) -> torch.Tensor:
+        """Prelude once, loop group P times from the prelude anchor, coda per pass.
+
+        Block sums: `v0` embedding, `v1` prelude writes (also the anchor
+        `x0`, reused every pass), `v2[t]`/`v3[t]` per-pass loop-half sums,
+        `v4` coda writes. The coda runs after every pass so each pass has a
+        normalised hidden for its CE; the last pass's hidden is the output.
+        At init (`gamma == 0`) every pass recomputes pass 1 bitwise.
+        """
+        loop = self.attnres_loop
+        assert loop is not None
+        passes = max(1, self.loop_passes)
+        blocks = list(self.blocks)
+        prelude = blocks[: self.loop_start]
+        loop_blocks = blocks[self.loop_start : self.loop_end]
+        coda = blocks[self.loop_end :]
+        half = (len(loop_blocks) + 1) // 2
+        v0 = embed_out
+        stream = v0
+        v1 = torch.zeros_like(v0)
+        for block in prelude:
+            attn_out, mlp_out, _ = self._call_parts(block, stream, counters)
+            stream = stream + attn_out.to(stream.dtype)
+            stream = stream + mlp_out.to(stream.dtype)
+            v1 = v1 + attn_out.to(v1.dtype)
+            v1 = v1 + mlp_out.to(v1.dtype)
+        x0 = v1
+        self._gamma_sum = v0.new_zeros((), dtype=torch.float32)
+        self._gamma_absmax = v0.new_zeros((), dtype=torch.float32)
+        self._gamma_elems = 0
+        self._pass_hiddens = []
+        prev_sums: list[torch.Tensor] | None = None
+        hidden = v0
+        for pass_index in range(passes):
+            running2 = torch.zeros_like(v0)
+            for offset, block in enumerate(loop_blocks[:half]):
+                running2 = self._attnres_block(
+                    block,
+                    attnres_layer=offset,
+                    loop_layer=offset,
+                    base=[v0, v1],
+                    running=running2,
+                    prev_sums=prev_sums,
+                    x0=x0,
+                    counters=counters,
+                )
+            running3 = torch.zeros_like(v0)
+            for offset, block in enumerate(loop_blocks[half:]):
+                running3 = self._attnres_block(
+                    block,
+                    attnres_layer=half + offset,
+                    loop_layer=half + offset,
+                    base=[v0, v1, running2],
+                    running=running3,
+                    prev_sums=prev_sums,
+                    x0=x0,
+                    counters=counters,
+                )
+            running4 = torch.zeros_like(v0)
+            for offset, block in enumerate(coda):
+                running4 = self._attnres_block(
+                    block,
+                    attnres_layer=len(loop_blocks) + offset,
+                    loop_layer=None,
+                    base=[v0, v1, running2, running3],
+                    running=running4,
+                    prev_sums=None,
+                    x0=x0,
+                    counters=counters,
+                )
+            final = loop.final_input([v0, v1, running2, running3, running4])
+            hidden = self._tail(final)
+            self._pass_hiddens.append(hidden)
+            if pass_index > 0 and counters is not None:
+                counters.count("loop_fwd")
+            prev_sums = [running2, running3]
+        return hidden
+
     @staticmethod
     def _merge_docs(h: torch.Tensor, batch: int, docs: int) -> torch.Tensor:
         """`[batch*docs, seq, d]` back to the flat `[batch, docs*seq, d]` window."""
@@ -321,6 +623,7 @@ class DormouseModel(LossMixin, nn.Module):
             for on, name in (
                 (state is not None, "sleep chunks carry KDA state across windows"),
                 (cfg.loop_scan, "loop_scan"),
+                (cfg.attnres, "attnres (its readers are outside the segment)"),
             )
             if on
         ]

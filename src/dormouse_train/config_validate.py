@@ -300,6 +300,35 @@ def validate(config: Config) -> None:
     )
     _need(1 <= m.loop_passes <= 1024, f"loop_passes must be in [1, 1024], got {m.loop_passes}")
     _need(
+        not (m.attnres and m.loop_scan),
+        "attnres refuses loop_scan: a scan pass reads a different slice, the loop "
+        "arms re-read the same tokens from the prelude output",
+    )
+    _need(
+        not (m.loop_anchor and not m.attnres),
+        "loop_anchor frames the AttnRes cross-loop message; it needs attnres=true",
+    )
+    _need(
+        not (m.attnres and m.sleep_chunks > 0),
+        "attnres refuses sleep_chunks: per-pass KDA state resets are the design",
+    )
+    if m.loop_pass_ce_weights:
+        try:
+            parsed_weights = [float(weight) for weight in m.loop_pass_ce_weights]
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"loop_pass_ce_weights={m.loop_pass_ce_weights}: entries must be floats"
+            ) from None
+        _need(
+            len(parsed_weights) == m.loop_passes,
+            f"loop_pass_ce_weights has {len(parsed_weights)} entries for "
+            f"loop_passes={m.loop_passes}",
+        )
+        _need(
+            all(weight >= 0.0 for weight in parsed_weights) and parsed_weights[-1] > 0.0,
+            f"loop_pass_ce_weights={m.loop_pass_ce_weights}: weights >= 0, last > 0",
+        )
+    _need(
         0.0 <= m.loop_start_frac < m.loop_end_frac <= 1.0,
         f"loop_start_frac must be < loop_end_frac, got [{m.loop_start_frac}, {m.loop_end_frac}]",
     )
@@ -338,7 +367,6 @@ _MOVED_MODEL: dict[str, str] = {
     "the depth cascade": "cascade_easy_frac cascade_entropy_threshold loop_depth_cascade",
     "the keystore": "keystore_bits keystore_ivf_clusters keystore_ivf_probes keystore_search",
     "the agreement exit": "loop_agree_stop",
-    "the loop anchor": "loop_anchor",
     "the loop contraction": "loop_contract",
     "the loop extras": "loop_depth_min loop_lipschitz loop_lipschitz_every",
     "depth sampling": "loop_depth_sampling",
