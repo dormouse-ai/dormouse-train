@@ -14,6 +14,7 @@ frequencies. No router parameters, no aux loss. Tokens are grouped per expert
 W1[e], W2[e]; total active FFN FLOPs = 1/rho of dense FFN, params = E*rho
 times dense FFN. No checkpoints are written.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -22,12 +23,11 @@ import math
 import os
 import time
 
+import blockdiff_screen as bd
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
-import blockdiff_screen as bd
 
 VOCAB = bd.VOCAB
 CTX = bd.CTX
@@ -139,14 +139,22 @@ class HBSLayer(nn.Module):
 
 
 class HBSLM(bd.BlockLM):
-    def __init__(self, vocab=VOCAB, d=512, layers=8, heads=8, ff_e=1024, E=16,
-                 gmap: np.ndarray | None = None, K=16, max_len=WIN):
+    def __init__(
+        self,
+        vocab=VOCAB,
+        d=512,
+        layers=8,
+        heads=8,
+        ff_e=1024,
+        E=16,
+        gmap: np.ndarray | None = None,
+        K=16,
+        max_len=WIN,
+    ):
         super().__init__(vocab, d, layers, heads, ff_e, K, max_len)
         self.E = E
         self.ff_e = ff_e
-        self.layers = nn.ModuleList(
-            [HBSLayer(d, heads, ff_e, E) for _ in range(layers)]
-        )
+        self.layers = nn.ModuleList([HBSLayer(d, heads, ff_e, E) for _ in range(layers)])
         gm = np.zeros(256, dtype=np.int64) if gmap is None else np.asarray(gmap, dtype=np.int64)
         self.register_buffer("gmap", torch.from_numpy(gm), persistent=False)
 
@@ -167,7 +175,7 @@ class HBSLM(bd.BlockLM):
 
     def forward_clean(self, x, block_causal: bool = False, save_kv: bool = True):
         assert not block_causal, "HBS screen is AR-only"
-        B, L = x.shape
+        _B, L = x.shape
         dtype = self.tok_emb.weight.dtype
         h = self._embed(x, 0)
         cos, sin = self._rope(0, L, x.device, dtype)
@@ -240,7 +248,7 @@ def selftest():
     cerr = (logits[:, :20] - l2[:, :20]).abs().max().item()
     assert cerr < 1e-5, f"causality leak {cerr}"
     # routing uses current input token
-    order, inv, offs, idxs, counts = m.route(x)
+    order, _inv, _offs, _idxs, counts = m.route(x)
     assert int(counts.sum()) == 2 * 40
     flat_ids = g[x.numpy()].ravel()
     assert np.array_equal(flat_ids[order.cpu().numpy()], np.sort(flat_ids))
@@ -264,18 +272,28 @@ def selftest():
 def build_model(arm: str, args, gmap: np.ndarray | None, device):
     if arm in ("dense", "dense_small"):
         ff = 2048 if arm == "dense" else 1024
-        return bd.BlockLM(
-            d=args.d, layers=args.layers, heads=args.heads, ff=ff, K=16
-        ).to(device).to(torch.float32), ff
+        return bd.BlockLM(d=args.d, layers=args.layers, heads=args.heads, ff=ff, K=16).to(
+            device
+        ).to(torch.float32), ff
     if arm in ("hbs16", "hbs16_shuf", "hbs16_rand"):
         return HBSLM(
-            d=args.d, layers=args.layers, heads=args.heads, ff_e=1024, E=16,
-            gmap=gmap, K=16,
+            d=args.d,
+            layers=args.layers,
+            heads=args.heads,
+            ff_e=1024,
+            E=16,
+            gmap=gmap,
+            K=16,
         ).to(device).to(torch.float32), 1024
     if arm in ("hbs32",):
         return HBSLM(
-            d=args.d, layers=args.layers, heads=args.heads, ff_e=512, E=32,
-            gmap=gmap, K=16,
+            d=args.d,
+            layers=args.layers,
+            heads=args.heads,
+            ff_e=512,
+            E=32,
+            gmap=gmap,
+            K=16,
         ).to(device).to(torch.float32), 512
     raise ValueError(arm)
 
@@ -292,7 +310,7 @@ def run_arm(arm: str, args, gmap: np.ndarray | None, freqs: np.ndarray):
     if steps is None:
         base_flops = flops_per_token(args.d, args.layers, 2048)["total"]
         arm_flops = flops_per_token(args.d, args.layers, ff)["total"]
-        steps = int(round(args.base_steps * base_flops / arm_flops))
+        steps = round(args.base_steps * base_flops / arm_flops)
     opt = bd.make_opt(model, args.lr, args.wd)
     rng = np.random.default_rng(args.seed)
     fl = flops_per_token(args.d, args.layers, ff)
@@ -300,8 +318,8 @@ def run_arm(arm: str, args, gmap: np.ndarray | None, freqs: np.ndarray):
     print(
         f"[{arm}] params={n_params:,} ff={ff} E={getattr(model, 'E', 1)} "
         f"steps={steps} flops/tok={fl['total']:,} "
-        f"flops_ratio_vs_dense={base_fl['total']/fl['total']:.4f} "
-        f"total_train_flops={steps*fl['total']*args.batch*SEQ_IN/1e15:.4f} PFLOP-passes",
+        f"flops_ratio_vs_dense={base_fl['total'] / fl['total']:.4f} "
+        f"total_train_flops={steps * fl['total'] * args.batch * SEQ_IN / 1e15:.4f} PFLOP-passes",
         flush=True,
     )
     t0 = time.time()
@@ -321,8 +339,8 @@ def run_arm(arm: str, args, gmap: np.ndarray | None, freqs: np.ndarray):
         if step % args.log_every == 0 or step == steps - 1:
             el = time.time() - t0
             msg = (
-                f"  step {step+1}/{steps} loss={loss.item():.4f} nats "
-                f"bpb={loss.item()/math.log(2):.4f} lr={lr:.2e} gnorm={float(gn):.2f} "
+                f"  step {step + 1}/{steps} loss={loss.item():.4f} nats "
+                f"bpb={loss.item() / math.log(2):.4f} lr={lr:.2e} gnorm={float(gn):.2f} "
                 f"t={el:.1f}s"
             )
             print(msg, flush=True)
@@ -382,7 +400,10 @@ def main():
     p.add_argument("--selftest", action="store_true")
     p.add_argument("--arms", default="dense")
     p.add_argument("--data", default="/home/sehaxe/dormouse2/train/data-bytes-v3/train.bytes")
-    p.add_argument("--heldout", default="/home/sehaxe/dormouse2/train/data-bytes-v3/eval-contract-heldout.bytes")
+    p.add_argument(
+        "--heldout",
+        default="/home/sehaxe/dormouse2/train/data-bytes-v3/eval-contract-heldout.bytes",
+    )
     p.add_argument("--steps", type=int, default=None)
     p.add_argument("--base_steps", type=int, default=4000)
     p.add_argument("--batch", type=int, default=32)

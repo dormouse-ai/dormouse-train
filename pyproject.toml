@@ -62,7 +62,7 @@ dormouse-kernels = { path = "../dormouse-kernels", editable = true, marker = "py
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-extend-exclude = ["tools/architecture_*.py"]
+extend-exclude = ["tools/architecture_*.py", "research"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

@@ -16,6 +16,7 @@ One small causal transformer (byte-level, vocab 256 + MASK) trained two ways:
 
 No checkpoints are written; only a small JSON result.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -120,7 +121,7 @@ class BlockLM(nn.Module):
         self.sin.copy_(sin)
 
     def _embed(self, x, pos_start):
-        B, L = x.shape
+        _B, L = x.shape
         pos = torch.arange(pos_start, pos_start + L, device=x.device)
         bpos = pos % self.K
         return self.tok_emb(x) + self.bpos_emb(bpos)[None]
@@ -132,7 +133,7 @@ class BlockLM(nn.Module):
 
     def forward_clean(self, x, block_causal: bool, save_kv: bool = True):
         """AR: block_causal=False -> standard causal. BD clean: block-causal."""
-        B, L = x.shape
+        _B, L = x.shape
         dtype = self.tok_emb.weight.dtype
         h = self._embed(x, 0)
         cos, sin = self._rope(0, L, x.device, dtype)
@@ -143,9 +144,7 @@ class BlockLM(nn.Module):
             mask = allowed[None]  # broadcast [1, L, L]
         kvs = []
         for layer in self.layers:
-            h, kv = layer(
-                h, cos, sin, mask=mask, is_causal=not block_causal, save_kv=save_kv
-            )
+            h, kv = layer(h, cos, sin, mask=mask, is_causal=not block_causal, save_kv=save_kv)
             if save_kv:
                 kvs.append(kv)
         h = self.norm_f(h)
@@ -155,7 +154,7 @@ class BlockLM(nn.Module):
     def forward_noisy(self, x_target, clean_kv, target_start=CTX):
         """x_target: [B, TGT] noisy target tokens. Noise blocks attend to clean
         blocks < own block and to noisy own block."""
-        B, L = x_target.shape
+        _B, L = x_target.shape
         dtype = self.tok_emb.weight.dtype
         h = self._embed(x_target, target_start)
         cos, sin = self._rope(target_start, L, x_target.device, dtype)
@@ -269,7 +268,7 @@ def eval_bd(model, data: ByteWindows, batch_size=64, nodes=8):
         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
             _, clean_kv = model.forward_clean(x, block_causal=True, save_kv=True)
             tgt = x[:, CTX:]
-            for ni, (t, w) in enumerate(zip(ts, ws)):
+            for ni, (t, w) in enumerate(zip(ts, ws, strict=False)):
                 mask = torch.rand(tgt.shape, device=x.device) < float(t)
                 x_noisy = torch.where(mask, torch.full_like(tgt, MASK), tgt)
                 logits = model.forward_noisy(x_noisy, clean_kv, target_start=CTX).float()
@@ -284,7 +283,7 @@ def eval_bd(model, data: ByteWindows, batch_size=64, nodes=8):
         total_tok += B * tgt.numel()
     breakdown = [
         {"t": float(t), "weight": float(w), "loss_nats": float(node_sums[i] / total_tok)}
-        for i, (t, w) in enumerate(zip(ts, ws))
+        for i, (t, w) in enumerate(zip(ts, ws, strict=False))
     ]
     return run_loss / total_tok, breakdown
 
@@ -355,9 +354,9 @@ def selftest():
         tgt = x[:, CTX:]
         xt = torch.where(torch.rand(tgt.shape) < 0.5, torch.full_like(tgt, MASK), tgt)
         logits = model1.forward_noisy(xt, kv, target_start=CTX).float()
-        ce = F.cross_entropy(
-            logits.reshape(-1, VOCAB), tgt.reshape(-1), reduction="none"
-        ).view(tgt.shape)
+        ce = F.cross_entropy(logits.reshape(-1, VOCAB), tgt.reshape(-1), reduction="none").view(
+            tgt.shape
+        )
         mask = xt == MASK
         v_half = (ce * mask).sum() / (tgt.numel() * 0.5)
         # deterministic equivalent at t=0.25 with same mask layout: re-mask
@@ -391,9 +390,11 @@ def train(args):
     device = torch.device("cuda")
     data = ByteWindows(args.data)
     held = ByteWindows(args.heldout)
-    model = BlockLM(
-        d=args.d, layers=args.layers, heads=args.heads, ff=args.ff, K=args.K
-    ).to(device).to(torch.float32)
+    model = (
+        BlockLM(d=args.d, layers=args.layers, heads=args.heads, ff=args.ff, K=args.K)
+        .to(device)
+        .to(torch.float32)
+    )
     n_params = count_params(model)
     opt = make_opt(model, args.lr, args.wd)
     rng = np.random.default_rng(args.seed)
@@ -416,8 +417,13 @@ def train(args):
             else:
                 nb = TGT // args.K
                 t_tok = sample_t(
-                    args.batch, nb, args.K, args.t_min, args.t_max,
-                    args.antithetic, x.device,
+                    args.batch,
+                    nb,
+                    args.K,
+                    args.t_min,
+                    args.t_max,
+                    args.antithetic,
+                    x.device,
                 )
                 loss, _ = bd_train_loss(model, x, t_tok, args.K)
         opt.zero_grad(set_to_none=True)
@@ -427,14 +433,12 @@ def train(args):
         if step % args.log_every == 0 or step == args.steps - 1:
             el = time.time() - t0
             msg = (
-                f"step {step+1}/{args.steps} loss={loss.item():.4f} nats "
-                f"bpb={loss.item()/math.log(2):.4f} lr={lr:.2e} gnorm={float(gn):.2f} "
+                f"step {step + 1}/{args.steps} loss={loss.item():.4f} nats "
+                f"bpb={loss.item() / math.log(2):.4f} lr={lr:.2e} gnorm={float(gn):.2f} "
                 f"t={el:.1f}s"
             )
             print(msg, flush=True)
-            log.append(
-                {"step": step + 1, "loss_nats": loss.item(), "lr": lr, "elapsed_s": el}
-            )
+            log.append({"step": step + 1, "loss_nats": loss.item(), "lr": lr, "elapsed_s": el})
     train_s = time.time() - t0
     model.eval()
     te0 = time.time()
@@ -452,7 +456,7 @@ def train(args):
         for row in breakdown:
             print(
                 f"  t={row['t']:.3f} w={row['weight']:.3f} "
-                f"loss={row['loss_nats']:.4f} nats bpb={row['loss_nats']/math.log(2):.4f}",
+                f"loss={row['loss_nats']:.4f} nats bpb={row['loss_nats'] / math.log(2):.4f}",
                 flush=True,
             )
     nfe_per_tok = 1.0 if args.mode == "ar" else (args.T + 1.0) / args.K
@@ -510,8 +514,13 @@ def bench(args):
                 loss = ar_loss(model, x)
             else:
                 t_tok = sample_t(
-                    args.batch, TGT // args.K, args.K, args.t_min, args.t_max,
-                    args.antithetic, x.device,
+                    args.batch,
+                    TGT // args.K,
+                    args.K,
+                    args.t_min,
+                    args.t_max,
+                    args.antithetic,
+                    x.device,
                 )
                 loss, _ = bd_train_loss(model, x, t_tok, args.K)
         opt.zero_grad(set_to_none=True)
@@ -519,7 +528,7 @@ def bench(args):
         opt.step()
     torch.cuda.synchronize()
     dt = (time.time() - t0) / max(1, args.steps - 1)
-    print(f"bench {args.mode}: {dt*1000:.1f} ms/step (batch={args.batch})")
+    print(f"bench {args.mode}: {dt * 1000:.1f} ms/step (batch={args.batch})")
 
 
 def main():
@@ -528,7 +537,10 @@ def main():
     p.add_argument("--bench", action="store_true")
     p.add_argument("--mode", choices=["ar", "bd"], default="ar")
     p.add_argument("--data", default="/home/sehaxe/dormouse2/train/data-bytes-v3/train.bytes")
-    p.add_argument("--heldout", default="/home/sehaxe/dormouse2/train/data-bytes-v3/eval-contract-heldout.bytes")
+    p.add_argument(
+        "--heldout",
+        default="/home/sehaxe/dormouse2/train/data-bytes-v3/eval-contract-heldout.bytes",
+    )
     p.add_argument("--K", type=int, default=16)
     p.add_argument("--T", type=int, default=4)
     p.add_argument("--steps", type=int, default=4000)

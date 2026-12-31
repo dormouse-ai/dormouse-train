@@ -8,6 +8,7 @@ Measures:
      tokens (query = predicting closer, and query = closer token itself).
 No checkpoints are written; small JSON only.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -189,7 +190,9 @@ class GQAAttnCapture:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--device", default="cuda")
-    ap.add_argument("--out", default="/home/sehaxe/dormouse2/wt-v3/research/EXP-SSB-PAL-ssb-probe.json")
+    ap.add_argument(
+        "--out", default="/home/sehaxe/dormouse2/wt-v3/research/EXP-SSB-PAL-ssb-probe.json"
+    )
     ap.add_argument("--windows", type=int, default=64)
     args = ap.parse_args()
 
@@ -204,7 +207,7 @@ def main():
         texts = [tokz.decode([int(t)]) for t in s.tolist()]
         recs = parse_window(texts)
         windows.append({"tokens": s, "texts": texts, "recs": recs})
-    print(f"parsed {len(windows)} windows in {time.time()-t0:.1f}s", flush=True)
+    print(f"parsed {len(windows)} windows in {time.time() - t0:.1f}s", flush=True)
 
     cfg, model = load_model(args.device)
     cap = GQAAttnCapture(model)
@@ -279,7 +282,9 @@ def main():
                 if r_target["opened"]:
                     opener_ce.append(val)
             if (wi + 1) % 16 == 0:
-                print(f"window {wi+1}/{len(windows)} elapsed {time.time()-t_run:.1f}s", flush=True)
+                print(
+                    f"window {wi + 1}/{len(windows)} elapsed {time.time() - t_run:.1f}s", flush=True
+                )
 
     ln2 = math.log(2)
 
@@ -288,7 +293,7 @@ def main():
             return {"n": 0}
         a = np.array(vals, dtype=np.float64)
         return {
-            "n": int(len(a)),
+            "n": len(a),
             "ce_nats": float(a.mean()),
             "ce_bits_per_tok": float(a.mean() / ln2),
             "median_bits": float(np.median(a) / ln2),
@@ -296,7 +301,7 @@ def main():
         }
 
     total_ce = float(np.sum(ce_all))
-    total_bytes = 601572 if len(windows) == 64 else 601572
+    total_bytes = 601572
     all_bpb = total_ce / (ln2 * total_bytes)
     closer_summary = summarize(closer_ce)
     other_summary = summarize(other_ce)
@@ -304,7 +309,7 @@ def main():
     for d in sorted(depth_ce_matched):
         a = np.array(depth_ce_matched[d])
         depth_summary.append(
-            {"depth": int(d), "n": int(len(a)), "ce_bits_per_tok": float(a.mean() / ln2)}
+            {"depth": int(d), "n": len(a), "ce_bits_per_tok": float(a.mean() / ln2)}
         )
     attn_out = {}
     for kind in ("pred", "tok"):
@@ -313,7 +318,7 @@ def main():
             if not recs_:
                 continue
 
-            def wagg(key):
+            def wagg(key, recs_=recs_):
                 wsum = sum(r[key] * r["nq"] for r in recs_)
                 nsum = sum(r["nq"] for r in recs_)
                 return float(wsum / max(1, nsum))

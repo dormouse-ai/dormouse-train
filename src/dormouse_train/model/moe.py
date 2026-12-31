@@ -3977,6 +3977,18 @@ class MoEFFN(nn.Module):
             if self._sg_no_ln:
                 self._last_router_sum = None
                 self._last_router_rstd = None
+                if decode_states is not None:
+                    #: The no-ln path has no fused sum buffer; roll the decode prefix
+                    #: counters forward from the plain token sum so the first decode
+                    #: step continues the prefill instead of dropping it.
+                    seq = x.shape[-2]
+                    rows = x.numel() // (seq * d_model)
+                    with torch.no_grad():
+                        st_total, st_count = decode_states[self._decode_pass]
+                        st_total.reshape(rows, d_model).add_(
+                            x.reshape(rows, seq, d_model).float().sum(dim=1)
+                        )
+                        st_count.reshape(rows, 1).add_(seq)
                 return cast(torch.Tensor, _PrefixCenter.apply(x, self.router_mean))
             if x.dtype in (torch.bfloat16, torch.float32):
                 seq = x.shape[-2]

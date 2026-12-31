@@ -9,6 +9,7 @@ with a learnable scalar beta_h per head (one per layer x head), initialized at
 --beta_init. Causal attention itself stays j <= t (self included); only the
 bonus is restricted to j < t. No checkpoints are written.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -17,12 +18,11 @@ import math
 import os
 import time
 
+import blockdiff_screen as bd
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
-import blockdiff_screen as bd
 
 VOCAB = bd.VOCAB
 CTX = bd.CTX
@@ -33,7 +33,7 @@ WIN = bd.WIN
 def induction_indicator(x: torch.Tensor) -> torch.Tensor:
     """x: [B, L] int tokens -> bool [B, L, L] where [b,t,j] is
     (j < t) and (x[b, j-1] == x[b, t]) with j >= 1."""
-    B, L = x.shape
+    _B, L = x.shape
     prev = F.pad(x[:, :-1], (1, 0), value=-1)  # prev[:, j] = x[:, j-1], j>=1
     j = torch.arange(L, device=x.device)
     strict = j[None, :] < j[:, None]  # [L,L]: row t, col j => j < t
@@ -46,8 +46,7 @@ class InductionLayer(bd.Layer):
         super().__init__(d, heads, ff)
         self.beta = nn.Parameter(torch.full((heads,), float(beta_init)))
 
-    def attn(self, x, cos, sin, mask=None, is_causal=False, kv_ext=None,
-             save_kv=False, ind=None):
+    def attn(self, x, cos, sin, mask=None, is_causal=False, kv_ext=None, save_kv=False, ind=None):
         B, L, D = x.shape
         qkv = self.qkv(self.norm1(x)).reshape(B, L, 3, self.heads, self.hd)
         qkv = qkv.permute(2, 0, 3, 1, 4)  # 3, B, H, L, hd
@@ -58,7 +57,7 @@ class InductionLayer(bd.Layer):
             ek, ev = kv_ext
             k = torch.cat([ek, k], dim=2)
             v = torch.cat([ev, v], dim=2)
-        scale = self.hd ** -0.5
+        scale = self.hd**-0.5
         scores = torch.matmul(q, k.transpose(-2, -1)) * scale
         if ind is not None:
             scores = scores + (
@@ -74,8 +73,9 @@ class InductionLayer(bd.Layer):
         y = torch.matmul(probs, v).transpose(1, 2).reshape(B, L, D)
         return self.proj(y), ((k, v) if save_kv else None)
 
-    def forward(self, x, cos, sin, mask=None, is_causal=False, kv_ext=None,
-                save_kv=False, ind=None):
+    def forward(
+        self, x, cos, sin, mask=None, is_causal=False, kv_ext=None, save_kv=False, ind=None
+    ):
         attn, kv = self.attn(x, cos, sin, mask, is_causal, kv_ext, save_kv, ind)
         x = x + attn
         x = x + self.fc2(F.gelu(self.fc1(self.norm2(x))))
@@ -83,15 +83,16 @@ class InductionLayer(bd.Layer):
 
 
 class InductionLM(bd.BlockLM):
-    def __init__(self, vocab=VOCAB, d=512, layers=8, heads=8, ff=2048, K=16,
-                 max_len=WIN, beta_init=1.0):
+    def __init__(
+        self, vocab=VOCAB, d=512, layers=8, heads=8, ff=2048, K=16, max_len=WIN, beta_init=1.0
+    ):
         super().__init__(vocab, d, layers, heads, ff, K, max_len)
         self.layers = nn.ModuleList(
             [InductionLayer(d, heads, ff, beta_init) for _ in range(layers)]
         )
 
     def forward_clean(self, x, block_causal: bool, save_kv: bool = True):
-        B, L = x.shape
+        _B, L = x.shape
         dtype = self.tok_emb.weight.dtype
         h = self._embed(x, 0)
         cos, sin = self._rope(0, L, x.device, dtype)
@@ -106,8 +107,13 @@ class InductionLM(bd.BlockLM):
         kvs = []
         for layer in self.layers:
             h, kv = layer(
-                h, cos, sin, mask=mask, is_causal=not block_causal,
-                save_kv=save_kv, ind=ind,
+                h,
+                cos,
+                sin,
+                mask=mask,
+                is_causal=not block_causal,
+                save_kv=save_kv,
+                ind=ind,
             )
             if save_kv:
                 kvs.append(kv)
@@ -117,13 +123,23 @@ class InductionLM(bd.BlockLM):
 
 def make_model(arm: str, args, device):
     if arm == "baseline":
-        return bd.BlockLM(
-            d=args.d, layers=args.layers, heads=args.heads, ff=args.ff, K=args.K
-        ).to(device).to(torch.float32)
-    return InductionLM(
-        d=args.d, layers=args.layers, heads=args.heads, ff=args.ff, K=args.K,
-        beta_init=args.beta_init,
-    ).to(device).to(torch.float32)
+        return (
+            bd.BlockLM(d=args.d, layers=args.layers, heads=args.heads, ff=args.ff, K=args.K)
+            .to(device)
+            .to(torch.float32)
+        )
+    return (
+        InductionLM(
+            d=args.d,
+            layers=args.layers,
+            heads=args.heads,
+            ff=args.ff,
+            K=args.K,
+            beta_init=args.beta_init,
+        )
+        .to(device)
+        .to(torch.float32)
+    )
 
 
 def train_arm(arm: str, args, device, data, held):
@@ -155,13 +171,12 @@ def train_arm(arm: str, args, device, data, held):
         if step % args.log_every == 0 or step == args.steps - 1:
             el = time.time() - t0
             msg = (
-                f"step {step+1}/{args.steps} loss={loss.item():.4f} nats "
-                f"bpb={loss.item()/math.log(2):.4f} lr={lr:.2e} gnorm={float(gn):.2f} "
+                f"step {step + 1}/{args.steps} loss={loss.item():.4f} nats "
+                f"bpb={loss.item() / math.log(2):.4f} lr={lr:.2e} gnorm={float(gn):.2f} "
                 f"t={el:.1f}s"
             )
             print(msg, flush=True)
-            log.append({"step": step + 1, "loss_nats": loss.item(), "lr": lr,
-                        "elapsed_s": el})
+            log.append({"step": step + 1, "loss_nats": loss.item(), "lr": lr, "elapsed_s": el})
     train_s = time.time() - t0
     model.eval()
     te0 = time.time()
@@ -170,10 +185,7 @@ def train_arm(arm: str, args, device, data, held):
     probe = copy_probe(model, args, device)
     betas = None
     if arm == "induction":
-        betas = [
-            [float(b) for b in layer.beta.detach().cpu()]
-            for layer in model.layers
-        ]
+        betas = [[float(b) for b in layer.beta.detach().cpu()] for layer in model.layers]
     result = {
         "arm": arm,
         "params": n_params,
@@ -198,8 +210,7 @@ def train_arm(arm: str, args, device, data, held):
         "probe": probe,
         "train_log": log,
     }
-    print("RESULT " + json.dumps({k: v for k, v in result.items()
-                                  if k != "train_log"}), flush=True)
+    print("RESULT " + json.dumps({k: v for k, v in result.items() if k != "train_log"}), flush=True)
     return result
 
 
@@ -226,9 +237,9 @@ def copy_probe(model, args, device, batch=64):
             logits, _ = model.forward_clean(inp, block_causal=False, save_kv=False)
         lg = logits[:, k : 2 * k - 1].float()
         t = tgt[:, k : 2 * k - 1]
-        ce_sum += float(F.cross_entropy(
-            lg.reshape(-1, lg.shape[-1]), t.reshape(-1), reduction="sum"
-        ).item())
+        ce_sum += float(
+            F.cross_entropy(lg.reshape(-1, lg.shape[-1]), t.reshape(-1), reduction="sum").item()
+        )
         correct += int((lg.argmax(-1) == t).sum().item())
         total += int(t.numel())
     return {
@@ -256,8 +267,7 @@ def selftest():
     assert ind[0, 5].tolist() == [False, True, False, True, False, False]
 
     torch.manual_seed(0)
-    model = InductionLM(d=64, layers=2, heads=4, ff=128, K=16,
-                        max_len=WIN, beta_init=1.0).eval()
+    model = InductionLM(d=64, layers=2, heads=4, ff=128, K=16, max_len=WIN, beta_init=1.0).eval()
     # causality: perturb future positions doesn't affect earlier logits
     x = torch.randint(0, 256, (2, WIN - 1))
     with torch.no_grad():
@@ -279,11 +289,10 @@ def selftest():
     with torch.no_grad():
         for layer in model.layers:
             layer.beta.zero_()
-        l0, _ = model.forward_clean(x, block_causal=False, save_kv=False)
+        _l0, _ = model.forward_clean(x, block_causal=False, save_kv=False)
         l0b, _ = model.forward_clean(x, block_causal=False, save_kv=False)
     # setting equal nonzero beta after perturbation: construct fresh clone
-    model2 = InductionLM(d=64, layers=2, heads=4, ff=128, K=16,
-                         max_len=WIN, beta_init=1.0).eval()
+    model2 = InductionLM(d=64, layers=2, heads=4, ff=128, K=16, max_len=WIN, beta_init=1.0).eval()
     with torch.no_grad():
         model2.load_state_dict(model.state_dict())
         for layer in model2.layers:
@@ -298,7 +307,10 @@ def main():
     p.add_argument("--selftest", action="store_true")
     p.add_argument("--arms", default="baseline,induction")
     p.add_argument("--data", default="/home/sehaxe/dormouse2/train/data-bytes-v3/train.bytes")
-    p.add_argument("--heldout", default="/home/sehaxe/dormouse2/train/data-bytes-v3/eval-contract-heldout.bytes")
+    p.add_argument(
+        "--heldout",
+        default="/home/sehaxe/dormouse2/train/data-bytes-v3/eval-contract-heldout.bytes",
+    )
     p.add_argument("--steps", type=int, default=4000)
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--d", type=int, default=512)
@@ -343,17 +355,23 @@ def main():
         d_bpb = ind["heldout_bpb"] - b["heldout_bpb"]
         d_acc = ind["probe"]["accuracy"] - b["probe"]["accuracy"]
         gate = (d_bpb <= -0.02) and (d_acc > 0)
-        print("GATE " + json.dumps({
-            "baseline_bpb": b["heldout_bpb"],
-            "induction_bpb": ind["heldout_bpb"],
-            "delta_bpb": d_bpb,
-            "baseline_copy_acc": b["probe"]["accuracy"],
-            "induction_copy_acc": ind["probe"]["accuracy"],
-            "delta_copy_acc": d_acc,
-            "bpb_gate": d_bpb <= -0.02,
-            "copy_gate": d_acc > 0,
-            "verdict": "GO" if gate else "KILL",
-        }), flush=True)
+        print(
+            "GATE "
+            + json.dumps(
+                {
+                    "baseline_bpb": b["heldout_bpb"],
+                    "induction_bpb": ind["heldout_bpb"],
+                    "delta_bpb": d_bpb,
+                    "baseline_copy_acc": b["probe"]["accuracy"],
+                    "induction_copy_acc": ind["probe"]["accuracy"],
+                    "delta_copy_acc": d_acc,
+                    "bpb_gate": d_bpb <= -0.02,
+                    "copy_gate": d_acc > 0,
+                    "verdict": "GO" if gate else "KILL",
+                }
+            ),
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

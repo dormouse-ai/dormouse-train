@@ -6,6 +6,7 @@ Engine: wt-phase0-snap 650M AttnRes checkpoint, converted to dense effective
 weights (same arithmetic as the nvfp4 GPU read, as in EXP-RATE-DISTORTION).
 No checkpoints are written; only a small JSON result.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -119,10 +120,7 @@ def load_dense_model(rank: int):
                 emu = _eligible_ternary(mod)
                 if emu:
                     ws = (
-                        mod.scale.float()
-                        .clamp_min(FLOOR)
-                        .to(torch.float8_e4m3fn)
-                        .to(torch.float32)
+                        mod.scale.float().clamp_min(FLOOR).to(torch.float8_e4m3fn).to(torch.float32)
                     )
                 else:
                     ws = mod.scale.float()
@@ -144,7 +142,7 @@ def load_dense_model(rank: int):
     for p in model.parameters():
         p.requires_grad_(False)
     lora_mods = []
-    for name, mod in model.named_modules():
+    for _, mod in model.named_modules():
         if isinstance(mod, LoRALinear):
             mod.A.requires_grad_(True)
             mod.B.requires_grad_(True)
@@ -179,9 +177,7 @@ def eval_window(model, tokens: np.ndarray, first_target: int = 512):
 def train_prefix(model, lora_mods, x_tr, y_tr, lr: float, steps: int):
     from dormouse_train.model.loss import chunked_loss
 
-    opt = torch.optim.Adam(
-        [p for m in lora_mods for p in (m.A, m.B)], lr=lr, betas=(0.9, 0.95)
-    )
+    opt = torch.optim.Adam([p for m in lora_mods for p in (m.A, m.B)], lr=lr, betas=(0.9, 0.95))
     last = 0.0
     for _ in range(steps):
         opt.zero_grad(set_to_none=True)
@@ -202,16 +198,18 @@ def main():
     ap.add_argument("--rank", type=int, default=8)
     ap.add_argument("--steps", type=int, default=60)
     ap.add_argument("--lr", type=float, default=2e-5)
-    ap.add_argument("--out", default="/home/sehaxe/dormouse2/wt-v3/research/EXP-SSB-PAL-pal-oracle.json")
+    ap.add_argument(
+        "--out", default="/home/sehaxe/dormouse2/wt-v3/research/EXP-SSB-PAL-pal-oracle.json"
+    )
     args = ap.parse_args()
 
     t0 = time.time()
     raw = np.fromfile(HELDOUT, dtype=np.uint16)
     win_tokens = [raw[j * 2049 : (j + 1) * 2049] for j in range(args.windows)]
     print(f"loaded {args.windows} windows; building dense model...", flush=True)
-    cfg, model, lora_mods, n_lora, n_wrap, n_lora_params = load_dense_model(args.rank)
+    _cfg, model, lora_mods, n_lora, n_wrap, n_lora_params = load_dense_model(args.rank)
     print(
-        f"dense model built in {time.time()-t0:.1f}s: lora modules={n_lora} "
+        f"dense model built in {time.time() - t0:.1f}s: lora modules={n_lora} "
         f"frozen-only={n_wrap} lora_params={n_lora_params:,}",
         flush=True,
     )
@@ -223,7 +221,7 @@ def main():
     model.cuda()
     model.eval()
     torch.cuda.empty_cache()
-    print(f"on GPU, peak {torch.cuda.max_memory_allocated()/2**30:.2f} GiB", flush=True)
+    print(f"on GPU, peak {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB", flush=True)
 
     # base suffix CE per window (LoRA B=0 -> identity)
     reset_lora(lora_mods, 123)
@@ -233,7 +231,7 @@ def main():
         ce = eval_window(model, tok)
         base_ce.append(float(ce.mean()))
         if (wi + 1) % 16 == 0:
-            print(f"base eval {wi+1}/{len(win_tokens)} {time.time()-tb:.1f}s", flush=True)
+            print(f"base eval {wi + 1}/{len(win_tokens)} {time.time() - tb:.1f}s", flush=True)
     base_bpb = [c / (LN2 * BPT_SCORED) for c in base_ce]
 
     deltas = []
@@ -268,9 +266,9 @@ def main():
         )
         if (wi + 1) % 4 == 0 or wi == len(win_tokens) - 1:
             print(
-                f"win {wi+1}/{len(win_tokens)} train={last_loss:.4f} "
+                f"win {wi + 1}/{len(win_tokens)} train={last_loss:.4f} "
                 f"dBPB={d_bpb:+.4f} ctrl_dBPB={dc_bpb:+.4f} "
-                f"mean={np.mean(deltas):+.4f} t={time.time()-tt:.1f}s",
+                f"mean={np.mean(deltas):+.4f} t={time.time() - tt:.1f}s",
                 flush=True,
             )
 
@@ -317,7 +315,9 @@ def main():
         "delta_bpb_se": se_d,
         "delta_bpb_bootstrap_ci95": ci,
         "control_delta_bpb_mean": mean_c,
-        "control_delta_bpb_se": float(dc.std(ddof=1) / math.sqrt(len(dc))) if len(dc) > 1 else float("nan"),
+        "control_delta_bpb_se": (
+            float(dc.std(ddof=1) / math.sqrt(len(dc))) if len(dc) > 1 else float("nan")
+        ),
         "train_loss_mean": float(np.mean(train_losses)),
         "train_loss_last": float(train_losses[-1]) if train_losses else None,
         "adapt_tok_equiv": adapt_tok_equiv,
@@ -334,8 +334,7 @@ def main():
     with open(args.out, "w") as f:
         json.dump(result, f, indent=1)
     print(
-        "RESULT "
-        + json.dumps({k: v for k, v in result.items() if k != "per_window"}),
+        "RESULT " + json.dumps({k: v for k, v in result.items() if k != "per_window"}),
         flush=True,
     )
 

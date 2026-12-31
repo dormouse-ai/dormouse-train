@@ -27,7 +27,6 @@ import argparse
 import json
 import math
 import time
-from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any
 
@@ -142,7 +141,7 @@ def linear_recurrence_scan(
     chunk_last = local[:, :, -1, :]
     carry = torch.zeros_like(chunk_last[:, 0])
     prevs = []
-    decay_chunk = decay ** chunk
+    decay_chunk = decay**chunk
     for n in range(nchunks):
         prevs.append(carry)
         carry = decay_chunk * carry + chunk_last[:, n]
@@ -171,7 +170,7 @@ class BinderBlock(nn.Module):
         self.mlp = MLP(d, mlp_hidden)
 
     def forward(self, x: torch.Tensor, tok_ids: torch.Tensor | None = None) -> torch.Tensor:
-        b, t, d = x.shape
+        _b, _t, _d = x.shape
         h = self.norm1(x)
         # unit-norm hypervectors keep bind/unbind norm-preserving in the
         # unnormalised rFFT convention (|FFT(q)|^2 ~ 1 for unit random q).
@@ -224,9 +223,7 @@ class MAPBinderBlock(nn.Module):
         self.to_value = nn.Linear(d, D, bias=False)
         self.decay_logit = nn.Parameter(torch.full((D,), decay_init))
         self.read_norm = RMSNorm(D)
-        self.cleanup_lin = (
-            nn.Linear(D, d, bias=False) if cleanup in ("linear", "both") else None
-        )
+        self.cleanup_lin = nn.Linear(D, d, bias=False) if cleanup in ("linear", "both") else None
         if cleanup in ("cosine", "both"):
             self.dict_keys = nn.Parameter(torch.randn(dict_size, D) * 0.02)
             self.dict_vals = nn.Parameter(torch.randn(dict_size, d) * 0.02)
@@ -324,9 +321,7 @@ class ParallelHybridBlock(nn.Module):
         self.to_value = nn.Linear(d, D, bias=False)
         self.decay_logit = nn.Parameter(torch.full((D,), decay_init))
         self.read_norm = RMSNorm(D)
-        self.cleanup_lin = (
-            nn.Linear(D, d, bias=False) if cleanup in ("linear", "both") else None
-        )
+        self.cleanup_lin = nn.Linear(D, d, bias=False) if cleanup in ("linear", "both") else None
         if cleanup in ("cosine", "both"):
             self.dict_keys = nn.Parameter(torch.randn(dict_size, D) * 0.02)
             self.dict_vals = nn.Parameter(torch.randn(dict_size, d) * 0.02)
@@ -439,9 +434,7 @@ class TinyLM(nn.Module):
             if any(k == "map" for k in kinds) or v2.get("parallel"):
                 assert D > 0
                 g = torch.Generator().manual_seed(12345)
-                cb = (
-                    torch.randint(0, 2, (vocab + 1, D), generator=g).float() * 2.0 - 1.0
-                )
+                cb = torch.randint(0, 2, (vocab + 1, D), generator=g).float() * 2.0 - 1.0
                 self.register_buffer("role_codebook", cb, persistent=False)
             blocks = []
             if v2.get("parallel"):
@@ -493,13 +486,11 @@ class TinyLM(nn.Module):
             nn.init.normal_(module.weight, mean=0.0, std=0.02)
             if module.bias is not None:
                 nn.init.zeros_(module.bias)
-        elif isinstance(module, nn.Embedding):
-            nn.init.normal_(module.weight, mean=0.0, std=0.02)
-        elif isinstance(module, nn.Conv1d):
+        elif isinstance(module, (nn.Embedding, nn.Conv1d)):
             nn.init.normal_(module.weight, mean=0.0, std=0.02)
 
     def forward(self, idx: torch.Tensor) -> torch.Tensor:
-        b, t = idx.shape
+        _b, t = idx.shape
         assert t <= self.max_len
         pos = torch.arange(t, device=idx.device)
         x = self.tok_emb(idx) + self.pos_emb(pos)[None]
@@ -731,9 +722,7 @@ def role_batch(
     vals = ROLE_N_VALUES + torch.stack(
         [torch.randperm(ROLE_N_VALUES, generator=gen)[:n_pairs] for _ in range(batch)]
     )
-    perm = torch.stack(
-        [torch.randperm(n_pairs, generator=gen)[:n_pairs] for _ in range(batch)]
-    )
+    perm = torch.stack([torch.randperm(n_pairs, generator=gen)[:n_pairs] for _ in range(batch)])
     rq = torch.gather(roles, 1, perm)
     aq = torch.gather(vals, 1, perm)
     pairs = torch.stack([roles, vals], dim=-1).reshape(batch, 2 * n_pairs)
@@ -887,9 +876,7 @@ def train_lm(args: argparse.Namespace, cfg: dict[str, Any]) -> dict[str, Any]:
             g["lr"] = lr
         x, y = lm_batch(data, starts, step, args.batch, t, device)
         logits = model(x)
-        loss = F.cross_entropy(
-            logits.reshape(-1, logits.shape[-1]).float(), y.reshape(-1)
-        )
+        loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]).float(), y.reshape(-1))
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -982,9 +969,7 @@ def train_role(args: argparse.Namespace, cfg: dict[str, Any]) -> dict[str, Any]:
         opt.step()
         if (step + 1) % args.log_every == 0 or step + 1 == args.steps:
             dt = time.time() - t0
-            train_acc = (
-                (logits.detach().argmax(-1) == target).float().mean().item()
-            )
+            train_acc = (logits.detach().argmax(-1) == target).float().mean().item()
             print(
                 f"  step {step + 1:5d}/{args.steps} lr={lr:.2e} loss={loss.item():.4f} "
                 f"batch_acc={train_acc:.3f} elapsed={dt:.1f}s",
@@ -1060,10 +1045,7 @@ def main() -> None:
     if args.lr is None:
         args.lr = 3e-4 if args.task == "lm" else 1e-3
     cfg = cfg_for(args.task, args.arm)
-    if args.task == "lm":
-        info = train_lm(args, cfg)
-    else:
-        info = train_role(args, cfg)
+    info = train_lm(args, cfg) if args.task == "lm" else train_role(args, cfg)
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)

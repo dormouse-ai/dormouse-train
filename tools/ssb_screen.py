@@ -13,6 +13,7 @@ SSB adds:
     * V(U^T h_{m_t}) (rank 16, 16.9k params/layer).
 No checkpoints are written; only small JSON results.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -232,7 +233,7 @@ class SSBModel(nn.Module):
             self.ptrs = nn.ModuleList([SSBPointer(d, ptr_rank) for _ in range(layers)])
 
     def _embed(self, x):
-        B, Lq = x.shape
+        _B, Lq = x.shape
         pos = torch.arange(Lq, device=x.device)
         return self.tok_emb(x) + self.bpos_emb(pos % self.K)[None]
 
@@ -243,7 +244,7 @@ class SSBModel(nn.Module):
 
     def _bias(self, feats, device, length):
         cl, dep, match, parent = [f.to(device) for f in feats]
-        B = cl.shape[0]
+        cl.shape[0]
         jj = torch.arange(length, device=device)
         ii = torch.arange(length, device=device)
         cl_t = cl[:, :, None].long()
@@ -260,7 +261,7 @@ class SSBModel(nn.Module):
         return bias[:, None, :, :]
 
     def forward(self, x, feats=None):
-        B, Lq = x.shape
+        _B, Lq = x.shape
         dtype = self.tok_emb.weight.dtype
         h = self._embed(x)
         cos, sin = self._rope(Lq, x.device, dtype)
@@ -268,7 +269,7 @@ class SSBModel(nn.Module):
         ptr_idx = None
         if self.ssb and feats is not None:
             attn_bias = self._bias(feats, x.device, Lq)
-            cl, dep, match, parent = feats
+            _cl, _dep, match, parent = feats
             ptr_np = np.where(match >= 0, match, parent).astype(np.int64)
             ptr_idx = torch.from_numpy(ptr_np).to(x.device)
         for i, layer in enumerate(self.layers):
@@ -322,7 +323,7 @@ def eval_model(model, data, ssb_mode, batch_size=64):
     for i in range(0, len(starts), batch_size):
         st = starts[i : i + batch_size]
         x = data.batch(st).cuda()
-        B = x.shape[0]
+        x.shape[0]
         feats = None
         if ssb_mode != "off":
             arr = x[:, :L].cpu().numpy().astype(np.uint8)
@@ -359,8 +360,19 @@ def eval_model(model, data, ssb_mode, batch_size=64):
 
 def make_model(args):
     torch.manual_seed(args.seed)
-    return SSBModel(d=args.d, layers=args.layers, heads=args.heads, ff=args.ff, K=args.K,
-                    ssb=args.ssb_mode != "off", ptr_rank=args.ptr_rank).cuda().to(torch.float32)
+    return (
+        SSBModel(
+            d=args.d,
+            layers=args.layers,
+            heads=args.heads,
+            ff=args.ff,
+            K=args.K,
+            ssb=args.ssb_mode != "off",
+            ptr_rank=args.ptr_rank,
+        )
+        .cuda()
+        .to(torch.float32)
+    )
 
 
 def count_params(model):
@@ -419,8 +431,8 @@ def train(args):
         if step % args.log_every == 0 or step == args.steps - 1:
             el = time.time() - t0
             msg = (
-                f"step {step+1}/{args.steps} loss={loss.item():.4f} nats "
-                f"bpb={loss.item()/math.log(2):.4f} lr={lr:.2e} gnorm={float(gn):.2f} t={el:.1f}s"
+                f"step {step + 1}/{args.steps} loss={loss.item():.4f} nats "
+                f"bpb={loss.item() / math.log(2):.4f} lr={lr:.2e} gnorm={float(gn):.2f} t={el:.1f}s"
             )
             print(msg, flush=True)
             log.append({"step": step + 1, "loss_nats": loss.item(), "elapsed_s": el})
@@ -467,7 +479,7 @@ def selftest():
     with torch.no_grad():
         l1 = model(x, feats=feats)
         x2 = x.clone()
-        x2[:, 100:] = torch.randint(0, 256, (B := 2, L - 100))
+        x2[:, 100:] = torch.randint(0, 256, (_B := 2, L - 100))
         arr2 = x2.numpy().astype(np.uint8)
         f2 = parse_features(arr2)
         feats2 = tuple(torch.from_numpy(a) for a in f2)
@@ -476,14 +488,14 @@ def selftest():
     assert err < 1e-5, f"SSB causality leak {err}"
     # check parser stack on a known string
     s = b"a(b[c]d)e"
-    cl, dep, match, parent = parse_features(np.frombuffer(s, dtype=np.uint8)[None].copy())
+    _cl, dep, match, _parent = parse_features(np.frombuffer(s, dtype=np.uint8)[None].copy())
     assert match[0, 5] == 3, match[0, 5]  # ']' matches '['
     assert match[0, 7] == 1, match[0, 7]  # ')' matches '('
     assert dep[0, 7] == 0 and dep[0, 4] == 2
     # shuffled causal check
     rng = np.random.default_rng(0)
     fs = shuffle_pointers(f, rng)
-    _, _, sm, sp = fs
+    _, _, sm, _sp = fs
     length = sm.shape[1]
     for t in range(length):
         if sm[0, t] >= 0:
@@ -496,7 +508,10 @@ def main():
     p.add_argument("--selftest", action="store_true")
     p.add_argument("--ssb_mode", choices=["off", "true", "shuffled"], default="true")
     p.add_argument("--data", default="/home/sehaxe/dormouse2/train/data-bytes-v3/train.bytes")
-    p.add_argument("--heldout", default="/home/sehaxe/dormouse2/train/data-bytes-v3/eval-contract-heldout.bytes")
+    p.add_argument(
+        "--heldout",
+        default="/home/sehaxe/dormouse2/train/data-bytes-v3/eval-contract-heldout.bytes",
+    )
     p.add_argument("--steps", type=int, default=4000)
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--d", type=int, default=512)
