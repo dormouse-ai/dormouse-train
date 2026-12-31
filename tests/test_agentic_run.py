@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("agentic_run", ROOT / "tools" / "agentic" / "run.py")
 assert SPEC and SPEC.loader
 run_mod = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = run_mod
 SPEC.loader.exec_module(run_mod)
 
 EVAL_SPEC = importlib.util.spec_from_file_location(
@@ -21,6 +23,7 @@ EVAL_SPEC = importlib.util.spec_from_file_location(
 )
 assert EVAL_SPEC and EVAL_SPEC.loader
 EVAL_MOD = importlib.util.module_from_spec(EVAL_SPEC)
+sys.modules[EVAL_SPEC.name] = EVAL_MOD
 EVAL_SPEC.loader.exec_module(EVAL_MOD)
 
 

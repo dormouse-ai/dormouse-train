@@ -25,11 +25,13 @@ import sandbox  # noqa: E402
 SPEC = importlib.util.spec_from_file_location("agentic_run", TOOLS / "run.py")
 assert SPEC and SPEC.loader
 run_mod = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = run_mod
 SPEC.loader.exec_module(run_mod)
 
 EVAL_SPEC = importlib.util.spec_from_file_location("agentic_evaluate", TOOLS / "evaluate.py")
 assert EVAL_SPEC and EVAL_SPEC.loader
 EVAL_MOD = importlib.util.module_from_spec(EVAL_SPEC)
+sys.modules[EVAL_SPEC.name] = EVAL_MOD
 EVAL_SPEC.loader.exec_module(EVAL_MOD)
 
 needs_bwrap = pytest.mark.skipif(not sandbox.bwrap_works(), reason="bwrap is not installed")
