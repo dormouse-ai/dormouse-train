@@ -29,6 +29,37 @@ def test_evaluate_module_imports() -> None:
     assert EVAL_MOD.NO_PROGRESS_STEPS == 5
 
 
+def test_closed_calls_needs_a_close_after_a_tool_result() -> None:
+    """A first-turn close is not evidence: the model had seen no result yet."""
+    assert not EVAL_MOD.closed_after_result([])
+    assert not EVAL_MOD.closed_after_result(['<tool_call>{"command": "ls"}</tool_call>'])
+    assert EVAL_MOD.closed_after_result(["<tool_call>{}</tool_call>", "done</tool_call>"])
+    assert not EVAL_MOD.closed_after_result(["<tool_call>{}", "still open"])
+
+
+def test_pass_two_on_a_one_pass_model_refuses() -> None:
+    """A gated loop has no trained gate for a pass the checkpoint never ran."""
+    from dormouse_core.errors import LoudError
+
+    from dormouse_train.config import ModelConfig
+    from dormouse_train.model import DormouseModel
+
+    model = DormouseModel(
+        ModelConfig(
+            layers=2,
+            d_model=64,
+            n_heads=4,
+            n_kv_heads=2,
+            head_dim=16,
+            d_ffn=128,
+            vocab=512,
+            seq_len=32,
+        )
+    )
+    with pytest.raises(LoudError, match="passes=2 > trained 1"):
+        EVAL_MOD.AgentSession(model, max_seq=32, batch=1, passes=2)
+
+
 def test_resumed_totals_cover_every_line_in_the_label_file(tmp_path: Path) -> None:
     """`episodes` is the whole label file, not this session's rows."""
     label = tmp_path / "sft1.jsonl"

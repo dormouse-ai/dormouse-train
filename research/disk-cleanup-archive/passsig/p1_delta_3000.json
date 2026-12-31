@@ -1,0 +1,13 @@
+{
+ "config": "configs/passsig_p1.toml",
+ "ckpt": "runs/passsig/p1/ckpt_step3000.pt",
+ "weights": "average",
+ "low": 2,
+ "high": 8,
+ "windows": 32,
+ "mean_delta_bpb": 0.005231,
+ "sem_bpb": 0.000719,
+ "min_delta_bpb": -0.004253,
+ "max_delta_bpb": 0.01344,
+ "positive_windows": 29
+}

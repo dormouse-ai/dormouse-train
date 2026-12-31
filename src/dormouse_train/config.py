@@ -253,6 +253,16 @@ class ModelConfig:
     tape_read_mode: str = "add"
     #: Initial value of the learned per-pass scale for `tape_read_mode="learned"`.
     tape_read_alpha: float = 0.0
+    #: Tape addressing: `shift` (the default) is the stock per-position bank, where
+    #: every token keeps its own `tape_cells` cells across passes and `move()` blends
+    #: a shift with content addressing. `content` is one shared bank per sequence:
+    #: position s writes cell s (see `Tape.write_sequential`) and every position
+    #: reads all causally-visible cells by cosine content (`Tape.read_all`), so
+    #: information crosses tokens through the tape instead of only through
+    #: attention. In `content` mode `tape_cells` counts the one shared bank, not
+    #: a per-position bank. No new parameters either way: the content path reuses
+    #: the tape's existing `key` and `add` projections.
+    tape_address_mode: str = "shift"
     #: Lag-one scratchpad cells between loop passes; 0 is off. Pass t writes cell t and
     #: adds cell t-1 back, so the next pass is handed a different tensor by construction.
     #: The address is the pass index, so this adds no parameters.
@@ -339,6 +349,21 @@ class ModelConfig:
     vision: bool = False
     #: Placeholder slots per row, taken from the left. Only meaningful with `vision`.
     vision_tokens: int = 0
+    #: Native patch encoder (model/vision_encoder.py), research/NATIVE-MULTIMODAL.md.
+    #: Default off: production configs build neither the encoder nor its marker span,
+    #: and the text-only state dict is unchanged. Mutually exclusive with `vision`.
+    vision_encoder: bool = False
+    #: The `<|image|>` marker id; the patch span starts right after it. -1 = unset
+    #: (refused with `vision_encoder`, refused set without it). Production 64k plan:
+    #: 65526 (base BPE 65526 + 10 markers = 65536, design doc §1.3 DECISION); the
+    #: 32k smoke uses 32773, the first reserved row past the special tokenizer.
+    vision_marker: int = -1
+    #: Square rendered image edge and patch edge; patch tokens = (size/patch)^2.
+    vision_image_size: int = 512
+    vision_patch: int = 16
+    #: Mixer width and depth inside the encoder; the out-projection maps to `d_model`.
+    vision_encoder_dim: int = 256
+    vision_encoder_layers: int = 2
     #: log2 of the addressable slot table; 0 turns the slot memory off. The table is
     #: ternary, written by key at zero training cost, and read by a product key.
     slot_bits: int = 0
@@ -356,6 +381,24 @@ class ModelConfig:
     slot_copy_weight: float = 0.0
     #: Positions sampled per step for the copy objective.
     slot_copy_sample: int = 64
+    #: Weight of the StepJEPA auxiliary objective (`model/step_jepa.py`):
+    #: predict the next assistant turn's latent slots from the previous
+    #: turn's, MSE to a stop-gradient target plus VICReg terms. `0` (the
+    #: default, every shipped config) builds no head and leaves the loss
+    #: path untouched; `> 0` is an experiment, scored in the journal as
+    #: `step_jepa_loss` with a `step_jepa_loss` counter that must fire.
+    step_jepa_weight: float = 0.0
+    #: Weights of the StepJEPA anti-collapse terms (`model/step_jepa.py`): the
+    #: VICReg variance hinge and covariance penalty on the predicted slots.
+    #: Kept small so they regularise without dominating: at init their weighted
+    #: sum is at most ~25% of the total JEPA loss (the raw decomposition is
+    #: journalled per step as `step_jepa_mse/var/cov`).
+    step_jepa_var_weight: float = 0.01
+    step_jepa_cov_weight: float = 0.02
+    #: Weight of the StepJEPA InfoNCE term (`model/step_jepa.py`): prediction
+    #: vs stop-gradient target, in-batch negatives, temperature 0.2. Default
+    #: 0.0 (off, every shipped config); the iteration-C arm sets 0.1.
+    step_jepa_contrast_weight: float = 0.0
     #: Address scheme: `product` is the frozen bigram query; `two_level` reads the
     #: entity at position 0 and the attribute at position 1 and names the row
     #: `entity * slot_n_attr + attribute`. The two-level table is `vocab * n_attr`
@@ -372,6 +415,16 @@ class ModelConfig:
     #: block; 0 builds no store. The retrieval experiment measured 2, 4 and 8 bits, and
     #: 4 is the arm the pretrain A/B runs against a no-store control.
     keystore_bits: int = 0
+    #: How the keystore searches its cells: `exact` (the default full scan) or `ivf`,
+    #: a k-means inverted file probed by nearest centroid and rescored exactly
+    #: (`model/ivf.py`, `research/PYRAMID-IVF.md`). `ivf` needs `keystore_bits > 0`
+    #: and does not run under a captured graph step, whose lazy build it cannot replay.
+    #: `read_soft` stays exact in both modes: it exists to keep every cell in the graph.
+    keystore_search: str = "exact"
+    #: IVF centroids over the written keys (`model.ivf.TwoLevelIndex.build`).
+    keystore_ivf_clusters: int = 1024
+    #: Nearest centroids probed per query before the exact rescore.
+    keystore_ivf_probes: int = 16
     #: Fraction of positions removed before the blocks by causal token merging; 0 is off.
     #: The window is split into even/odd slots and the odd slots are matched to an earlier
     #: even slot by cosine similarity. A value above 0.5 removes more tokens than the odd

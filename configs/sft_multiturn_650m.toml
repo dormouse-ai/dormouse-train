@@ -1,0 +1,75 @@
+# SFT of the 650M v3 base on the synthetic multi-turn corpus (data-sft-multiturn/).
+#
+# Model block is byte-for-byte the v3 650M shape (649,638,543 params, see
+# wt-v3/configs/train600m_run.toml): 15L, d_model 1280, 20 heads, KDA/KDA/GQA,
+# ternary_native + nvfp4 read, vocab 32773 = tokenizer32k_special.json.
+#
+# Corpus: 2,400 dialogs (2,178 train / 222 heldout), RU+EN, 143,713 train tokens
+# (67,177 supervised = 46.74 %), 14,328 heldout tokens. Multi-turn memory/update/
+# task/character/tool/clarify, register-mirrored pairs and mixed-tone dialogs.
+# Mask: assistant content + <|end|> only, via dormouse_train.data.sft.assistant_mask.
+#
+# Shape: 3 epochs at 2,048 tok/step = 430,080 tokens = 210 steps, batch 1.
+# lr 3e-5 (same scale as sft_agent_clean on 399M), wsd, 3 % warmup, no replay.
+# SFT cannot use cuda_graph (per-window mask); grad_checkpoint keeps 650M in 16 GB.
+# init_from points at the 650M pretrain run; change it if the checkpoint lives
+# in a worktree (e.g. ../wt-v3/runs/train600m_run/ckpt.pt).
+[model]
+layers = 15
+d_model = 1280
+n_heads = 20
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 5120
+vocab = 32773
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+activation_store = "bf16"
+
+[data]
+kind = "sft"
+train = "data-sft-multiturn/train.bin"
+heldout = "data-sft-multiturn/heldout.bin"
+tokenizer = "tokenizer32k_special.json"
+dtype = "uint16"
+
+[train]
+# 3 * 143,713 = 431,139 tokens; 210 * 2,048 = 430,080 (2.993 epochs).
+tokens = 430080
+batch = 1
+pack_docs = 1
+lr = 3e-5
+warmup = 0.03
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/sft_multiturn_650m"
+eval_batches = 4
+eval_every = 50
+ckpt_every = 50
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.0
+bytes_per_token = 4.580681
+grad_checkpoint = true
+cuda_graph = false
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 220
+init_from = "runs/train600m_run/ckpt.pt"

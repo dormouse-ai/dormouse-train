@@ -1,0 +1,204 @@
+{
+  "arm": "content",
+  "task": "copy",
+  "cells": 320,
+  "steps": 5000,
+  "batch": 8,
+  "seed": 7,
+  "threads": 8,
+  "device": "cuda",
+  "device_name": "NVIDIA GeForce RTX 5070 Ti",
+  "lr": 0.0003,
+  "passes": 2,
+  "train_seconds": 342.6,
+  "parameters": 27928342,
+  "scale": "full",
+  "train_lengths": [
+    4,
+    32
+  ],
+  "seen_tokens_supervised": 1760868,
+  "seen_tokens_fed_padded": 2703088,
+  "exact": {
+    "16": {
+      "n": 200,
+      "correct": 198,
+      "accuracy": 0.99,
+      "seconds": 9.7
+    },
+    "32": {
+      "n": 200,
+      "correct": 194,
+      "accuracy": 0.97,
+      "seconds": 18.1
+    },
+    "64": {
+      "n": 200,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 19.6
+    },
+    "128": {
+      "n": 200,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 23.2
+    }
+  },
+  "teacher_forced": {
+    "16": {
+      "n_docs": 200,
+      "target_tokens": 3200,
+      "target_correct": 3198,
+      "target_accuracy": 0.99938,
+      "all_tokens": 8000,
+      "all_accuracy": 0.60825
+    },
+    "32": {
+      "n_docs": 200,
+      "target_tokens": 6400,
+      "target_correct": 6393,
+      "target_accuracy": 0.99891,
+      "all_tokens": 14400,
+      "all_accuracy": 0.56125
+    },
+    "64": {
+      "n_docs": 200,
+      "target_tokens": 12800,
+      "target_correct": 9072,
+      "target_accuracy": 0.70875,
+      "all_tokens": 27200,
+      "all_accuracy": 0.3836
+    },
+    "128": {
+      "n_docs": 200,
+      "target_tokens": 25600,
+      "target_correct": 7934,
+      "target_accuracy": 0.30992,
+      "all_tokens": 52800,
+      "all_accuracy": 0.18051
+    }
+  },
+  "counters": {
+    "16": {
+      "seq_len_mean": 41.0,
+      "forwards": 4,
+      "tape_write_per_forward": 41.0,
+      "tape_read_per_forward": 41.0,
+      "counters": {
+        "fused_norm_fwd": 15744,
+        "gqa_fwd": 7872,
+        "fused_glu_fwd": 24182784,
+        "loop_fwd": 4,
+        "fused_scale_fwd": 1312,
+        "tape_write": 164,
+        "tape_read": 164
+      }
+    },
+    "32": {
+      "seq_len_mean": 73.0,
+      "forwards": 4,
+      "tape_write_per_forward": 73.0,
+      "tape_read_per_forward": 73.0,
+      "counters": {
+        "fused_norm_fwd": 28032,
+        "gqa_fwd": 14016,
+        "fused_glu_fwd": 43057152,
+        "loop_fwd": 4,
+        "fused_scale_fwd": 2336,
+        "tape_write": 292,
+        "tape_read": 292
+      }
+    },
+    "64": {
+      "seq_len_mean": 137.0,
+      "forwards": 4,
+      "tape_write_per_forward": 137.0,
+      "tape_read_per_forward": 137.0,
+      "counters": {
+        "fused_norm_fwd": 52608,
+        "gqa_fwd": 26304,
+        "fused_glu_fwd": 80805888,
+        "loop_fwd": 4,
+        "fused_scale_fwd": 4384,
+        "tape_write": 548,
+        "tape_read": 548
+      }
+    },
+    "128": {
+      "seq_len_mean": 265.0,
+      "forwards": 4,
+      "tape_write_per_forward": 265.0,
+      "tape_read_per_forward": 265.0,
+      "counters": {
+        "fused_norm_fwd": 101760,
+        "gqa_fwd": 50880,
+        "fused_glu_fwd": 156303360,
+        "loop_fwd": 4,
+        "fused_scale_fwd": 8480,
+        "tape_write": 1060,
+        "tape_read": 1060
+      }
+    }
+  },
+  "ablation_zero_read_exact": {
+    "16": {
+      "n": 200,
+      "correct": 63,
+      "accuracy": 0.315,
+      "seconds": 7.5
+    },
+    "32": {
+      "n": 200,
+      "correct": 57,
+      "accuracy": 0.285,
+      "seconds": 14.5
+    },
+    "64": {
+      "n": 200,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 2.1
+    },
+    "128": {
+      "n": 200,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 1.7
+    }
+  },
+  "ablation_zero_read_tf": {
+    "16": {
+      "n_docs": 200,
+      "target_tokens": 3200,
+      "target_correct": 2990,
+      "target_accuracy": 0.93437,
+      "all_tokens": 8000,
+      "all_accuracy": 0.578
+    },
+    "32": {
+      "n_docs": 200,
+      "target_tokens": 6400,
+      "target_correct": 6153,
+      "target_accuracy": 0.96141,
+      "all_tokens": 14400,
+      "all_accuracy": 0.54125
+    },
+    "64": {
+      "n_docs": 200,
+      "target_tokens": 12800,
+      "target_correct": 4628,
+      "target_accuracy": 0.36156,
+      "all_tokens": 27200,
+      "all_accuracy": 0.21838
+    },
+    "128": {
+      "n_docs": 200,
+      "target_tokens": 25600,
+      "target_correct": 1313,
+      "target_accuracy": 0.05129,
+      "all_tokens": 52800,
+      "all_accuracy": 0.05061
+    }
+  }
+}

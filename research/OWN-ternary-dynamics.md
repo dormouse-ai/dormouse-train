@@ -1,0 +1,99 @@
+# OWN-TERNARY-DYNAMICS: ternary settling loops for exact discrete verification
+
+Date: 2026-12-18. Read-only design; this file is the only artifact written. No GPU, no code edit, no git.
+Tags: **MEASURED** = repo artifact/journal here; **ESTIMATE** = arithmetic from measured inputs; **PAPER** = cited primary, not reproduced; **DESIGN** = proposal/unbuilt.
+Setting: RTX 5070 Ti 16 GB, 48-thread EPYC, 125 GiB RAM. v3 engine 650M: 15L d1280, KDA:GQA 2:1, `ternary_native` blocks (2-bit weights), block0 4-bit, nvfp4, adamw8bit.
+Anchors (MEASURED): Phase 0 P1+AttnRes 3.4683 BPB vs plain P1 3.8689; P2+AttnRes 3.7286; P3+AttnRes 3.9937; P3+anchor 3.9018 (iso ~491M layer-apps, seed 7, eval SE ~0.072 BPB). Closed: loop P2/P3 + anchor for production; DEQ; CODI latent; exit collapse; ternary-master 98.71% code agreement (<99 gate); logic SAT/ENT 0% comp certified; game/decomp lines; ternary quantization already standard.
+
+## 1. Thesis (sharpened; its strict form is false)
+
+**Reject strict form:** ternary weights are a quantized subset of fp weights (up to per-matrix scale; log2 3 = 1.585 bits vs 16 bf16 bits), so every ternary loop function is emulable by an fp loop. No algorithm is *unlearnable* by fp in the expressivity sense; "fp cannot learn X" is false and must not be the claim.
+
+**Defensible thesis:** add three ingredients to a weight-tied loop: (i) ternary weights in the existing `ternary_native` substrate, (ii) hard ternary/binary state activations, (iii) a symmetric/bipartite zero-diagonal coupling with integer weights, integer biases and integer scales; then iterate. The loop becomes a deterministic map on a finite set `{−1,0,+1}^d` with an exact integer Lyapunov energy `E`, exact fixed-point stop (`Δx=0`, no tolerance), a finite pass bound, and candidate certificates at every pass checked by an **external exact verifier**. This is a **proof-carrying discrete search/consensus process**: sign consensus over constraint variables and factor flags, where learning shapes the energy landscape and an exact checker, not the model, decides truth.
+
+**Why ternary over fp (testable, not expressivity):** (a) integer fields give minimum nonzero decision gap ≥1, no rounding drift, deterministic hardware-independent transitions; (b) exact stop + finite bound replace fp tolerance (closed DEQ used `mean|dh|<1e-3`); (c) ternary state is 1.585 bits/component vs 16 bf16 bits (10.1× less), and ternary weights already exist in the engine; (d) state alphabet equals certificate alphabet. An fp-weight twin with the same hard states can imitate all of this except the exact-integer guarantee; that twin is the required control. The publishable object is an **inductive-bias + exactness claim on small externally verifiable tasks**, not an LM-BPB or scale claim.
+
+## 2. Difference from closed lines and closest literature
+
+| line / work | what it is / tested | difference here |
+|---|---|---|
+| Loop P2/P3, P1+AttnRes (MEASURED) | pass-shared transformer blocks vs language BPB; loops rejected for production | not a BPB/depth-for-LM proposal; small hard core tested only on externally checkable CSPs; no production arch change proposed |
+| LOOP-CLOSED 11 mechanisms (MEASURED) | pure/residual/inject/spectral/gates/tape/cascade/per-pass supervision all failed to create iterative depth; saturation at P=2 | does not ask loops to add useful passes on language; endpoint is an exact discrete fixed point/certificate; finite convergence is guaranteed by integer energy, not hoped for from depth |
+| DEQ (Bai et al. 2019, arXiv:1909.01377; local LOOP-DEQ) (PAPER/MEASURED) | continuous damped fixed point, spectral cap, tolerance stop; state norm collapse/explosion measured | finite discrete state, no damping/spectral tuning, integer Lyapunov; convergence is combinatorial, not analytic contraction |
+| CODI latent, exit collapse, adaptive compute (closed) | continuous latents, learned exit/halting, tolerance/patience | no learned halt; halt = exact state equality; no continuous latent |
+| ternary-master 98.71% code agreement (<99 gate) (MEASURED) | weight fidelity vs fp master; ternary quantization already standard | not re-quantization or master recovery; ternary is the dynamics alphabet; tests an algorithm, not fidelity |
+| logic SAT/ENT/KK prototype (MEASURED) | fp 4L d192 decoder emitted answer/trace text; train loss 0.000, comp cert 0%, majority/degenerate; binding constraint is search, traces answer-conditioned | answer/fact bits are the loop state, not emitted tokens; outcome-only labels; exact external checker; symmetric energy supplies repair dynamics; still must beat baselines or be killed |
+| TWN (Li et al. 2016, arXiv:1605.04711), TTQ (Zhu et al. 2017, arXiv:1612.01064), TernGrad (arXiv:1705.07878), BitNet b1.58 (arXiv:2402.17764), 2B4T (arXiv:2504.12285) (PAPER) | ternary weights/gradients trainability and LLM efficiency; BitNet parity from ~3B, 4T tok | none claims discrete energy settling or external certification; 2-bit substrate is reused, not re-litigated; 650M scale cost known (TERNARY-COST ~0.4–0.8 BPB expected LM penalty) |
+| Hopfield 1982 (PNAS 79:2554–2558); Goles & Olivos 1980 (Discrete Math 30:187–189); Goles, Fogelman-Soulié & Pellegrin 1985 (Discrete Appl Math 12:261–277); modern Hopfield = attention (Ramsauer et al. 2020, arXiv:2008.02217) (PAPER) | symmetric threshold networks have energy descent/period ≤2 under parallel update; block-sequential with non-negative-definite blocks reaches fixed points; attention is continuous modern Hopfield | energy theorem is classical, not new; untested is whether a learned hard-trit tied loop trained with STE on CSP certificates beats matched fp loops + P1+AttnRes |
+| energy-based models: LeCun et al. 2006 tutorial; JEM (Grathwohl et al. 2020, arXiv:1912.03263) (PAPER) | continuous energy minimization; partition function intractable; inference iterative | integer energy with no partition function, hard states, exact finite pass bound |
+| NeuroSAT (Selsam et al. 2019, arXiv:1802.03685); SATNet (Wang et al. 2019, arXiv:1905.12149); warning/survey propagation (Mézard-Parisi-Zecchina 2002, Science 297:812–815; Braunstein et al. arXiv:cs/0212002) (PAPER) | soft message passing/MPNN on factor graphs; differentiable SDP/MAXSAT; discrete-ish warnings then real surveys; convergence not guaranteed on loopy graphs | hard ternary messages/states + symmetric tied weights → integer Lyapunov and exact stop; survey propagation is closest in spirit; no claim to beat CDCL/DPLL solvers on cost |
+| Siegelmann & Sontag 1995 (JCSS 50:132–150) (PAPER) | rational-weight RNNs are Turing-powerful with unbounded precision/time | finite-state/short-pass claim is deliberately bounded; not a universal-computation claim |
+
+Uncertainty: search non-exhaustive; the energy invariant is classical, and novelty of "ternary hard-state learned settling with external certificate checker" is uncertain/moderate at best. Whether ternary beats the fp-weight + hard-state twin on CSP learning is unmeasured (DESIGN). Citations above were checked via search except TernGrad and TWN/TTQ, which were also repo-vetted in RESEARCH50-ternary-native.
+
+## 3. Arithmetic / expressivity argument
+
+| quantity | value | tag |
+|---|---:|---|
+| weight information | ternary `log2(3)=1.585` bits/param; packed 2 bits; bf16 16 bits; 650M all-ternary ≈128.8 MB info / 162.5 MB packed (upper bound; block0 4-bit/non-ternary extra) | ESTIMATE |
+| token state, v3 15L d1280 = 19,200 scalars | bf16 307,200 bits = 38.4 KB; trit info 30,432 bits = 3.80 KB; 2-bit packed 4.80 KB; binary 2.40 KB | ESTIMATE from architecture |
+| finite state count | d=128 trit `3^128 ≈ 10^61.1` (binary `2^128 ≈ 10^38.5`); d=1280 trit `3^1280 ≈ 10^610.7`; fp state is not a finite certificate alphabet | ESTIMATE |
+| Lyapunov energy | `E(x,h) = −xᵀJh − bₓᵀx − bₕᵀh`; `J` symmetric/bipartite, entries in `{−s,0,+s}`, row nnz ≤ k, integer biases with abs ≤ B, trit state; energy integer; range `R ≤ dks + 2dB` | DESIGN |
+| examples of pass bound | s=1: d=128,k=32,B=1 → `R≤4352`; d=1280,k=64,B=2 → `R≤87040`; dense d=1280,k=1280,B=1 → `R≤1,641,000` changing passes worst case | ESTIMATE |
+| descent rule | alternating block updates on independent/bipartite blocks: any changed pass lowers integer E by ≥1; fixed point in ≤R changing passes; parallel symmetric updates admit period-2 cycles (Goles-Olivos), so not used for settling | DESIGN/PAPER |
+| state-halting precision | fp: tolerance stop and residual δ, no exact certificate; trit: stop iff `x^{t+1}=x^t` exactly; 0 tolerance parameters | DESIGN |
+
+**Expressivity:** a ternary loop over finite state is a finite-state machine; unbounded-time finite-precision nets are also finite-state, while the specific task class (parity, sequential finite automaton) needs enough iterative depth/auxiliary state, not ternary per se. A single quadratic 2-body Ising energy cannot express n-bit parity as a constraint for n>2 (parity is degree n); parity therefore requires auxiliary/factor state and is a sequential-depth diagnostic, not a guaranteed Lyapunov win. 3-SAT clauses are representable as signed-threshold factors with integer biases (OR over ±1 literals is a threshold after fixed integer scaling ±2); ENT closure is monotone fact/rule propagation over bit slots and fits bipartite variable/factor settling. Toy cipher (affine/substitution key search) is finite-state with exact check but rugged local minima; it is a weak-fit/negative control, not a lead claim. The realistic win class is small local-factor CSPs with a short certificate (SAT assignment, ENT minimal premise mask, ECC syndrome-like parity checks later); external exact verification exists for all.
+
+## 4. NEW mechanism: TritSettle (ternary settling core) + invariants + external verifier
+
+**Mechanism.** States `x ∈ {−1,0,+1}^{d_V}` (variable/assignment trits, 0=abstain) and `h ∈ {−1,0,+1}^{d_C}` (clause/factor flags). Coupling `J = W ∈ {−s,0,+s}^{d_V×d_C}` is tied (`W_CV = Wᵀ`, no intra-block weights; bipartite). Integer biases `bₓ, bₕ`. A small encoder (cheap test: quantized ternary embedding/MLP; production option: frozen v3 trunk + head) emits per-instance integer `J,b` once; per fixed instance `J,b` are frozen. Alternate blocks:
+`x ← Q(J h + bₓ)`, `h ← Q(Jᵀ x + bₕ)`, where `Q(u)=sign(u)` if `u≠0`, else keep current state (explicit deterministic tie rule). Stop exactly when neither block changes; cap at P_max passes and report censored fraction. Candidate certificate = decoded `x` (and `h` for clause/factor traces); optional deterministic restarts with perturbed `x₀, bₓ` counted in pass/wall budget.
+
+**Formal invariants (scope: integer symmetric/bipartite core with fixed per-instance integer `J,b`; not arbitrary attention/MLP blocks; per-matrix float scales break I2 unless quantized to integers):**
+- **I1 Closure/determinism:** state stays in the trit alphabet; fields are integer sums; same instance gives identical trajectory across hardware/batch sizes (integer addition exact); no floating state.
+- **I2 Exact energy descent:** for an x-block update with `h` fixed, `ΔE = −Σ_{i changed}(x_i'−x_i)(Jh+bₓ)_i`; a changed coordinate has `|field_i|≥1`, so its term is `≤−1` (or `≤−2` when flipping sign). Hence `E` is non-increasing; every changing block pass lowers `E` by ≥1. Symmetric single-block mode (`J` symmetric zero-diag) has the same proof under serial coordinate updates.
+- **I3 Finite termination:** `E` is an integer in a bounded interval of size `R ≤ dks + 2dB`; a non-fixed pass changes ≥1 coordinate, so fixed point is reached in ≤R changing passes (deterministic tie rule prevents zero-change cycles). Cubed caveat: R is a worst-case bound, not a typical pass count; report measured median/p95. Synchronous parallel update is excluded (only fixed points or 2-cycles exist; 2-cycles fail exact stopping).
+- **I4 Soundness by external checker:** decoded certificate goes to an exact, model-independent checker (SAT clause evaluation; ENT closure R1–R9 + minimality; parity XOR; cipher encrypt-compare). Accepted ⇒ sound by construction; checker self-test must reject 100% of corrupted certs; zero false accepts tolerated. **UNSAT/INVALID is a negative claim:** a local fixed point or non-convergence never proves it; only count "NONE correct" against generated gold/offline brute force, and never present non-settling as proof.
+- **I5 Completeness is not guaranteed:** local minima (`E>E_min`) and abstain states exist; coverage/certified rate is empirical. Restarts change coverage only with counted cost.
+
+**External verifier cost:** reuse existing `tools/logic_proto.py` generators/checkers (MEASURED present: ENT closure/minimality, SAT brute force/gold, KK templates; v2 compositional splits 10,300 instances) plus parity/cipher checks; exact CPU check is ms-scale, run after decode, no learned judge, no gradient through checker.
+
+## 5. Decisive cheap experiment (CPU-only; 0 GPU-h; ≤4 h wall, <=4 GPU-h cap)
+
+**Design.** Reuse logic_proto-style harness/checkers without touching production code. Primary tasks: (a) 3-SAT n=6–8 train/rand, n=9–10 compositional test, planted/uniform balanced, certificate = assignment checked clause-by-clause, gold UNSAT by brute force; (b) ENT syllogisms with held-out name-token compositional split (train M0–15, comp M16–31) and certificate = VALID/INVALID + minimal premise-index bitmask checked by closure R1–R9. Secondary diagnostic: parity n=8→12 (sequential depth check; exact XOR checker; not a ternary-energy gate). Cipher excluded from the cheap screen. n=300 instances/split; train loss outcome-only (no traces, no answer-conditioned artifact); 2 seeds (0,1) per arm; shared data.
+
+**Core/encoder size:** tiny quantized encoder (~0.1–0.5M params) emitting integer `J,b`; core d_V+d_C=128, sparse row nnz ≤32, s=1, P_max=64 (pre-registered), batch 32, ~2400 steps (logic_proto arms 1200–2400 steps were 159–2161 s on 4 CPU threads for 1.86M params, MEASURED). All arms matched parameter count and FLOPs/instance; run 8–12 jobs in parallel on 48 threads.
+
+| arm | weights | states/update | stop | purpose |
+|---|---|---|---|---|
+| T-T | ternary | hard trit, bipartite tied J | exact Δx=0, P≤64 | main claim |
+| F-T | fp32 | same hard trit dynamics | exact Δx=0 | isolates ternary weights (required control) |
+| T-F | ternary | continuous fp32 + tanh | residual tolerance | isolates state discreteness |
+| F-F | fp32 | continuous fp32 | tolerance | standard fp loop |
+| T-D | ternary | hard trit, unconstrained directed coupling | exact | ablate symmetry/energy guarantee |
+| P1-A | single-pass transformer proxy with AttnRes | continuous | 1 pass | production-anchor proxy at iso-FLOPs |
+| P1-plain | plain single-pass proxy | continuous | 1 pass | plain reference |
+| DPLL/closure | exact hand-coded solver | n/a | exact | cost baseline (not a learning gate) |
+
+**Pre-registered metrics:** primary = compositional **balanced certified accuracy** macro-averaged over SAT/ENT classes (certificate valid by external checker AND answer correct; majority = ~50% baseline); report SAT-claim precision, UNSAT/NONE recall, ENT cert validity, per-pass exact fixed-point fraction, passes mean/median/p95, censored fraction, wall/instance, and invariant violations.
+
+**Pre-registered gates (must all pass on both SAT and ENT, both seeds):**
+- G1 vs fp/same-FLOP: T-T ≥ F-T +10 absolute points balanced cert acc; McNemar p<0.01 on n=300 comp; ≥+5 pts in each family.
+- G2 vs AttnRes P1: T-T ≥ P1-A +10 pts balanced cert acc at matched FLOPs; wall/instance ≤3× P1-A; T-T also ≥ P1-plain +10.
+- G3 settling: ≥95% of test instances stop exactly at a fixed point; p95 passes ≤64 (pre-registered P_max); T-T beats T-F by ≥10 pts and T-T fixed-point rate ≥ T-F's.
+- G4 soundness/invariants: 0 energy increases in instrumented T-T trajectories; checker rejects 100% corrupted certs; 0 false accepts; SAT-claim precision ≥90%, balanced cert acc ≥60% (majority-resistance); both SAT and UNSAT/INVALID classes solved (no degenerate constant arm).
+
+**Kill criteria (pre-registered; no retune after seeing test):** K1 T-T < F-T+10 or inconsistent directions across seeds → ternary-specific claim dead. K2 T-T fails G2 vs P1-A → loop/verification line closed too. K3 any G4 violation or balanced cert acc <60% or comp ≈ majority after train loss 0.000 (memorization like logic_proto) → kill without adding steps/tokens. K4 censored >5% or p95 >64 → finite-settling claim fails. K5 wall >4 h or any unregistered baseline change → stop and report as null. Budget: 0 GPU-h, ESTIMATE 1–4 h wall on 48 threads (≈16–64 CPU-h over 8–12 jobs), 0 impact on the running GPU LR ladder.
+
+## 6. Publishable claim + ablations
+
+**Conditional positive claim (if all gates pass):** "TritSettle: a tied ternary loop with hard trit states and symmetric/bipartite zero-diagonal ternary coupling is a finite-state settling machine with an integer Lyapunov energy, exact finite-pass termination and externally sound certificates; on small compositional SAT/ENT splits it improves certified balanced accuracy by ≥10 points over matched-FLOP fp-weight/fp-state loops and a P1+AttnRes proxy." Scope: formal invariants proven only for the integer symmetric/bipartite core; task/scale bounded; not LM BPB, not 650M, not "fp cannot learn".
+**Negative claim (also publishable, cheaper):** "exact discrete settling with ternary hard states does not beat matched fp loops or P1+AttnRes on externally verified CSPs; the loop failure extends from language modelling to discrete verification", with invariant checks reporting where the block is (search vs grounding vs energy local minima).
+**Ablations:** weights (ternary vs fp, fixed hard states); state alphabet (trit vs binary vs continuous); coupling (symmetry/tied vs directed; energy violations counted); update schedule (alternating blocks vs parallel synchronous 2-cycles vs serial coordinates); tie/abstain rule; integer scale vs per-matrix float scale; encoder integer vs quantized; depth d and fan-in k; pass budget 4/8/16/32/64; restarts; tasks (SAT/ENT/parity/cipher); seeds. Stretch beyond budget: NeuroSAT-style soft factor MPNN at iso-FLOPs; never claim novelty over it without that comparison.
+
+## 7. Honest verdict
+
+**Novelty is modest, not a new computability class.** The energy theorem is classical discrete Hopfield/threshold dynamics (Goles-Olivos 1980; Goles et al. 1985); the bipartite tied update is zero-temperature block coordinate descent; the external checker is standard verification. The real delta is the combination of a ternary hard-state loop trained on exact-verifiable certificates, formal invariants scoped honestly, external soundness, plus a matched fp/hard-state/P1+AttnRes ablation. "A ternary loop can implement an algorithm fp cannot learn" is **false** as expressivity; the defensible new algorithm is **learned discrete sign-consensus/best-response repair with a certified integer potential and exact fixed-point stop**, which fp can approximate but not guarantee without the same hard discrete machinery.
+
+**Probability/expected value:** prior odds are low: in-repo logic line had 0% comp certified, loops are closed at Phase 0, DEQ/CODI/exit collapse closed, exact CPU solvers are free and faster, and ternary LM format already costs ~0.5 BPB; only a small fraction of the idea is untested. The CPU-only screen is cheap (0 GPU-h, ≤4 h wall), pre-registered, and falsifiable in one run; a positive result would be a narrow mechanistic paper (exact settling + CSP induction bias), while a null closes the ternary-dynamics-for-verification branch with evidence. **Decision:** do not reopen the production loop line, do not spend GPU, do not touch engine code; run only the bounded CPU-only screen if a free CPU slot exists, and kill at the first failed gate. No worktree, no commit, no code edit now.

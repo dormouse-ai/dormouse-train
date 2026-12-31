@@ -677,6 +677,16 @@ def test_warm_start_accepts_a_missing_format_head() -> None:
     assert torch.count_nonzero(target.head.up.weight) == 0
 
 
+def test_warm_start_accepts_a_missing_keystore() -> None:
+    """The base has no `keystore.*`; a fresh mechanism may be absent from the base."""
+    torch.manual_seed(0)
+    base = DormouseModel(FACTORED)
+    target = DormouseModel(replace(FACTORED, keystore_bits=4))
+    warm_start(target, base.state_dict())
+    assert target.keystore is not None
+    assert torch.equal(target.embed.a, base.embed.a)
+
+
 def test_warm_start_refuses_an_unexpected_key() -> None:
     torch.manual_seed(0)
     model = DormouseModel(FACTORED)
@@ -693,6 +703,22 @@ def test_warm_start_refuses_a_missing_table_factor() -> None:
     state.pop("embed.a")
     with pytest.raises(LoudError, match="missing"):
         warm_start(model, state)
+
+
+def test_warm_start_refuses_a_dense_moe_checkpoint_into_a_ranked_one() -> None:
+    """A rank-0 MoE checkpoint holds `gate.weight`; the ranked build holds `gate.u`/`gate.v`.
+
+    Neither shape is a legitimately absent new mechanism, so the warm start refuses in
+    both directions instead of training the factor pairs from their random init.
+    """
+    moe = replace(SMALL, moe_experts=2, moe_topk=1, moe_shared=1)
+    torch.manual_seed(0)
+    dense = DormouseModel(moe)
+    ranked = DormouseModel(replace(moe, ffn_tsct_rank=4))
+    with pytest.raises(LoudError, match="missing"):
+        warm_start(ranked, dense.state_dict())
+    with pytest.raises(LoudError):
+        warm_start(dense, ranked.state_dict())
 
 
 def test_a_vocabulary_mismatch_is_refused(tmp_path) -> None:

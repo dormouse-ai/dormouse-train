@@ -1,0 +1,109 @@
+{
+  "arm": "baseline",
+  "task": "reverse",
+  "cells": 64,
+  "steps": 5000,
+  "batch": 8,
+  "seed": 7,
+  "threads": 8,
+  "device": "cuda",
+  "device_name": "NVIDIA GeForce RTX 5070 Ti",
+  "lr": 0.0003,
+  "passes": 2,
+  "train_seconds": 337.2,
+  "parameters": 27928342,
+  "scale": "full",
+  "exact": {
+    "16": {
+      "n": 200,
+      "correct": 200,
+      "accuracy": 1.0,
+      "seconds": 9.6
+    },
+    "32": {
+      "n": 200,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 5.5
+    },
+    "64": {
+      "n": 200,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 5.3
+    }
+  },
+  "teacher_forced": {
+    "16": {
+      "n_docs": 200,
+      "target_tokens": 3200,
+      "target_correct": 3200,
+      "target_accuracy": 1.0,
+      "all_tokens": 8600,
+      "all_accuracy": 0.63163
+    },
+    "32": {
+      "n_docs": 200,
+      "target_tokens": 6400,
+      "target_correct": 1938,
+      "target_accuracy": 0.30281,
+      "all_tokens": 15000,
+      "all_accuracy": 0.24253
+    },
+    "64": {
+      "n_docs": 200,
+      "target_tokens": 12800,
+      "target_correct": 1046,
+      "target_accuracy": 0.08172,
+      "all_tokens": 27800,
+      "all_accuracy": 0.11058
+    }
+  },
+  "counters": {
+    "16": {
+      "seq_len_mean": 44.0,
+      "forwards": 4,
+      "tape_write_per_forward": 1.0,
+      "tape_read_per_forward": 1.0,
+      "counters": {
+        "fused_norm_fwd": 16896,
+        "gqa_fwd": 8448,
+        "fused_glu_fwd": 25952256,
+        "loop_fwd": 4,
+        "fused_scale_fwd": 1408,
+        "tape_write": 4,
+        "tape_read": 4
+      }
+    },
+    "32": {
+      "seq_len_mean": 76.0,
+      "forwards": 4,
+      "tape_write_per_forward": 1.0,
+      "tape_read_per_forward": 1.0,
+      "counters": {
+        "fused_norm_fwd": 29184,
+        "gqa_fwd": 14592,
+        "fused_glu_fwd": 44826624,
+        "loop_fwd": 4,
+        "fused_scale_fwd": 2432,
+        "tape_write": 4,
+        "tape_read": 4
+      }
+    },
+    "64": {
+      "seq_len_mean": 140.0,
+      "forwards": 4,
+      "tape_write_per_forward": 1.0,
+      "tape_read_per_forward": 1.0,
+      "counters": {
+        "fused_norm_fwd": 53760,
+        "gqa_fwd": 26880,
+        "fused_glu_fwd": 82575360,
+        "loop_fwd": 4,
+        "fused_scale_fwd": 4480,
+        "tape_write": 4,
+        "tape_read": 4
+      }
+    }
+  }
+}

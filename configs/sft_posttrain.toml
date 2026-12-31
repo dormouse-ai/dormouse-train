@@ -1,4 +1,4 @@
-# sft_posttrain: the real post-training run on the cont_v2 base.
+# sft_posttrain: the store arm (flat, 4-bit causal store).
 #
 # What this replaces. `sft_agent_v2` was 124 steps, two epochs of a 477-document,
 # 253,929-token corpus, 83,205 supervised. At 4 x 1024 that is one epoch per 62 steps:
@@ -33,6 +33,30 @@
 #
 # Do not start this run until the base probe reports: the chat plan depends on it.
 # `tokens` must be updated in the same commit as a corpus rebuild.
+#
+# Init. `cont_v1_init.pt` is the base plus the grown table: `train138m` at 146,000
+# and this file both read 2.6708 nats (1.0598 BPB) on the base held-out, so the
+# continuation contributed nothing to measure. The `cont_v2` checkpoint is not a
+# candidate: its live weights read 120.2 nats (47.70 BPB), the run went degenerate
+# late, and its average reads 2.9599 (1.1745). The last usable continuation state
+# was step 51,999 at 0.8537 BPB and no checkpoint of it survives. Every BPB quoted
+# for a base must be 0.9529 (journal) or 1.0598 (CPU dense), never cont_v2's 0.9722.
+#
+# Device. The flat runs and the loop run take the card once the generation batch
+# reaches its six-hour budget at 07:00; the bf16 master is the production path.
+#
+# Arms. `sft_posttrain_plain.toml` is this file without the store and
+# `sft_posttrain_loop.toml` is the plain file plus a second depth-sampled pass.
+#
+# r2 (2026-12-11): `replay_fraction` 0.1 -> 0.25, `out` -> `runs/sft_posttrain_r2`.
+# r1 gate-fired at step 1300 (base held-out 2.426758 vs limit 2.424492). The gate's
+# own remedies are freeze (already `format_frozen`), lower lr, or raise replay
+# share; replay raised, gate band (2%), lr and seed untouched per task order.
+#
+# Store. `keystore_bits = 4` adds the causal 4-gram store, which `format_frozen`
+# trains. Only this arm carries it: the store question is this file against
+# `sft_posttrain_plain.toml`, and the loop arm cannot carry it (one causal read
+# before the final block of a one-pass stack).
 
 [model]
 layers = 12
@@ -65,13 +89,14 @@ loop_no_skip = false
 activation_store = "bf16"
 format_rank = 64
 format_vocab = 32773
+keystore_bits = 4
 
 [data]
 kind = "sft"
 train = "data-posttrain/train.bin"
 heldout = "data-agentic-special/heldout.bin"
 replay = "data-pretrain-bound/train.bin"
-replay_fraction = 0.1
+replay_fraction = 0.25
 base_heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
 tokenizer = "tokenizer32k_special.json"
 dtype = "uint16"
@@ -87,8 +112,8 @@ schedule = "cosine"
 # The cosine lands on 10 % of peak; a 0.0 tail spends the last steps learning nothing.
 min_lr_ratio = 0.1
 seed = 7
-out = "runs/sft_posttrain"
-init_from = "../train-frozen/runs/cont_v2/ckpt.pt"
+out = "runs/sft_posttrain_r2"
+init_from = "runs/cont_v1_init.pt"
 trainable = "format_frozen"
 gate_every = 50
 eval_every = 100

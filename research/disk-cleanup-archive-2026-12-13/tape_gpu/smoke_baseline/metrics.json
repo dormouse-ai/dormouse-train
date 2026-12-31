@@ -1,0 +1,103 @@
+{
+  "arm": "baseline",
+  "task": "copy",
+  "cells": 64,
+  "steps": 2,
+  "batch": 8,
+  "seed": 7,
+  "threads": 4,
+  "device": "cpu",
+  "device_name": "cpu",
+  "lr": 0.001,
+  "passes": 2,
+  "train_seconds": 0.2,
+  "parameters": 820886,
+  "scale": "small",
+  "exact": {
+    "16": {
+      "n": 8,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 0.0
+    },
+    "32": {
+      "n": 8,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 0.0
+    },
+    "64": {
+      "n": 8,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 0.0
+    }
+  },
+  "teacher_forced": {
+    "16": {
+      "n_docs": 8,
+      "target_tokens": 128,
+      "target_correct": 1,
+      "target_accuracy": 0.00781,
+      "all_tokens": 320,
+      "all_accuracy": 0.05312
+    },
+    "32": {
+      "n_docs": 8,
+      "target_tokens": 256,
+      "target_correct": 6,
+      "target_accuracy": 0.02344,
+      "all_tokens": 576,
+      "all_accuracy": 0.05556
+    },
+    "64": {
+      "n_docs": 8,
+      "target_tokens": 512,
+      "target_correct": 8,
+      "target_accuracy": 0.01562,
+      "all_tokens": 1088,
+      "all_accuracy": 0.02757
+    }
+  },
+  "counters": {
+    "16": {
+      "seq_len_mean": 41.0,
+      "forwards": 4,
+      "tape_write_per_forward": 1.0,
+      "tape_read_per_forward": 1.0,
+      "counters": {
+        "fused_eager": 4047520,
+        "gqa_fwd": 7872,
+        "loop_fwd": 4,
+        "tape_write": 4,
+        "tape_read": 4
+      }
+    },
+    "32": {
+      "seq_len_mean": 73.0,
+      "forwards": 4,
+      "tape_write_per_forward": 1.0,
+      "tape_read_per_forward": 1.0,
+      "counters": {
+        "fused_eager": 7206560,
+        "gqa_fwd": 14016,
+        "loop_fwd": 4,
+        "tape_write": 4,
+        "tape_read": 4
+      }
+    },
+    "64": {
+      "seq_len_mean": 137.0,
+      "forwards": 4,
+      "tape_write_per_forward": 1.0,
+      "tape_read_per_forward": 1.0,
+      "counters": {
+        "fused_eager": 13524640,
+        "gqa_fwd": 26304,
+        "loop_fwd": 4,
+        "tape_write": 4,
+        "tape_read": 4
+      }
+    }
+  }
+}

@@ -1,0 +1,24 @@
+diff --git a/src/dormouse_train/cli.py b/src/dormouse_train/cli.py
+index 613dbfb..44db5e8 100644
+--- a/src/dormouse_train/cli.py
++++ b/src/dormouse_train/cli.py
+@@ -54,6 +54,11 @@ def _parser() -> argparse.ArgumentParser:
+     )
+     train.add_argument("--device", default=DEFAULT_DEVICE)
+     train.add_argument("--init-from", type=Path, default=None, help="warm start from ckpt.pt")
++    train.add_argument(
++        "--allow-code-drift",
++        action="store_true",
++        help="accept a checkpoint from a different source tree; journalled at start",
++    )
+     health = commands.add_parser("health")
+     health.add_argument("--dir", type=Path, required=True, help="a run directory")
+     health.add_argument("--max-age", type=float, default=900.0, help="seconds without a step")
+@@ -172,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
+             resume=args.resume,
+             reset_optimizer=args.reset_optimizer,
+             init_from=args.init_from,
++            allow_code_drift=args.allow_code_drift,
+         ).run()
+         return 0
+     checkpoint = args.checkpoint or config.train.out / FILENAME

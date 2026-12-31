@@ -77,6 +77,9 @@ class Table:
     #: The cap's per-row state: the running reference and whether it exists.
     ref: torch.Tensor | None = None
     seeded: torch.Tensor | None = None
+    #: Transient window reporting: clipped-step count and smallest factor bits.
+    clip_count: torch.Tensor | None = None
+    clip_min_bits: torch.Tensor | None = None
 
     @property
     def code(self) -> int:
@@ -145,6 +148,8 @@ def clip_step(
     worst: torch.Tensor,
     multiple: float,
     alpha: float,
+    clip_count: torch.Tensor,
+    clip_min_bits: torch.Tensor,
 ) -> None:
     """Run the cap over one dtype's rows: block maxima, the scalar algebra, the scale."""
     from .paramtail_triton import factor_kernel, max_finite, peak_kernel, scale_kernel
@@ -172,6 +177,8 @@ def clip_step(
         worst,
         multiple,
         alpha,
+        clip_count,
+        clip_min_bits,
         BLOCK=BLOCK,
         CODE=table.code,
     )

@@ -58,6 +58,7 @@ from protocol import SYSTEM, parse_tool_call, render_messages
 from dormouse_train.config import ModelConfig
 from dormouse_train.config_load import load_config
 from dormouse_train.data.sft import render_chat
+from dormouse_train.model.decode import PrefixCache
 from dormouse_train.model.model import DormouseModel
 
 __all__ = ["Engine", "PromptTooLong", "serve"]
@@ -248,6 +249,7 @@ class Engine:
         *,
         device: str = "cuda",
         dtype: str = "fp32",
+        prefix_cache_mb: float = 0.0,
     ) -> None:
         #: `weights_only=False` executes whatever the file pickles: a published model file
         #: becomes remote code execution the moment someone loads it.
@@ -313,6 +315,11 @@ class Engine:
         #: Built on the first generation: one carried state per block, so each token
         #: costs one forward instead of a full sweep over the growing window.
         self.session: AgentSession | None = None
+        #: Exact-prefix state cache across requests (system prompt and shared
+        #: history blocks); off unless `--prefix-cache-mb` says otherwise.
+        self.prefix_cache = (
+            PrefixCache(int(prefix_cache_mb * 1024 * 1024)) if prefix_cache_mb > 0 else None
+        )
         self.step = int(step) if isinstance(step, int) else _sidecar_step(checkpoint)
         self.parameters = sum(int(parameter.numel()) for parameter in self.model.parameters())
         self.dtype = dtype
@@ -325,9 +332,17 @@ class Engine:
         *,
         device: str = "cuda",
         dtype: str = "fp32",
+        prefix_cache_mb: float = 0.0,
     ) -> Engine:
         """Build from the config the checkpoint carries; no TOML, no corpus."""
-        return cls(None, checkpoint, max_tokens, device=device, dtype=dtype)
+        return cls(
+            None,
+            checkpoint,
+            max_tokens,
+            device=device,
+            dtype=dtype,
+            prefix_cache_mb=prefix_cache_mb,
+        )
 
     def prompt_ids(self, messages: list[dict[str, Any]]) -> list[int]:
         """Render the conversation and append the open assistant marker."""
@@ -380,9 +395,12 @@ class Engine:
             self.session = session
         logits = None
         if session is not None:
-            logits = self._forward(
-                lambda: session.prefill(torch.tensor([window], device=self.device))
-            )[0, -1]
+            cache = getattr(self, "prefix_cache", None)
+            prompt = torch.tensor([window], device=self.device)
+            if cache is not None:
+                logits = self._forward(lambda: session.prefill_cached(prompt, cache))[0][0, -1]
+            else:
+                logits = self._forward(lambda: session.prefill(prompt))[0, -1]
         for _ in range(max(0, limit)):
             if logits is None:
                 padded = window + [0] * ((-len(window)) % 64)
@@ -855,11 +873,21 @@ def main() -> None:
     parser.add_argument("--max-tokens", type=int, default=256)
     parser.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
     parser.add_argument("--dtype", default="fp32", choices=["fp32", "bf16"])
+    parser.add_argument(
+        "--prefix-cache-mb",
+        type=float,
+        default=0.0,
+        help="exact-prefix decode-state cache budget in MiB (0 = off)",
+    )
     args = parser.parse_args()
     if args.config is None:
         print(f"no --config: using the config stored in {args.checkpoint}", flush=True)
         engine = Engine.from_checkpoint(
-            args.checkpoint, args.max_tokens, device=args.device, dtype=args.dtype
+            args.checkpoint,
+            args.max_tokens,
+            device=args.device,
+            dtype=args.dtype,
+            prefix_cache_mb=args.prefix_cache_mb,
         )
     else:
         engine = Engine(
@@ -868,6 +896,7 @@ def main() -> None:
             args.max_tokens,
             device=args.device,
             dtype=args.dtype,
+            prefix_cache_mb=args.prefix_cache_mb,
         )
     if engine.tokenizer_note:
         print(f"tokenizer: {engine.tokenizer_note}", flush=True)

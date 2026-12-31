@@ -53,7 +53,7 @@ class Harness:
         result = self.original_step(model, optimizer, x, y, **kwargs)
         self.rows.append(
             {
-                "loss": result.loss,
+                "loss": float(result.loss),  # harness boundary read, full precision
                 "batch": hashlib.sha256(x.cpu().numpy().tobytes()).hexdigest(),
                 "passes": model.loop_passes,
             }

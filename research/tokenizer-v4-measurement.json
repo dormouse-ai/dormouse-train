@@ -1,0 +1,162 @@
+{
+ "sample_bytes": 205361482,
+ "sample_chunks": 147,
+ "special_strings_replaced": 69021,
+ "sample_region": [
+  0,
+  880000000
+ ],
+ "tokenizers": {
+  "64k_v4": {
+   "file": "tokenizer64k_v4.json",
+   "sha256": "c43b87507573d29180b0632d8ef6337235ee87e9192fdff5f1bdf76c40c1e275",
+   "base_vocab": 65527,
+   "final_vocab": 65536,
+   "marker_ids": {
+    "<|user|>": 65527,
+    "<|assistant|>": 65528,
+    "<|end|>": 65529,
+    "<|tool|>": 65530,
+    "<tool_call>": 65531,
+    "</tool_call>": 65532,
+    "<|system|>": 65533,
+    "<|think|>": 65534,
+    "<|/think|>": 65535
+   },
+   "train_s": 17.6
+  },
+  "128k_v4": {
+   "file": "tokenizer128k_v4.json",
+   "sha256": "959d2d14b08bb387580deeb81152f8395b9d75b350ce6a1770540cc8c1c1f898",
+   "base_vocab": 131063,
+   "final_vocab": 131072,
+   "marker_ids": {
+    "<|user|>": 131063,
+    "<|assistant|>": 131064,
+    "<|end|>": 131065,
+    "<|tool|>": 131066,
+    "<tool_call>": 131067,
+    "</tool_call>": 131068,
+    "<|system|>": 131069,
+    "<|think|>": 131070,
+    "<|/think|>": 131071
+   },
+   "train_s": 20.0
+  }
+ },
+ "roundtrip_prefix100k": {
+  "64k_v4": true,
+  "128k_v4": true
+ },
+ "slices": {
+  "offset_900MB_30MB": {
+   "label": "offset_900MB_30MB",
+   "bytes": 30000000,
+   "32k_special": {
+    "tokens": 7952463,
+    "bytes_per_token": 3.7724161684248014,
+    "tokens_per_byte": 0.2650821,
+    "encode_s": 17.1,
+    "distinct_ids": 31850,
+    "max_id": 32770
+   },
+   "64k_atomic": {
+    "tokens": 7039874,
+    "bytes_per_token": 4.261439906452871,
+    "tokens_per_byte": 0.23466246666666668,
+    "encode_s": 24.0,
+    "distinct_ids": 58025,
+    "max_id": 65529
+   },
+   "64k_v4": {
+    "tokens": 7180138,
+    "bytes_per_token": 4.178192675405403,
+    "tokens_per_byte": 0.23933793333333334,
+    "encode_s": 18.8,
+    "distinct_ids": 59893,
+    "max_id": 65529
+   },
+   "128k_v4": {
+    "tokens": 6902817,
+    "bytes_per_token": 4.346051764084141,
+    "tokens_per_byte": 0.2300939,
+    "encode_s": 18.3,
+    "distinct_ids": 102756,
+    "max_id": 131065
+   }
+  },
+  "tail_30MB": {
+   "label": "tail_30MB",
+   "bytes": 30000000,
+   "32k_special": {
+    "tokens": 8225851,
+    "bytes_per_token": 3.647039072309965,
+    "tokens_per_byte": 0.27419503333333334,
+    "encode_s": 17.5,
+    "distinct_ids": 32259,
+    "max_id": 32770
+   },
+   "64k_atomic": {
+    "tokens": 7246066,
+    "bytes_per_token": 4.140177580496783,
+    "tokens_per_byte": 0.24153553333333333,
+    "encode_s": 17.6,
+    "distinct_ids": 58093,
+    "max_id": 65529
+   },
+   "64k_v4": {
+    "tokens": 7426846,
+    "bytes_per_token": 4.0393997667381285,
+    "tokens_per_byte": 0.24756153333333333,
+    "encode_s": 17.0,
+    "distinct_ids": 59554,
+    "max_id": 65529
+   },
+   "128k_v4": {
+    "tokens": 7126093,
+    "bytes_per_token": 4.209880505348442,
+    "tokens_per_byte": 0.23753643333333332,
+    "encode_s": 20.9,
+    "distinct_ids": 103137,
+    "max_id": 131065
+   }
+  },
+  "eval_contract_heldout": {
+   "label": "eval_contract_heldout",
+   "bytes": 601884,
+   "32k_special": {
+    "tokens": 131102,
+    "bytes_per_token": 4.590959710759561,
+    "tokens_per_byte": 0.21781938047863042,
+    "encode_s": 0.3,
+    "distinct_ids": 12096,
+    "max_id": 32766
+   },
+   "64k_atomic": {
+    "tokens": 123784,
+    "bytes_per_token": 4.862373166160409,
+    "tokens_per_byte": 0.20566089146745883,
+    "encode_s": 0.3,
+    "distinct_ids": 14806,
+    "max_id": 65525
+   },
+   "64k_v4": {
+    "tokens": 123251,
+    "bytes_per_token": 4.883400540360728,
+    "tokens_per_byte": 0.2047753387695968,
+    "encode_s": 0.3,
+    "distinct_ids": 14825,
+    "max_id": 65520
+   },
+   "128k_v4": {
+    "tokens": 119239,
+    "bytes_per_token": 5.047710899957229,
+    "tokens_per_byte": 0.19810960251477028,
+    "encode_s": 0.3,
+    "distinct_ids": 15667,
+    "max_id": 131057
+   }
+  }
+ },
+ "total_s": 196.2
+}

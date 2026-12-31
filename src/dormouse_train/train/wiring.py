@@ -43,6 +43,19 @@ def wire(
             why="every position before the final block must read the store; zero would "
             "mean the mechanism was built and never joined the stream",
         )
+        if config.model.keystore_search == "ivf":
+            counters.enable(
+                "keystore_ivf_scanned",
+                counter="keystore_ivf_scanned",
+                why="an ivf read must rescore the probed leaves exactly; zero scanned "
+                "would mean the index was built but never searched",
+            )
+            counters.enable(
+                "keystore_ivf_probes",
+                counter="keystore_ivf_probes",
+                why="an ivf read must probe centroids per query; zero probes would mean "
+                "the flag stayed inert and the run silently trained the exact scan",
+            )
     if config.model.slot_bits:
         counters.enable(
             "slot_read",
@@ -131,6 +144,20 @@ def wire(
             "mtp",
             counter="mtp_steps",
             why="every training step must score each extra horizon with the shared head",
+        )
+    if config.model.tape_cells and config.model.tape_address_mode == "content":
+        counters.enable(
+            "tape_content_reads",
+            counter="tape_content_reads",
+            why="content addressing must report its causal reads; zero would mean "
+            "the flag stayed set and the per-position tape trained instead",
+        )
+    if config.model.step_jepa_weight > 0.0:
+        counters.enable(
+            "step_jepa",
+            counter="step_jepa_loss",
+            why="next-turn predictions must be scored from the first step; zero "
+            "pairs would mean the mask runs never became segments",
         )
     if config.model.loop_scan and config.model.loop_passes > 1:
         counters.enable(

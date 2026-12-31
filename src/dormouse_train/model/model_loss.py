@@ -20,6 +20,7 @@ from torch.utils.checkpoint import checkpoint
 from . import loops, passes, patch
 from .loss import chunked_loss, chunked_slice_loss
 from .mtp import chunked_mtp_loss
+from .vision_encoder import vision_span_mask
 
 
 class LossMixin:
@@ -31,6 +32,7 @@ class LossMixin:
     head: Any
     norm: Any
     projector: Any
+    vision_encoder: Any
     slots: Any
     selfcost: Any
     training: bool
@@ -45,6 +47,10 @@ class LossMixin:
     mtp_tokens: int
     mtp_heads: Any
     last_mtp_losses: list[float]
+    step_jepa: Any
+    last_step_jepa_loss: float | None
+    last_step_jepa_pairs: int
+    last_step_jepa_parts: tuple[float, float, float, float] | None
     _aux: list[tuple[torch.Tensor, float]]
 
     def _hidden(self, *args: Any, **kwargs: Any) -> torch.Tensor:
@@ -59,17 +65,22 @@ class LossMixin:
         chunk: int | None = None,
         counters: Counters | None = None,
         vision: torch.Tensor | None = None,
+        images: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Mean token-level cross-entropy of `y` under the stack, logits in chunks.
 
         With `mask [batch, seq]` only the true positions enter the mean, which is how
         the SFT path supervises assistant turns instead of prompts and role markers.
         With `vision`, the `vision_tokens` placeholder positions are never supervised.
+        With the native encoder (`images`), the marker plus patch span is not.
         """
         self.last_pass_losses = []
         self.pass_states = []
         self.pass_spans = []
         self.last_mtp_losses = []
+        self.last_step_jepa_loss = None
+        self.last_step_jepa_pairs = 0
+        self.last_step_jepa_parts = None
         if self.config.patch_size > 1:
             if mask is not None:
                 raise LoudError(
@@ -86,8 +97,9 @@ class LossMixin:
         #: The total loss: the single-chunk path writes it directly, the sleep path
         #: returns it; the per-pass pieces travel beside it in `pass_pieces`.
         value: torch.Tensor
+        pass_width: int | None = None
         if chunks > 1:
-            if vision is not None:
+            if vision is not None or images is not None:
                 raise LoudError(
                     "sleep chunks and vision placeholders do not combine",
                     "the placeholders sit in the first chunk only; run sleep_chunks=1",
@@ -117,7 +129,9 @@ class LossMixin:
                             counters.count("pass_loss_recorded")
 
                 pass_sink = _record
-            hidden = self._hidden(x, counters, pass_sink, vision).reshape(-1, self.config.d_model)
+            hidden = self._hidden(x, counters, pass_sink, vision, images=images).reshape(
+                -1, self.config.d_model
+            )
             pass_width = self._pass_slice_width(hidden, x)
             if pass_width is None:
                 if self.mtp_tokens and self.training:
@@ -162,6 +176,27 @@ class LossMixin:
         if self.training:
             for aux, coefficient in auxes:
                 value = value + coefficient * aux
+            if (
+                self.step_jepa is not None
+                and mask is not None
+                and chunks <= 1
+                and pass_width is None
+                and self.config.patch_size == 1
+            ):
+                #: Next-turn latent prediction over the mask's runs. Training
+                #: only, like the copy objective above, so held-out BPB stays
+                #: the language loss and the gate scores the same function.
+                piece, pairs = self.step_jepa.segment_loss(
+                    hidden.view(x.shape[0], x.shape[1], self.config.d_model),
+                    mask.reshape(x.shape[0], x.shape[1]),
+                )
+                self.last_step_jepa_pairs = pairs
+                self.last_step_jepa_parts = self.step_jepa.last_parts
+                if piece is not None:
+                    self.last_step_jepa_loss = float(piece.detach())
+                    value = value + self.config.step_jepa_weight * piece
+                    if counters is not None:
+                        counters.count("step_jepa_loss", pairs)
             if self.pass_states and self.config.loop_self_distill:
                 #: The deepest pass is the teacher, and it is the same weights: what is
                 #: distilled is the model's own settled judgement, not a bigger model's.
@@ -398,6 +433,15 @@ class LossMixin:
     def _target_weights(self, mask: torch.Tensor | None, x: torch.Tensor) -> torch.Tensor | None:
         """Flatten the supervision mask and zero the placeholder positions."""
         weights = None if mask is None else mask.reshape(-1).to(torch.float32)
+        if self.vision_encoder is not None:
+            #: Marker predicts the first patch and the last patch predicts the next
+            #: role marker (supplied by the template at inference), so the whole
+            #: marker+patch span is unsupervised (design doc §2).
+            span = vision_span_mask(
+                x, int(self.config.vision_marker), int(self.vision_encoder.num_patches)
+            )
+            keep = (~span).to(torch.float32).reshape(-1)
+            return keep if weights is None else weights * keep
         if self.projector is None:
             return weights
         keep = torch.ones(x.shape[0], x.shape[1], dtype=torch.float32, device=x.device)

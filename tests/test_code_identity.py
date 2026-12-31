@@ -19,6 +19,7 @@ import torch
 from dormouse_core.errors import LoudError
 from dormouse_core.journal import Journal
 
+from dormouse_train import cli
 from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.optim import rowlr
@@ -186,3 +187,43 @@ def test_row_cap_survives_save_and_a_changed_median_refuses(tmp_path: Path) -> N
     report = rowlr.restore(resumed, model, allow_drift=True)
     assert report is not None and report["accepted"] is True
     assert resumed.row_cap == pytest.approx(cap)
+
+
+def test_cli_train_refuses_code_drift_without_the_flag_and_journals_it_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tiny_config(tmp_path)
+    torch.manual_seed(0)
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    saved = {"tree_sha256": "0" * 64, "head": "deadbeef", "dirty": False}
+    init = save(
+        tmp_path / "init.pt", model=model, optimizer=optimizer, step=0, config=base, code=saved
+    )
+    config = dataclasses.replace(base, train=dataclasses.replace(base.train, init_from=init))
+    monkeypatch.setattr(cli, "load_config", lambda path: config)
+    with pytest.raises(LoudError, match="allow-code-drift"):
+        cli.main(["train", "--config", "unused.toml", "--device", "cpu", "--steps", "1"])
+
+    allowed = dataclasses.replace(
+        config, train=dataclasses.replace(config.train, out=tmp_path / "run2")
+    )
+    monkeypatch.setattr(cli, "load_config", lambda path: allowed)
+    assert (
+        cli.main(
+            [
+                "train",
+                "--config",
+                "unused.toml",
+                "--device",
+                "cpu",
+                "--steps",
+                "1",
+                "--allow-code-drift",
+            ]
+        )
+        == 0
+    )
+    records = Journal.open(allowed.train.out / "run.jsonl").records
+    starts = [record for record in records if record["kind"] == "start"]
+    assert starts and starts[0]["allow_code_drift"] is True

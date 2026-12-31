@@ -1,0 +1,76 @@
+# THREE-BLOCK challenge arm B: 3 shared blocks, width-solved to A's params.
+# d_model=1536, n_heads=24 (head_dim 64), d_ffn=6208 (ratio 4.042; pure 4.0x =
+# 6144 gives 189,946,073 = -0.73%, also in band). Built total 191,715,545
+# (+0.19% vs A 191,351,292) — see research/THREE-BLOCK.md equation.
+# Loop: whole stack is the window; passes sampled {2..8} per step; residual
+# form + anchor injection (loop_anchor=0.1, anchor = window input x) + no
+# post-LN (residual form has none); per-pass CE loop_loss_weight=0.5;
+# gates start open (bias 2.2/2.2, zero-init weights -> beta~0.90) as the
+# production analogue of ungated B-none. cuda_graph off (depth sampling
+# forbids it). lr = 6.25e-5 * 2^-0.44 = 4.61e-5 (repo width rule,
+# train138m.toml comment). Everything else verbatim from arm A.
+[model]
+layers = 3
+d_model = 1536
+n_heads = 24
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 6208
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "off"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 8
+loop_depth_sampling = true
+loop_depth_min = 2
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_bias_start = 2.2
+loop_bias_end = 2.2
+loop_anchor = 0.1
+loop_loss_weight = 0.5
+loop_form = "residual"
+loop_spectral = 0.0
+loop_no_skip = false
+activation_store = "bf16"
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 2300000000
+batch = 1
+pack_docs = 4
+lr = 4.61e-5
+warmup = 0.01
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/threeblock_b"
+eval_batches = 8
+eval_every = 200
+ckpt_every = 200
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.995
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = false
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 90

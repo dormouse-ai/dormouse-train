@@ -14,6 +14,7 @@ it is a buffer, not a parameter, and is absent from the state dict.
 from __future__ import annotations
 
 import math
+from typing import cast
 
 import torch
 from dormouse_core.counters import Counters
@@ -46,6 +47,7 @@ class MoEFFN(nn.Module):
         write_std: float,
         dispatch: str = "eager",
         capacity: int = 0,
+        rank: int = 0,
     ) -> None:
         """Build the shared expert, the routed experts and the router."""
         super().__init__()
@@ -62,9 +64,15 @@ class MoEFFN(nn.Module):
             raise ValueError(f"dispatch={dispatch!r} is not eager or capacity")
         self.dispatch = dispatch
         self.capacity = int(capacity)
-        self.shared = SwiGLU(d_model, d_ffn, act=act, write_std=write_std) if shared else None
+        self.rank = int(rank)
+        self.shared = (
+            SwiGLU(d_model, d_ffn, rank=rank, act=act, write_std=write_std) if shared else None
+        )
         self.experts_list = nn.ModuleList(
-            [SwiGLU(d_model, d_ffn, act=act, write_std=write_std) for _ in range(experts)]
+            [
+                SwiGLU(d_model, d_ffn, rank=rank, act=act, write_std=write_std)
+                for _ in range(experts)
+            ]
         )
         self.router = nn.Linear(d_model, experts, bias=False)
         nn.init.normal_(self.router.weight, std=0.02)
@@ -112,6 +120,37 @@ class MoEFFN(nn.Module):
         """`x [..., d_model]` → the shared read plus the two routed expert reads."""
         leading = x.shape[:-1]
         flat = x.reshape(-1, x.shape[-1])
+
+        #: One expert at top-1: softmax over a single logit is exactly 1 and topk
+        #: picks index 0 for every row, so the router GEMM, its softmax/topk/renorm,
+        #: both dispatch histograms and the weight multiply are all identities.
+        #: Run shared+expert on the rows (exact when no row can be dropped: eager
+        #: never drops; capacity slots cover all rows). The router weight then gets
+        #: no gradient instead of an exactly-zero one: its value cannot reach the
+        #: output, so loss and every other gradient are unchanged, while the
+        #: `moe_route` counter and both hit histograms keep their old values.
+        if (
+            self.experts == 1
+            and self.top_k == 1
+            and (self.dispatch == "eager" or self.capacity == 0 or self.capacity >= flat.shape[0])
+        ):
+            if self.training:
+                with torch.no_grad():
+                    self.pending_hits[0].add_(float(flat.shape[0]))
+            out = (
+                self.shared(flat, counters)
+                if self.shared is not None
+                else flat.new_zeros(flat.shape[0], flat.shape[1])
+            )
+            read = self.experts_list[0](flat, counters)
+            out = out + read
+            if self.track_usage:
+                with torch.no_grad():
+                    self.expert_hits[0].add_(float(flat.shape[0]))
+            if counters is not None:
+                counters.count("moe_route", flat.shape[0])
+            return cast(torch.Tensor, out).reshape(*leading, x.shape[-1])
+
         logits = self.router(flat) + self.balance_bias
         probabilities = torch.softmax(logits, dim=-1)
         weights, chosen = probabilities.topk(self.top_k, dim=-1)
@@ -121,10 +160,11 @@ class MoEFFN(nn.Module):
             with torch.no_grad():
                 self.pending_hits.add_(self._counts(chosen.reshape(-1)))
 
-        out = flat.new_zeros(flat.shape[0], flat.shape[1])
-        if self.shared is not None:
-            out = self.shared(flat, counters)
-
+        out = (
+            self.shared(flat, counters)
+            if self.shared is not None
+            else flat.new_zeros(flat.shape[0], flat.shape[1])
+        )
         if self.dispatch == "eager":
             for index, expert in enumerate(self.experts_list):
                 match = chosen == index

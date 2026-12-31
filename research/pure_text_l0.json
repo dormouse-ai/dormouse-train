@@ -1,0 +1,36 @@
+{
+  "arm": "l",
+  "seed": 0,
+  "steps": 500,
+  "batch_rows": 16,
+  "paras": 4,
+  "para_len": 48,
+  "lr": 0.001,
+  "device": "cuda",
+  "params": 17304192,
+  "train_seconds": 35.2,
+  "final50_losses": {
+    "total": 5.288070755004883
+  },
+  "history": [
+    {
+      "step": 0,
+      "total": 13.507911682128906
+    },
+    {
+      "step": 250,
+      "total": 5.654147624969482
+    },
+    {
+      "step": 499,
+      "total": 5.159659385681152
+    }
+  ],
+  "heldout_tokens": 20793,
+  "heldout_bytes": 69704,
+  "eval": {
+    "lm_ce_sum": 103771.8662109375
+  },
+  "lm_nats_per_token": 4.990711595774419,
+  "lm_bpb": 2.1478129915975055
+}

@@ -8,6 +8,7 @@ from dormouse_train.model.model import DormouseModel
 from dormouse_train.model.moe import MoEFFN
 from dormouse_train.model.projections import LatentProjections
 from dormouse_train.model.vision import Projector
+from dormouse_train.model.vision_encoder import VisionEncoder
 
 __all__ = [
     "GQA",
@@ -20,4 +21,5 @@ __all__ = [
     "Projector",
     "RMSNorm",
     "SwiGLU",
+    "VisionEncoder",
 ]

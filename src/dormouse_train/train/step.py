@@ -36,6 +36,16 @@ __all__ = ["StepResult", "train_step"]
 
 #: The finite check is per parameter, not per step: a sparse MoE changes the set of
 #: parameters that receive a gradient, so there is no fixed total to stack into.
+#:
+#: STEP-RESULT CONTRACT. `loss` and `grad_norm` are 0-d DEVICE tensors, never host
+#: floats: reading them is the caller's boundary job (the trainer reads once
+#: per eval boundary). `bad_steps` is a 0-d int64 device tensor, 1 when this
+#: step's loss or any gradient was non-finite; the caller sums it on device
+#: and reads the total at the same boundary to report `nan_guard`.
+#: Semantics change (Phase 1): a non-finite step zeroes its gradients on
+#: device and still steps the optimizer (the captured graph's arithmetic
+#: scrub), so moments decay on zero gradients instead of freezing with the
+#: update skipped. Finite steps are bitwise unchanged (identity scrub).
 
 
 def _grads_finite(grads: list[torch.Tensor]) -> torch.Tensor:
@@ -55,11 +65,12 @@ def _grads_finite(grads: list[torch.Tensor]) -> torch.Tensor:
 
 @dataclass(frozen=True)
 class StepResult:
-    """What one step did: the loss it saw, the norm it clipped at, the tokens it read."""
+    """What one step did. `loss`/`grad_norm`/`bad_steps` stay on device (see module note)."""
 
-    loss: float
-    grad_norm: float
+    loss: torch.Tensor
+    grad_norm: torch.Tensor
     tokens: int
+    bad_steps: torch.Tensor
 
 
 def train_step(
@@ -155,32 +166,39 @@ def train_step(
     #: step whose wall time never falls with the window. The per-parameter tests stack on
     #: the device and the stack is read once: the same decision from the same values.
     grads = [p.grad for p in model.parameters() if p.grad is not None]
-    if param_clip is not None:
-        #: BEFORE THE GUARD, and before the global norm. A per-parameter cap is the only
-        #: thing in the step that can bound one parameter's overflow: it zeroes what it
-        #: cannot cap, so the guard below sees a usable step instead of skipping one.
-        param_clip()
-        if counters is not None:
-            counters.count("param_clip")
     if sync_checks:
-        finite = bool(torch.isfinite(loss_sum))
-        if finite:
+        #: The bench arm only: one host read per parameter, counted by
+        #: tests/test_step_syncs.py. Its decision feeds the same device mask
+        #: the default path computes, so the loss agrees either way.
+        finite_host = bool(torch.isfinite(loss_sum))
+        if finite_host:
             for parameter in model.parameters():
                 if parameter.grad is not None and not torch.isfinite(parameter.grad).all():
-                    finite = False
+                    finite_host = False
                     break
+        finite_mask = torch.full(
+            (), 1.0 if finite_host else 0.0, dtype=torch.float32, device=loss_sum.device
+        )
     else:
         grad_ok = (
             _grads_finite(grads)
             if grads
             else torch.ones((), dtype=torch.bool, device=loss_sum.device)
         )
-        finite = bool(torch.isfinite(loss_sum) & grad_ok)
-    if not finite:
-        optimizer.zero_grad(set_to_none=False)
+        finite_mask = (torch.isfinite(loss_sum) & grad_ok).to(torch.float32)
+    bad_steps = (finite_mask == 0.0).to(torch.int64)
+    #: DEVICE-SIDE GUARD (the captured graph's scrub): decide the mask BEFORE
+    #: `nan_to_num_` would make every gradient finite and hide a bad batch,
+    #: then zero non-finite gradients and scale by 1-or-0. No host read, no
+    #: branch on a device value; a bad step steps on zero gradients (see the
+    #: module note for the semantics change vs the old skip-the-update arm).
+    for grad in grads:
+        torch.nan_to_num_(grad, nan=0.0, posinf=0.0, neginf=0.0)
+        grad.mul_(finite_mask.to(grad.dtype))
+    if param_clip is not None:
+        param_clip()
         if counters is not None:
-            counters.count("nan_guard")
-        return StepResult(loss=float("nan"), grad_norm=float("nan"), tokens=int(x.numel()))
+            counters.count("param_clip")
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
     optimizer.step()
     tokens = int(x.numel())
@@ -192,5 +210,5 @@ def train_step(
         counters.count("clip")
         if mask is not None:
             counters.count("sft_tokens", int(mask.sum()))
-    recorded = float(loss_sum / accum) if masses is None else float(loss_sum)
-    return StepResult(loss=recorded, grad_norm=float(norm), tokens=tokens)
+    recorded = (loss_sum / accum).detach() if masses is None else loss_sum.detach()
+    return StepResult(loss=recorded, grad_norm=norm.detach(), tokens=tokens, bad_steps=bad_steps)

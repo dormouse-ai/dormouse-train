@@ -17,7 +17,17 @@ DEFAULT_ROOT = REPO / "src" / "dormouse_train"
 
 #: "path/to/file.py:line" -> why the sync point is legitimate. Add one entry per
 #: line with a reason; there is deliberately no blanket skip.
-ALLOWED: dict[str, str] = {}
+ALLOWED: dict[str, str] = {
+    # The fused AdamW8Bit kernel addresses each parameter's own allocations
+    # through a host-built pointer table; these reads are host-side metadata
+    # (no device sync) and never run inside a captured region.
+    "src/dormouse_train/optim/eightbit_triton.py:269": "weight pointer for the fused launch table",
+    "src/dormouse_train/optim/eightbit_triton.py:270": "grad pointer for the fused launch table",
+    "src/dormouse_train/optim/eightbit_triton.py:271": "m codes pointer for the fused launch table",
+    "src/dormouse_train/optim/eightbit_triton.py:272": "v codes pointer for the fused launch table",
+    "src/dormouse_train/optim/eightbit_triton.py:273": "m scale pointer for the fused launch table",
+    "src/dormouse_train/optim/eightbit_triton.py:274": "v scale pointer for the fused launch table",
+}
 
 
 def offenses(source: str, filename: str) -> list[tuple[int, str]]:

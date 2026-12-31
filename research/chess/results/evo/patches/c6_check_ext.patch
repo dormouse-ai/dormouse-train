@@ -1,0 +1,13 @@
+--- results/evo/src_base/search.cpp	2026-12-24 19:08:05.885681549 +0300
++++ vendor/Stockfish/src/search.cpp	2026-12-24 19:13:40.062399789 +0300
+@@ -1303,6 +1303,10 @@
+                 extension = -Evo::SINGULAR_EXT_NEG;
+         }
+ 
++        // Shallow check extension near the horizon
++        if (givesCheck && !rootNode && depth >= 2 && depth <= 3 && extension == 0)
++            extension = 1;
++
+         u64 nodeCount = rootNode ? u64(nodes) : 0;
+ 
+         // Step 17. Make the move

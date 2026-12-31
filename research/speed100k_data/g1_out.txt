@@ -1,0 +1,192 @@
+/home/sehaxe/dormouse2/train/.venv/lib/python3.15/site-packages/triton/knobs.py:504: UserWarning: TRITON_DEFAULT_FP_FUSION is unset: defaulting to FP fusion ENABLED for backward compatibility in Triton 3.9. The default will change to DISABLED in Triton 3.10; set TRITON_DEFAULT_FP_FUSION=1 to keep fusion enabled or =0 to adopt the new default early and silence this warning.
+  warn_once(FP_FUSION_DEFAULT_WARNING)
+/home/sehaxe/dormouse2/train/src/dormouse_train/model/lowbit_mm.py:502: UserWarning: Attempting to run cuBLAS, but there was no current CUDA context! Attempting to set the primary context... (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CublasHandlePool.cpp:702.)
+  dx = (g @ code.to(g.dtype)) * scale.to(g.dtype)
+8192x768->3072 {
+ "off": {
+  "dx_rel_vs_dense": 0.0,
+  "dw_rel_vs_dense": 0.0,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 0,
+   "bwd_dw_fp4": 0,
+   "bwd_dx_dense": 1,
+   "bwd_dw_dense": 1,
+   "bwd_dw_fused": 0,
+   "bwd_dw_pack": 0,
+   "quantise_pair": 0,
+   "bwd_pad": 0
+  }
+ },
+ "dx": {
+  "dx_rel_vs_dense": 0.11962890625,
+  "dw_rel_vs_dense": 0.0,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 1,
+   "bwd_dw_fp4": 0,
+   "bwd_dx_dense": 0,
+   "bwd_dw_dense": 1,
+   "bwd_dw_fused": 0,
+   "bwd_dw_pack": 0,
+   "quantise_pair": 0,
+   "bwd_pad": 0
+  }
+ },
+ "dw": {
+  "dx_rel_vs_dense": 0.0,
+  "dw_rel_vs_dense": 0.13462936878204346,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 0,
+   "bwd_dw_fp4": 1,
+   "bwd_dx_dense": 1,
+   "bwd_dw_dense": 0,
+   "bwd_dw_fused": 1,
+   "bwd_dw_pack": 0,
+   "quantise_pair": 1,
+   "bwd_pad": 0
+  }
+ },
+ "both": {
+  "dx_rel_vs_dense": 0.11962890625,
+  "dw_rel_vs_dense": 0.13462936878204346,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 1,
+   "bwd_dw_fp4": 1,
+   "bwd_dx_dense": 0,
+   "bwd_dw_dense": 0,
+   "bwd_dw_fused": 1,
+   "bwd_dw_pack": 0,
+   "quantise_pair": 1,
+   "bwd_pad": 0
+  }
+ }
+}
+8192x3072->768 {
+ "off": {
+  "dx_rel_vs_dense": 0.0,
+  "dw_rel_vs_dense": 0.0,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 0,
+   "bwd_dw_fp4": 0,
+   "bwd_dx_dense": 1,
+   "bwd_dw_dense": 1,
+   "bwd_dw_fused": 0,
+   "bwd_dw_pack": 0,
+   "quantise_pair": 0,
+   "bwd_pad": 0
+  }
+ },
+ "dx": {
+  "dx_rel_vs_dense": 0.1162109375,
+  "dw_rel_vs_dense": 0.0,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 1,
+   "bwd_dw_fp4": 0,
+   "bwd_dx_dense": 0,
+   "bwd_dw_dense": 1,
+   "bwd_dw_fused": 0,
+   "bwd_dw_pack": 0,
+   "quantise_pair": 0,
+   "bwd_pad": 0
+  }
+ },
+ "dw": {
+  "dx_rel_vs_dense": 0.0,
+  "dw_rel_vs_dense": 0.13451753556728363,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 0,
+   "bwd_dw_fp4": 1,
+   "bwd_dx_dense": 1,
+   "bwd_dw_dense": 0,
+   "bwd_dw_fused": 0,
+   "bwd_dw_pack": 1,
+   "quantise_pair": 0,
+   "bwd_pad": 0
+  }
+ },
+ "both": {
+  "dx_rel_vs_dense": 0.1162109375,
+  "dw_rel_vs_dense": 0.13451753556728363,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 1,
+   "bwd_dw_fp4": 1,
+   "bwd_dx_dense": 0,
+   "bwd_dw_dense": 0,
+   "bwd_dw_fused": 0,
+   "bwd_dw_pack": 1,
+   "quantise_pair": 0,
+   "bwd_pad": 0
+  }
+ }
+}
+648x768->128 {
+ "off": {
+  "dx_rel_vs_dense": 0.0,
+  "dw_rel_vs_dense": 0.0,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 0,
+   "bwd_dw_fp4": 0,
+   "bwd_dx_dense": 1,
+   "bwd_dw_dense": 1,
+   "bwd_dw_fused": 0,
+   "bwd_dw_pack": 0,
+   "quantise_pair": 0,
+   "bwd_pad": 0
+  }
+ },
+ "dx": {
+  "dx_rel_vs_dense": 0.11083984375,
+  "dw_rel_vs_dense": 3.158603794872761e-05,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 1,
+   "bwd_dw_fp4": 0,
+   "bwd_dx_dense": 0,
+   "bwd_dw_dense": 1,
+   "bwd_dw_fused": 0,
+   "bwd_dw_pack": 0,
+   "quantise_pair": 0,
+   "bwd_pad": 1
+  }
+ },
+ "dw": {
+  "dx_rel_vs_dense": 0.0,
+  "dw_rel_vs_dense": 3.158603794872761e-05,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 0,
+   "bwd_dw_fp4": 0,
+   "bwd_dx_dense": 1,
+   "bwd_dw_dense": 1,
+   "bwd_dw_fused": 0,
+   "bwd_dw_pack": 0,
+   "quantise_pair": 0,
+   "bwd_pad": 1
+  }
+ },
+ "both": {
+  "dx_rel_vs_dense": 0.11083984375,
+  "dw_rel_vs_dense": 3.158603794872761e-05,
+  "fwd_rel_vs_fp4fwd_offarm": 0.0,
+  "counters": {
+   "bwd_dx_fp4": 1,
+   "bwd_dw_fp4": 0,
+   "bwd_dx_dense": 0,
+   "bwd_dw_dense": 1,
+   "bwd_dw_fused": 0,
+   "bwd_dw_pack": 0,
+   "quantise_pair": 0,
+   "bwd_pad": 1
+  }
+ }
+}
+DONE
+{"8192x768->3072": {"off": {"dx_rel_vs_dense": 0.0, "dw_rel_vs_dense": 0.0, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 0, "bwd_dw_fp4": 0, "bwd_dx_dense": 1, "bwd_dw_dense": 1, "bwd_dw_fused": 0, "bwd_dw_pack": 0, "quantise_pair": 0, "bwd_pad": 0}}, "dx": {"dx_rel_vs_dense": 0.11962890625, "dw_rel_vs_dense": 0.0, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 1, "bwd_dw_fp4": 0, "bwd_dx_dense": 0, "bwd_dw_dense": 1, "bwd_dw_fused": 0, "bwd_dw_pack": 0, "quantise_pair": 0, "bwd_pad": 0}}, "dw": {"dx_rel_vs_dense": 0.0, "dw_rel_vs_dense": 0.13462936878204346, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 0, "bwd_dw_fp4": 1, "bwd_dx_dense": 1, "bwd_dw_dense": 0, "bwd_dw_fused": 1, "bwd_dw_pack": 0, "quantise_pair": 1, "bwd_pad": 0}}, "both": {"dx_rel_vs_dense": 0.11962890625, "dw_rel_vs_dense": 0.13462936878204346, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 1, "bwd_dw_fp4": 1, "bwd_dx_dense": 0, "bwd_dw_dense": 0, "bwd_dw_fused": 1, "bwd_dw_pack": 0, "quantise_pair": 1, "bwd_pad": 0}}}, "8192x3072->768": {"off": {"dx_rel_vs_dense": 0.0, "dw_rel_vs_dense": 0.0, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 0, "bwd_dw_fp4": 0, "bwd_dx_dense": 1, "bwd_dw_dense": 1, "bwd_dw_fused": 0, "bwd_dw_pack": 0, "quantise_pair": 0, "bwd_pad": 0}}, "dx": {"dx_rel_vs_dense": 0.1162109375, "dw_rel_vs_dense": 0.0, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 1, "bwd_dw_fp4": 0, "bwd_dx_dense": 0, "bwd_dw_dense": 1, "bwd_dw_fused": 0, "bwd_dw_pack": 0, "quantise_pair": 0, "bwd_pad": 0}}, "dw": {"dx_rel_vs_dense": 0.0, "dw_rel_vs_dense": 0.13451753556728363, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 0, "bwd_dw_fp4": 1, "bwd_dx_dense": 1, "bwd_dw_dense": 0, "bwd_dw_fused": 0, "bwd_dw_pack": 1, "quantise_pair": 0, "bwd_pad": 0}}, "both": {"dx_rel_vs_dense": 0.1162109375, "dw_rel_vs_dense": 0.13451753556728363, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 1, "bwd_dw_fp4": 1, "bwd_dx_dense": 0, "bwd_dw_dense": 0, "bwd_dw_fused": 0, "bwd_dw_pack": 1, "quantise_pair": 0, "bwd_pad": 0}}}, "648x768->128": {"off": {"dx_rel_vs_dense": 0.0, "dw_rel_vs_dense": 0.0, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 0, "bwd_dw_fp4": 0, "bwd_dx_dense": 1, "bwd_dw_dense": 1, "bwd_dw_fused": 0, "bwd_dw_pack": 0, "quantise_pair": 0, "bwd_pad": 0}}, "dx": {"dx_rel_vs_dense": 0.11083984375, "dw_rel_vs_dense": 3.158603794872761e-05, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 1, "bwd_dw_fp4": 0, "bwd_dx_dense": 0, "bwd_dw_dense": 1, "bwd_dw_fused": 0, "bwd_dw_pack": 0, "quantise_pair": 0, "bwd_pad": 1}}, "dw": {"dx_rel_vs_dense": 0.0, "dw_rel_vs_dense": 3.158603794872761e-05, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 0, "bwd_dw_fp4": 0, "bwd_dx_dense": 1, "bwd_dw_dense": 1, "bwd_dw_fused": 0, "bwd_dw_pack": 0, "quantise_pair": 0, "bwd_pad": 1}}, "both": {"dx_rel_vs_dense": 0.11083984375, "dw_rel_vs_dense": 3.158603794872761e-05, "fwd_rel_vs_fp4fwd_offarm": 0.0, "counters": {"bwd_dx_fp4": 1, "bwd_dw_fp4": 0, "bwd_dx_dense": 0, "bwd_dw_dense": 1, "bwd_dw_fused": 0, "bwd_dw_pack": 0, "quantise_pair": 0, "bwd_pad": 1}}}}

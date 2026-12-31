@@ -188,6 +188,27 @@ def test_the_window_cascade_refuses_cuda_graph(tmp_path: Path) -> None:
         load_config(path)
 
 
+def test_the_fp4_dx_backward_refuses_cuda_graph(tmp_path: Path) -> None:
+    """The dx backward segfaulted cuGraphLaunch on replay; refuse at load, not run."""
+    for mode in ("dx", "both"):
+        path = write_config(
+            tmp_path,
+            model={"lowbit_mode": '"nvfp4"', "lowbit_backward": f'"{mode}"'},
+            train={"cuda_graph": True, "optimizer": '"adamw8bit"'},
+        )
+        with pytest.raises(LoudError, match=r"lowbit_backward"):
+            load_config(path)
+
+
+def test_the_fp4_dw_backward_loads_with_cuda_graph(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        model={"lowbit_mode": '"nvfp4"', "lowbit_backward": '"dw"'},
+        train={"cuda_graph": True, "optimizer": '"adamw8bit"'},
+    )
+    assert load_config(path).model.lowbit_backward == "dw"
+
+
 def test_load_config_parses_every_field(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path))
     assert (config.model.layers, config.model.d_model) == (2, 64)
@@ -809,6 +830,29 @@ def test_four_bit_weights_refuse_a_two_bit_factor_pair(tmp_path: Path) -> None:
         load_config(path)
 
 
+def test_four_bit_weights_refuse_a_two_bit_declaration_without_rank(tmp_path: Path) -> None:
+    """The pin is not rank-conditional: a two-bit declaration under `int4_native` lies
+    about the width the body reads, and at rank 0 it declares a width nothing reads."""
+    path = write_config(tmp_path, weight_qat="int4_native", model={"factor_bits": 2})
+    with pytest.raises(LoudError, match=r"factor_bits"):
+        load_config(path)
+
+
+def test_hi_precision_blocks_keep_the_ternary_factor_declaration(tmp_path: Path) -> None:
+    """`hi_precision_blocks` widens only block 0; the rest stay ternary at `factor_bits=2`,
+    so the global declaration must not be forced to four."""
+    config = load_config(
+        write_config(
+            tmp_path,
+            weight_qat="ternary_native",
+            ffn_tsct_rank=16,
+            model={"hi_precision_blocks": 1},
+        )
+    )
+    assert config.model.hi_precision_blocks == 1
+    assert config.model.factor_bits == 2
+
+
 def test_four_bit_weights_refuse_the_ternary_block_split(tmp_path: Path) -> None:
     """`hi_precision_blocks` widens some blocks beside ternary ones; all-wide is a no-op."""
     path = write_config(tmp_path, weight_qat="int4_native", model={"hi_precision_blocks": 1})
@@ -817,7 +861,7 @@ def test_four_bit_weights_refuse_the_ternary_block_split(tmp_path: Path) -> None
 
 
 def test_four_bit_weights_load_alone(tmp_path: Path) -> None:
-    config = load_config(write_config(tmp_path, weight_qat="int4_native"))
+    config = load_config(write_config(tmp_path, weight_qat="int4_native", model={"factor_bits": 4}))
     assert config.model.weight_qat == "int4_native"
 
 
@@ -828,7 +872,7 @@ def test_four_bit_weights_arm_no_ternary_code_cache(tmp_path: Path) -> None:
     from dormouse_train.model.model import DormouseModel
     from dormouse_train.train.wiring import wire
 
-    config = load_config(write_config(tmp_path, weight_qat="int4_native"))
+    config = load_config(write_config(tmp_path, weight_qat="int4_native", model={"factor_bits": 4}))
     model = DormouseModel(config.model)
     counters = wire(config, model, engine="AdamW8Bit", clip=None, device=torch.device("cpu"))
     assert "int4_native" in counters.enabled

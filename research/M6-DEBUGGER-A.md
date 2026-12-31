@@ -1,0 +1,27 @@
+# M6 Debugger A (semantics/anchors) — PASS
+Env: `PYTHONPATH=wt/v3-m6-optim/src:core/src train/.venv/bin/python -m pytest` (wt @2baf6a3, CPU threads=2, CUDA_VISIBLE_DEVICES= for probe/named reruns); oracle snapshots via `git show f9c22f5` (train main) to /tmp/m6dbgA_old.
+Suite rerun: test_m6_anchors+test_muon+test_adana+test_flipopt+test_gradclip+test_code_identity = 52 collected, 52 passed, 0 skipped/failed (delta 0 vs claim).
+Routing: muon.py:98 prefix `embed.`/`head.` OR suffix — probe route(embed.a/embed.b)=adamw, head.weight=adamw, blocks.*.q_proj.weight=muon; suffix-only 2baf6a3:154 logic simulated → embed.a/b=muon (regression confirmed, fixed).
+Refusal: route(blocks.0.kda.conv.weight, 3-D) raises LoudError "neither arm claims" (muon.py:104-107) — probe-confirmed.
+Muon state: old-format state_dict captured from exec'd f9c22f5 Muon (keys {momentum}) loaded into new Muon → 3-step resume param relerr 0.0, loss delta 0.0 (claim ≤1e-6 / 1e-7 beaten exactly).
+Muon hand-built old-format {state:{0:{momentum}}} → new vs old 3 steps relerr 0.0; AdamW arm hand-built {step,exp_avg,exp_avg_sq} → 0.0.
+Flip: keys exactly evidence/prev_code/ever/flips/reversals/tau (flip.py:109-114, = f9c22f5); load round-trip values equal, resumed step param+state equal; hand-built old-format loads, stats flips=8 ever=8 match continuous.
+Gradclip: state()/load_state() round-trip incl scaled/calls (3/3 → resume → 4/4 both, grads equal); hand-built old-format {average:[.03,.02],scaled:13,calls:21} echoes exactly (gradclip.py:176-207).
+NS anchor: numpy-vs-torch polar (muon.py:72-86, Higham (1.875,-1.25,0.375)) worst max-err random 7.4e-07, conditioned(0.8-1.0) 1.5e-07, illcond 1e-4/1e-6 <1.9e-07 — all <1e-5; orth<4.4e-07 conditioned (illcond orth≈1.0 is quintic basin, numpy agrees, info only).
+KJ anchor: fetched KellerJordan/Muon muon.py primary — coeffs (3.4445,-4.7750,2.0315), Frobenius prescale, Nesterov lerp, max(1,m/n)^.5 confirmed; step cosine ours-vs-KJ (12,8)=0.9777, (8,12)=0.9572.
+Momentum: recurrence vs explicit 0.95m+0.05g and vs KJ lerp_ clone max-err 3.0e-08 both shapes (muon.py:254).
+AdamW-vs-torch: 5 steps relerr 0.0; exact-polar SVD step (test_m6_anchors.py:191) run by name PASSED, probe relerr 2.6e-07 ≤1e-6.
+Decay partition: new decay_groups (adana.py:161-176) on 17-name meta production list = old f9c22f5 fn exec'd from snapshot: 6 decay/11 no-decay, mismatch [].
+Selfcost gate: selfcost.logits in no-decay; adamw build_optimizer gives it own group (lr=gate_lr 0.01, wd=0) — muon-branch matches old (no separate gate group, unchanged).
+Findings: none blocking; info — bare `head` routes muon, head.weight is decay-set (both = f9c22f5 oracle). Verdict: PASS (angle A); wt untouched, probe /tmp/m6dbgA_probe.py.
+
+## postopt Q4/Q5 re-verify — PASS A-postopt (1 info)
+Suites (wt root, CPU threads=2, CUDA off): test_m6_anchors+test_muon+test_adana+test_flipopt+test_gradclip+test_code_identity = 52 passed, 0 skipped/failed, delta 0 vs prior (parent-cwd run 51p+1 tokenizer-path fail was cwd only). Tests diff empty vs eb34394 and working tree; named 9/9 passed incl. spike/zero-first/inf/first-call, clip round-trip/release, route+builder, old-format resume, NS numpy (test_m6_anchors.py:154).
+Q4 equiv: `gradclip.py:76-82` `_table_row` single-sources slot/table/asserts at average:89, `_loop`:148, `load_state`:196 (eb-identical messages, "a parameter that requires grad is floating"); `gradclip.py:163-164` out-of-place `torch.lerp`+`where(empty,peak,updated)` == eb `lerp_`+`copy_(where)` (empty precomputed device tensor); `capture()` `gradclip.py:168-178` untouched, same buffer objects.
+Gradclip format: `state()` keys `gradclip.py:183-187` {multiple,decay,average,scaled,calls} == f9c22f5:226-232; own probe hand-built {avg .03/.02, scaled 13, calls 21} echoes exactly, scaled/calls 13/21 preserved.
+Gradclip cumulative: file IS in eb34394 (257 lines, pre-trim; `git show eb34394:...gradclip.py` ok); current 211 lines vs eb = comment trim + Q4 together in dirty diff, judged cumulative as instructed (Q4-only effect isolated above, trim is comment-only).
+Q5 closure: `adana.py:56-60` `_closure_loss` == eb x3 verbatim (adana eb:122-126, muon eb:226-230, flip eb:45-49: None default, `enable_grad`+`closure()`), now called adana:140/flip:46/muon step.
+Q5 adamw/flip: `_run_adamw_group` `adana.py:50-53` == eb muon loop; flip `setdefault` removal safe — `flip.py:40` defaults `weight_decay=0.0` via Optimizer (torch `optimizer.py:1205` `param_group.setdefault`) and all build groups set it (`flip.py:170,176,181,183`); `_init_adamw_state` `adana.py:43-47` == eb `_adamw_update` init, keys step/exp_avg/exp_avg_sq unchanged. Info/low: ADana eb used `if not state` (eb:145) vs new missing-exp_avg check — differs only on malformed non-empty state lacking exp_avg (eb KeyError, new re-inits); valid checkpoints unaffected.
+Q5 muon live/routing: `adana.py:181-182` decay_groups skips frozen, so direct use `muon.py:123,163` == eb live-filter; inline live `muon.py:152` == eb `_live` (eb muon:110-111); embed.a/b→AdamW `muon.py:98`, conv refused `muon.py:104-107`, named tests :71/:82 pass.
+Sync census: added-line grep `.item(`/`float(`/`synchronize`/`.cpu()` = none; sole `bool(` `gradclip.py:94` is moved eb expression on average/state path only, not _loop — no new per-step host reads.
+Verdict: PASS A-postopt (info above non-blocking); wt untouched, no commit.

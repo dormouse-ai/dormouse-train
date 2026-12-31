@@ -1,0 +1,47 @@
+diff --git a/src/dormouse_train/model/lowbit_mm.py b/src/dormouse_train/model/lowbit_mm.py
+index 2b2f387..da8cc76 100644
+--- a/src/dormouse_train/model/lowbit_mm.py
++++ b/src/dormouse_train/model/lowbit_mm.py
+@@ -282,8 +282,12 @@ def quantise(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
+ def weight_codes(t: torch.Tensor, kind: str) -> torch.Tensor:
+     """Ternary int8 code -> _scaled_mm/_int_mm operand. Exact: {-1,0,+1} on every grid."""
+     if kind == "fp4":
+-        nib = ((t != 0).to(torch.uint8) << 1) | ((t < 0).to(torch.uint8) << 3)
+-        return (nib[:, 0::2] | (nib[:, 1::2] << 4)).to(torch.uint8).view(torch.float4_e2m1fn_x2)
++        #: E2M1 nibble = level index in bits 0-2, sign in bit 3. For a ternary code the
++        #: index is 2 for |1| and the sign is 1 only for -1, so the int8 bit pattern
++        #: carries both (a 1/0/255 byte is 1/0/1 in bits 0 and 7): one cast, no compares.
++        u = t.to(torch.uint8)
++        nib = ((u & 1) << 1) | ((u >> 7) << 3)
++        return (nib[:, 0::2] | (nib[:, 1::2] << 4)).view(torch.float4_e2m1fn_x2)
+     return t.contiguous()
+ 
+ 
+diff --git a/src/dormouse_train/model/quant.py b/src/dormouse_train/model/quant.py
+index 4e7d124..1b6735a 100644
+--- a/src/dormouse_train/model/quant.py
++++ b/src/dormouse_train/model/quant.py
+@@ -117,13 +117,16 @@ class _TernarySTE(torch.autograd.Function):
+ 
+ 
+ def ternary_codes(shadow: torch.Tensor) -> torch.Tensor:
+-    """Detached code in {-1,0,+1}: absmean RoundClip (BitNet b1.58)."""
+-    return (
+-        (shadow.detach() / _threshold(shadow))
+-        .round()
+-        .maximum(scalars.scalar(-1.0, shadow))
+-        .minimum(scalars.scalar(1.0, shadow))
+-    )
++    """Detached code in {-1,0,+1} as int8: absmean RoundClip (BitNet b1.58).
++
++    The three codes are exact integers, so int8 is the same value as the fp32 read at
++    a quarter of the bytes; the cache holds one code per weight for the whole step and
++    the STE saves it for the backward, so the dtype is a peak-memory decision.
++    """
++    code = shadow.detach() / _threshold(shadow)
++    code.round_()
++    code.clamp_(scalars.scalar(-1.0, shadow), scalars.scalar(1.0, shadow))
++    return code.to(torch.int8)
+ 
+ 
+ def ternarized(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:

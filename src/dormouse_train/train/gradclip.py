@@ -19,8 +19,14 @@ what a typical step looks like.
 
 THE AVERAGE IGNORES THE PART IT CLIPS. Feeding the raw peak back would let one spike
 raise the average by a factor of `1/decay` of the spike in a single step, which disarms
-the ceiling exactly when it is needed. The update reads `min(peak, ceiling)`, so a spike
-moves the reference by at most one percent of the ceiling per step.
+the ceiling exactly when it is needed. The update reads `min(peak, ceiling)` at the
+single base rate `1-decay` for every move. The step bounds are arithmetic, not extra
+code: the target never exceeds the ceiling, so at the default multiple 4.0 one step
+moves the reference up at most 3% (inside the 1.30x growth cap), down at most 1%
+(the 0.99x decay floor, for any multiple), and the reference - a convex combination
+of its old value and a target at most this step's peak - never exceeds the largest
+peak seen. A faster rate on clipped steps was tried and removed: the paired probe
+in `research/CLIP-REDESIGN.md` section 7 measured harm from burst release.
 
 GPU-ONLY STATE, NO HOST READS. The averages are tensors on the parameter's device and
 every operation is elementwise or a reduction, so the clip can sit inside a captured
@@ -43,6 +49,20 @@ __all__ = ["PerParamClip"]
 #: Floor for the scale division, so a parameter whose average is exactly zero (an
 #: untouched embedding row, a frozen scale) cannot divide by it.
 _EPS = 1e-30
+
+
+def _group_of(name: str) -> str:
+    """Journal group for a parameter name, by dot segment (boundary reporting only)."""
+    parts = name.split(".")
+    if "embed" in parts:
+        return "embedding"
+    if any(part in ("attn", "attention") for part in parts):
+        return "attn"
+    if any(part in ("mlp", "ffn") for part in parts):
+        return "mlp"
+    if "norm" in parts or (parts[-1:] == ["scale"] and "beta" in parts):
+        return "norm_scale"
+    return "other"
 
 
 def _as_int(value: object) -> int:
@@ -68,12 +88,23 @@ class PerParamClip:
         *,
         multiple: float,
         decay: float = 0.99,
+        names: Iterable[str] | None = None,
     ) -> None:
         if multiple <= 0.0:
             raise ValueError(f"multiple={multiple} scales every gradient to zero")
         if not 0.0 <= decay < 1.0:
             raise ValueError(f"decay={decay} is not in [0, 1)")
-        self.parameters = [parameter for parameter in parameters if parameter.requires_grad]
+        given = list(parameters)
+        given_names = list(names) if names is not None else None
+        if given_names is not None and len(given_names) != len(given):
+            raise ValueError("gradient clip names do not match its parameters")
+        keep = [index for index, parameter in enumerate(given) if parameter.requires_grad]
+        self.parameters = [given[index] for index in keep]
+        self.names = (
+            [given_names[index] for index in keep]
+            if given_names is not None
+            else [f"parameter_{index}" for index in range(len(self.parameters))]
+        )
         self.multiple = float(multiple)
         self.decay = float(decay)
         device = self.parameters[0].device if self.parameters else torch.device("cpu")
@@ -88,6 +119,12 @@ class PerParamClip:
             table.block_max = torch.zeros(
                 len(table.param_of_block), dtype=torch.float32, device=device
             )
+            #: Transient window reporting (reset at every snapshot): how many steps
+            #: clipped this row, and the smallest factor it applied in the window.
+            table.clip_count = torch.zeros(rows, dtype=torch.int16, device=device)
+            table.clip_min_bits = torch.full(
+                (rows,), paramtail.ONE_BITS, dtype=torch.int32, device=device
+            )
         #: Diagnostic counters, kept on the device so the hot path never synchronises.
         self.scaled = torch.zeros((), dtype=torch.int32, device=device)
         self.calls = torch.zeros((), dtype=torch.int32, device=device)
@@ -95,6 +132,9 @@ class PerParamClip:
         self.worst = torch.ones((), dtype=torch.float32, device=device)
         #: `worst` as a float bit pattern: the kernel's running minimum is an integer one.
         self.worst_bits = torch.full((), paramtail.ONE_BITS, dtype=torch.int32, device=device)
+        #: Steps since the last `snapshot_window()`; device-side so a captured
+        #: replay counts too, and read only at an eval boundary.
+        self.window_steps = torch.zeros((), dtype=torch.int32, device=device)
         self._grad_ptrs: list[int] | None = None
         #: The loop path's copy of `seeded`, on the host: `bool(seeded[row])` is a device
         #: read, and the loop has to stay capturable into a CUDA graph as the old code was.
@@ -127,11 +167,13 @@ class PerParamClip:
     def __call__(self) -> torch.Tensor:
         """Scale every gradient in place; return the smallest factor applied (1 = none)."""
         self.calls += 1
+        self.window_steps += 1
         if self._fused and self._publish():
             self.worst_bits.fill_(paramtail.ONE_BITS)
             for table in self.tables.values():
                 assert table.ref is not None
                 assert table.seeded is not None
+                assert table.clip_count is not None and table.clip_min_bits is not None
                 paramtail.clip_step(
                     table,
                     table.ref,
@@ -140,6 +182,8 @@ class PerParamClip:
                     self.worst_bits,
                     self.multiple,
                     1.0 - self.decay,
+                    table.clip_count,
+                    table.clip_min_bits,
                 )
             self.worst.copy_(self.worst_bits.view(torch.float32))
             return self.worst
@@ -208,8 +252,14 @@ class PerParamClip:
             empty = reference <= 0
             ceiling = torch.where(empty, peak, reference) * self.multiple
             factor = torch.clamp(ceiling / peak.clamp_min(_EPS), max=1.0)
-            self.scaled += (factor < 1.0).to(torch.int32)
+            clipped = factor < 1.0
+            self.scaled += clipped.to(torch.int32)
             self.worst.copy_(torch.minimum(self.worst, factor))
+            assert table.clip_count is not None and table.clip_min_bits is not None
+            table.clip_count[row] += clipped.to(torch.int16)
+            table.clip_min_bits[row] = torch.minimum(
+                table.clip_min_bits[row], factor.to(torch.float32).view(torch.int32)
+            )
             #: `lerp_` reads the clipped part only, so the reference cannot chase a spike.
             #: One base rate for every move: with the target capped at the ceiling,
             #: an upward step gains at most `(1-decay)*(multiple-1)` of the reference
@@ -238,10 +288,61 @@ class PerParamClip:
             "calls": self.calls,
             "worst": self.worst,
             "worst_bits": self.worst_bits,
+            "window_steps": self.window_steps,
         }
         for name, table in self.tables.items():
-            state[str(name)] = {"ref": table.ref, "seeded": table.seeded}
+            state[str(name)] = {
+                "ref": table.ref,
+                "seeded": table.seeded,
+                "clip_count": table.clip_count,
+                "clip_min_bits": table.clip_min_bits,
+            }
         return state
+
+    def snapshot_window(self) -> dict[str, Any]:
+        """Copy and zero the window accumulators; called only at an eval boundary.
+
+        Returns the steps since the last snapshot, the clipped fraction of
+        (rows x steps), the 8 most-clipped rows as `[name, shape, count,
+        min_factor]`, and per-group clipped param-step totals. Transient
+        state: it is not checkpointed and a restore resets it, so the first
+        post-resume window covers only post-resume steps.
+        """
+        steps = int(self.window_steps)
+        groups = {"embedding": 0, "attn": 0, "mlp": 0, "norm_scale": 0, "other": 0}
+        entries: list[tuple[str, list[int], int, float]] = []
+        rows = 0
+        for table in self.tables.values():
+            if table.clip_count is None or table.clip_min_bits is None:
+                continue
+            counts = table.clip_count.detach().clone()
+            mins = table.clip_min_bits.detach().clone()
+            table.clip_count.zero_()
+            table.clip_min_bits.fill_(paramtail.ONE_BITS)
+            count_list = counts.tolist()
+            min_list = mins.view(torch.float32).tolist()
+            for row, index in enumerate(table.slots):
+                rows += 1
+                count = int(count_list[row])
+                groups[_group_of(self.names[index])] += count
+                if count > 0:
+                    entries.append(
+                        (
+                            self.names[index],
+                            list(self.parameters[index].shape),
+                            count,
+                            round(float(min_list[row]), 6),
+                        )
+                    )
+        self.window_steps.zero_()
+        entries.sort(key=lambda entry: entry[2], reverse=True)
+        clipped = sum(groups.values())
+        return {
+            "steps": steps,
+            "frac": clipped / (rows * steps) if rows and steps else 0.0,
+            "top8": [[name, shape, count, factor] for name, shape, count, factor in entries[:8]],
+            "groups": groups,
+        }
 
     def state(self) -> dict[str, object]:
         """The averages and counters, for a checkpoint that must keep its ceilings."""
@@ -277,4 +378,11 @@ class PerParamClip:
                 self._seeded_host[index] = True
         self.scaled.fill_(_as_int(values.get("scaled")))
         self.calls.fill_(_as_int(values.get("calls")))
+        #: Window accumulators are transient: a restore starts a fresh window.
+        self.window_steps.zero_()
+        for table in self.tables.values():
+            if table.clip_count is not None:
+                table.clip_count.zero_()
+            if table.clip_min_bits is not None:
+                table.clip_min_bits.fill_(paramtail.ONE_BITS)
         self._grad_ptrs = None

@@ -1,0 +1,84 @@
+# PARA-TTT-EVAL — ParaTTT (arXiv 2610.38255) vs our KDA, 650M recipe
+
+Date: 2026-12-19. Read-only evaluation in `/home/sehaxe/dormouse2`; no GPU, no edits, no commit.
+Sources read: `/tmp/opencode/parattt` (`fla/layers/parattt.py`, `fla/ops/parattt/{naive,chunk,delta_rule,kgrad,epilogue,fused_recurrent,kernels}.py`, configs, README),
+`wt-v3/src/dormouse_train/model/{kda,kda_fla,gqa,projections,decode,block,model}.py`, `wt-v3/configs/train600m_run.toml`,
+`train/research/SPEED-FLOPS-LEDGER-2026-12-18.md` (ledger), `TTT-LINEAR.md`, `NIAH-FIX-RESULTS.md`, `CONTEXT-CSA-HCA.md`, `CHEAPEST-FLOPS-PROGRAM.md`, `BEST-ARCHITECTURE.md`.
+Tags: **MEASURED** = source/journal/ledger fact; **ESTIMATE** = arithmetic from stated inputs; **PAPER** = paper/repo claim, not replicated here.
+
+## 1. Mechanism (confirmed in code)
+
+- **Memory**: per-head two-layer MLP `f_W(k) = W2 · proj(silu(W1 k + b1 + gain · dW1 k))`, `proj(x)=x/max(1,‖x‖)` (unit-ball, `naive.py:13-19,36-39`). Slow weights are parameters `W1 [H,D,K]`, `b1 [H,D]`, `log_gain [H]`, `W2 [H,D,V]` (`parattt.py:207-215`); fast weights are the state: `S [B,H,D,V]` (readout), `M_k`, `M_q [B,H,K,D]` (hidden copies read by keys/queries; equal on the exact recurrence, differ after finite-N prefill) (`naive.py:25-27,115-119,183-197`). With one linear layer this is a gated delta rule (README; `naive.py:259-283`).
+- **Update per token** (`naive.py:74-180`): decay both layers by shared `exp(g)`, `g = -exp(A_log)·softplus(a_proj(x)+dt_bias)` (`parattt.py:459`); compute key features, corrected value `v_t` (centered/uncentered/zero readout modes), readout write `u = lr_readout (v_t − S φ_k)`, feature gradient `e = −(S+W2) u`; take one gradient step on `½‖f_W(k_t)−v_t‖²` in both layers with per-token learning rates `lr_hidden/lr_readout = sigmoid(lr_proj(x))` (`parattt.py:460-461`), hidden lr clamped ≤1, readout lr clamped ≥1e-4 in kgrad; output `f_{W_t}(q_t)·D^-1/2`. `hidden_grad_damping` (2e-4, default) scales only the backward of key-side hidden scans (`naive.py:313-331`).
+- **Parallelization** = fixed-point (Picard) refinement over the whole sequence (`naive.py:334-443`, `chunk.py:113-408`): estimate per token is the hidden write `p_t = −lr_hidden ∂ℓ_t/∂z_t`. Each iteration (i) shifted delta-rule scan of the hidden layer (`M_k`, anchored target `p·n/β + r_prev`), (ii) features `φ_k = proj(silu(z_k))` and slow readout correction, (iii) readout/kgrad scan (`e = −(S̄+W2)u`), (iv) damped update `p ← p + λ(p_new − p)` (first iteration `λ p_new`), `λ=damping=0.8`, `N=num_iters=2`; then final hidden scans for keys (shifted) and queries (unshifted) and one readout delta-rule scan produce `o`. Exact token-by-token recurrence is the fixed point (`T` undamped iterations reproduce it; README tests). `num_iters=0` freezes the hidden layer → gated delta rule on slow-MLP features (`parattt.py:67`, `chunk.py:263-288`).
+- **Options** (`parattt.py:54-134`): `memory_dim` (default `head_dim`), `num_iters`, `damping`, `readout ∈ {centered,uncentered,zero}`, `poisson_iters` (training samples N from Poisson mean 2.0, max 5, redrawn while 0; eval uses `num_iters`), `hidden_grad_damping`, `swa_window_size` (optional causal sliding-window attention branch over the same q/k/v after short conv, with RoPE; output added to `o_norm(memory)` before `o_proj`; `swa_norm`, `swa_rope_theta`), short conv size 4 (default on), `chunk=64` hard-coded in `chunk.py` (`prepare_chunk_indices(..., 64)`).
+- **Layer wiring** (`parattt.py:186-253`): dense `q_proj/k_proj/v_proj [1280→1280]`, `a_proj [1280→H]`, `lr_proj [1280→2H]`, `o_proj [1280→1280]`, `RMSNorm` on q/k (no affine) and output, depthwise short convs on q/k/v; decode with cache uses exact recurrence `fused_recurrent_step_parattt` (no backward; padded continuations unsupported; prefill-vs-decode logits differ by finite-N error, README).
+
+## 2. Arithmetic for our 650M config if the 10 KDA layers become ParaTTT
+
+Config (MEASURED `train600m_run.toml`): L=15, d=1280, H=20, head_dim=64, n_kv_heads=2, c_lat=64, KDA:GQA 2:1 (10 KDA / 5 GQA), d_ffn=5120, vocab 32773, T=8192 tokens/step (4×2048), ternary/nvfp4, grad_checkpoint=true, total 649,638,543 params.
+
+**Parameters per layer (MEASURED shapes, ESTIMATE sums)** — ParaTTT as written has no latent bottleneck:
+| component | params |
+|---|---:|
+| q_proj, k_proj, v_proj, o_proj (4×1280×1280) | 6,553,600 |
+| a_proj (1280×20) + lr_proj (1280×40) | 76,800 |
+| W1 [20,64,64] + b1 [20,64] + W2 [20,64,64] + A_log/dt_bias/log_gain (3×20) | 165,160 |
+| q/k/v short convs (3×1280×4) + o_norm (64) | 15,424 |
+| **ParaTTT / layer** | **6,811,004** |
+| our KDA / layer (ledger) | 3,737,428 |
+| delta per layer / ×10 | +3,073,576 / +30,735,760 |
+| **total 650M with 10 ParaTTT** | **680,374,303 (+4.73%)** |
+
+**State bytes per session** (fp32 recurrence; `decode.py` keeps KDA `S` fp32; ParaTTT decode kernel fp32):
+- KDA: `S [B,20,64,64]` fp32 = 327,680 B = **320 KiB/layer**; 10 layers = **3.125 MiB/session** (+conv 0.09 MiB). Brief/ledger quote **~1.5 MiB/session** (that is the older 8-layer×12-head shape, `CONTEXT-CSA-HCA.md:159`); our config is 2.08× that.
+- GQA KV: 5 layers × 2 kv heads × 4096 × 64 × 2 (k,v) × 2 B = **10 MiB** bf16 at seq 4096 (5 MiB at seq 2048); brief quotes 8 MiB (likely different seq/precision). Current total: 3.125 + 10 = **13.125 MiB** at 4096 (or 1.5+8 = 9.5 MiB on quoted numbers).
+- ParaTTT: `S + M_k + M_q = 3 × 20×64×64×4 B` = **983,040 B = 960 KiB/layer**; 10 layers = **9,375 KiB = 9.375 MiB/session** (+conv ~0.22 MiB). That is **3× our KDA state** (same three 64×64 matrices vs one), **6.25× the quoted 1.5 MiB**; total with GQA KV = **19.4 MiB** at 4096 (+48% vs computed 13.1 MiB; +83% vs quoted 9.5 MiB). Optional SWA branch cache (window 2048, bf16 k+v) adds ~**10 MiB/layer** = +100 MiB/10 layers.
+
+**FLOPs per token / per step** (ESTIMATE; 2 FLOPs/MAC; training ×4 as ledger: fwd + checkpoint recompute + bwd dx/dw; T=8192 tokens/step):
+- Projections fwd: 4·2·1280·1280 + 2·1280·20 + 2·1280·40 + conv 30,720 = **13.29 MFLOP/token/layer** → training 53.17 MFLOP/token/layer → 10 layers **4.356 TFLOP/step** (vs KDA projections+conv 2.4434+0.0050 = 2.4484 TFLOP/step; +1.91).
+- Recurrence+features fwd per layer: chunk forward runs **2(N+1)** delta-rule-like scans (hidden: N−1 intermediate + 2 final = N+1; readout/kgrad: N + 1 final) on 64×64 states. Using KDA's ledger recurrence unit 0.2550/10 = **0.778 MFLOP/token/layer per scan** (same H=20, 64×64, chunk 64) plus feature/readout matmuls `(2N+4)·0.164 MFLOP`:
+  - N=1: 4 scans = 3.112 + 0.983 = 4.095 MFLOP/tok/layer → training **1.340 TFLOP/step**
+  - N=2: 6 scans = 4.668 + 1.311 = 5.979 → training **1.960 TFLOP/step**
+  - N=3: 8 scans = 6.224 + 1.638 = 7.862 → training **2.575 TFLOP/step**
+  (vs KDA recurrence 0.2550 TFLOP/step.)
+- **Totals (10 ParaTTT layers vs 2.7034 KDA TFLOP/step; whole step 44.9767 TFLOP/step)**:
+  - N=1: **5.70 TFLOP/step** → total **47.98 (+6.7%)**
+  - N=2: **6.32 TFLOP/step** → total **48.60 (+8.0%)**
+  - N=3: **6.93 TFLOP/step** → total **49.21 (+9.4%)**
+  - Poisson N (mean 2, cap 5, conditioned ≥1): E[N]≈2.29 → ~**6.5 TFLOP/step, total ~48.8 (+8.5%)**.
+  Caveat: per-scan unit is KDA's chunk-64 estimate; ParaTTT's shifted/kgrad/anchored-WY kernels may differ ±25% on the recurrence term (total delta range ~+6 to +10%); backward through hidden update is second-order and not separately counted. Layer fwd is 2.1–2.6× KDA fwd per layer.
+
+**Activation memory** (ESTIMATE): training backprops through all iterations; `ChunkParaTTTFunction` saves a fixed 38-tensor list plus **14 tensors per iteration** (`chunk.py:252-256,395-405`), and memory grows linearly with `num_iters`. At T=8192, H=20, D=K=V=64, one `[B,T,H,64]` tensor is 10.49M elems = 20 MiB bf16 / 40 MiB fp32; ~29 large fixed tensors + 14/iter ≈ **1.1–1.3 GiB/layer saved at N=2** (~1.4–1.6 GiB at N=3) before block checkpointing. ×10 layers >11 GiB uncheckpointed (OOM on 16 GB); our `grad_checkpoint=true` keeps one block's set live (~1.1–1.3 GiB) but the ledger's headroom is only 5.46 GiB (peak 10.07 vs 15.53 usable), and recompute is already in the ×4.
+
+## 3. Integration reality
+
+- Our KDA is our own module `model/kda.py` (chunk64 eager + FLA adapter via `model/kda_fla.py` → `dormouse_kernels.engine.kda_fla`, default ON; `fla 0.6.1` installed in `wt-v3/.venv`; eager only with `DORMOUSE_KDA_FLA=0`). State/decode plumbing in `model/decode.py` knows only `KDA` (`S` + conv) and `GQA` KV; quantization swaps linears in `block.py`/`quant.py` (`ternary_native`, `nvfp4`), and `block.py:219-228` builds `KDA` only for `kind=="kda"`.
+- ParaTTT is a **fla fork** (fork `fla.__version__=0.6.0`; installed 0.6.1). Imports: `torch`, `einops` (installed 0.8.2), `triton` (installed 3.9.0), and fla internals (`fla.layers.utils`, `fla.modules.ShortConvolution/RMSNorm/RotaryEmbedding`, `fla.ops.attn.parallel_attn`, `fla.ops.attn.decoding`, `fla.ops.utils.*`, `fla.utils`). Checked against installed 0.6.1: all symbols resolve **except** `fla.ops.gated_delta_rule.chunk_fwd.chunk_gated_delta_rule_fwd_kkt_solve_kernel`, imported by `parattt/delta_rule.py:13` and used by `chunk.py`; installed 0.6.1 lacks that symbol in both `chunk_fwd.py` and `chunk_fwd_intra.py` (fork's `chunk_fwd.py` differs from 0.6.1). Dropping the fork's `ops/parattt/` + layer into our venv therefore fails at import unless that kernel is ported or the fused KKT path is rewired to 0.6.1's `chunk_fwd_intra`.
+- **Kernel/arch**: all ops are Triton; no Hopper-only features (no TMA/tensor descriptors/warp specialization in `fla/ops/parattt/*`); fork `fla/utils/hardware.py` has `IS_NVIDIA_BLACKWELL` (capability major 10/12) and `IS_NVIDIA_SM120`, and kernels have explicit Blackwell configs (`kernels.py:38-114`). Hopper guard (`kernels.py:1285`) applies only to Hopper + Triton 3.4.0–3.7.1; our Triton 3.9.0 and sm120 do not trigger it. `check_shared_mem('hopper')` is false on sm120 (100 KB shared mem), so tile caps fall back to 32 — supported but slower. README only claims tests on AMD MI325X, not sm120; sm120 compatibility is **unverified** until microbench.
+- **Integration friction**: (1) fork fla 0.6.0 vs installed 0.6.1 (replace fla = risk to our KDA FLA adapter and the old +0.0986 dBPB refutation; vendor/port = patch KKT import); (2) our quant/QAT stack (`a_proj` out 20, `lr_proj` out 40 not %64 → bf16 fallback; W1/W2 are 3D per-head params not nn.Linear; `_no_weight_decay` attrs need optimizer groups); (3) `poisson_iters` calls `torch.poisson().item()` (`parattt.py:265-272`) — host sync/data-dependent int breaks CUDA-graph capture (`cuda_graph=true`), so Poisson must be off in graph or sampled per step outside; (4) decode/cache: new `(S, M_k, M_q)` + 3 conv states + optional SWA cache; prefill-N vs exact-recurrence decode mismatch must be measured; (5) attention branch uses fla `parallel_attn`/`attn_decoding_one_step` (GQA-style SWA) not our SDPA GQA.
+- **Options**: (a) **import/vendor their layer+ops** into wt-v3/dormouse-kernels (needs KKT-symbol patch + quant/decode/graph wrappers; cheapest path to a real test, medium risk); (b) **port the algorithm** into our `model/` using our KDA chunk kernels + FLA gated-delta-rule (shifted reads, kgrad scan, anchored hidden scan, epilogues ≈ 6.7k lines in fork incl. 2.4k kernels — high effort, full control); (c) **borrow only** the SWA branch (exact local window 2048 added to a KDA/GQA layer; small param/code delta, independent quality test) or the Picard/damping/Poisson ideas (no need for exact chunkwise KDA, which has no iteration).
+
+## 4. Prior local evidence and what is new
+
+- **TTT-Linear closed** (MEASURED): prototype at equal 64 KiB state got recall@1 0.6137 vs gated delta 0.6198 @32k; G1 FAIL by >10 pts (need +0.10 @16k / +0.15 @32k, got −0.0082/−0.0062); `TTT-LINEAR.md:95-126`; closed list `CHEAPEST-FLOPS-PROGRAM.md:171`, `BEST-ARCHITECTURE.md:139`, `FUND-WAVE-SYNTHESIS.md:49,100`. That line was **linear** memory + mini-batch b=16 dual form on a consistent-overwrite synthetic; it was silent on MLP memory and on real-LM perplexity (`TTT-LINEAR.md:128-146`).
+- **KDA recall ceiling** (MEASURED old probe): cross-seam needle 0/40, 0/40 @32k, 0/20 @256k, local control 19/40 (`NIAH-FIX-RESULTS.md:31-47`, `NUMBERS.md:92`, `LONGCTX-V3-PROGRAM.md:16,205`); KDA state 192 KiB/layer old 12-head config, recall ceiling ~64 pairs/head (`CHEAPEST-FLOPS-PROGRAM.md:136`).
+- **New in ParaTTT vs closed TTT-Linear / gated delta**: (1) two-layer nonlinear MLP fast weights (D=64 hidden, silu + unit-ball projection, slow W1/b1/gain/W2, centered readout); (2) parallel-in-time Picard refinement with damping λ=0.8, N=2 (exact recurrence is fixed point; not sequential per-token training, not mini-batch dual); (3) per-token hidden/readout learning rates and shared per-token decay; (4) hidden-grad damping (backward only) for second-order stability; (5) optional SWA branch and Poisson-N training. What is **not** new: fixed-size O(H·d²) state, gated-delta-like decay/write, and the fact that one-layer linear limit = gated delta rule.
+- **Fresh gate required** (not covered by TTT-LINEAR gate): real-LM heldout BPB A/B vs KDA at matched steps **and** isoFLOP (ParaTTT costs +6.7–9.4% FLOPs), plus a pre-registered recall probe on the trained model (cross-seam NIAH ≥8/40 or update-heavy/remapping recall ≥ +0.10 over KDA), plus chunk-vs-reference parity (outputs, grads, fixed point), decode prefill-vs-recurrent error, step wall/memory/state budget. No synthetic-only gate and no "TTT ≈ gated delta" closure applies to the deep-MLP variant.
+
+## 5. Decisive cheap experiment plan (pre-registered; GPU needed later, none run now)
+
+**(i) Layer microbench + parity (~0.5 GPU-h)** — `B=1,T=8192` (and 4×2048), d=1280, H=20, K=V=D=64, bf16, chunk 64; compare ParaTTT (N=1,2,3; readout centered; hidden_grad_damping=2e-4) vs our KDA (FLA backend) fwd+bwd with grad checkpoint, ×10-layer equivalent.
+- Gates: kernels import and run on sm120 (5070 Ti); `chunk_parattt` matches `naive_recurrent_parattt` at N=T (fixed point, rel err ≤1e-3) and `naive_picard_parattt` at N=2 (outputs+grads); layer fwd+bwd wall ≤**2.5× KDA** at N=2 (FLOP ratio ~2.3×) and peak ≤2× KDA; state measured 960 KiB/layer = 9.375 MiB/10 layers.
+- Kill: import/kernel failure on sm120 after one fix attempt; wall >3× KDA; parity fails; peak OOM at N=2 with checkpoint.
+
+**(ii) Small A/B (~0.3–0.5 GPU-h)** — d=512, 8 layers (pattern kda,kda,gqa tiled → replace all KDA slots with ParaTTT, N=2), d_ffn=2048, vocab 32773, T=8192 (4×2048), ternary/nvfp4, same data/seed/eval harness (16×2048 heldout, 32,768-token denominator), ~60M params, 4000 steps (~0.10–0.15 GPU-h/arm; 2 arms + eval ~0.3–0.4 GPU-h). Baseline: identical KDA arm. Pre-registered:
+- **G1 quality**: ParaTTT BPB ≤ KDA BPB − 0.02 at matched steps (4000) **and** at isoFLOP (ParaTTT ~3700 steps for +8% FLOPs); kill if ΔBPB ≥ −0.005 or worse.
+- **G2 recall**: cross-seam NIAH ≥8/40 (KDA old 0/40) OR update-heavy/remapping recall@1 ≥ KDA +0.10 on the defined probe; kill if neither.
+- **G3 cost**: step wall ≤1.25× KDA; peak ≤13.5 GiB with graph (or graph-compatible fixed N); state ≤10 MiB/session; kill if wall >1.5× or OOM.
+- **G4 parity/decode**: prefill-N=2 vs cached exact-recurrence logit gap measured and documented; no unexplained mismatch.
+- Only if G1–G4 pass: 650M 4000-step arm (ParaTTT ~1.1–1.3 GPU-h vs existing KDA baseline arm ~0.94 GPU-h MEASURED at 0.795 s/step pre-EMA) with same gates; full 500M run (61,035 steps, ~15.2 h KDA MEASURED) only after 650M pass. Total cheap stage: **~0.8–1.2 GPU-h** plus integration engineering (the real cost).
+
+## 6. Honest verdict
+
+**Worth one test (microbench + small A/B), not adoption now.** The deep-MLP memory + parallel Picard refinement + damping + SWA branch are genuinely new relative to the closed TTT-Linear line, the fork ships real chunkwise Triton kernels with Blackwell configs, and the FLOPs overhead is modest (+6.7–9.4% total; +4.7% params). But the evidence at our scale is absent: paper trained 340M/1.3B on 100B SlimPajama tokens at seq 4096 bf16 (PAPER), while our run is 650M ternary/nvfp4 on a 0.32B-token corpus (500M-token run), 10 of 15 layers replaced; gains may not transfer. Main risks: training cost (FLOPs +8%, likely wall +10–25% from non-GEMM scans/second-order backward); integration (fla 0.6.0 fork vs installed 0.6.1 missing KKT symbol, Triton sm120 untested, Poisson breaks CUDA graph, quant/decode/state plumbing); state 3× KDA (9.375 vs 3.125 MiB; 6.25× quoted 1.5 MiB) plus 10 MiB/layer if SWA enabled; activation memory linear in N (~1.1–1.3 GiB/layer at N=2, T=8192 uncheckpointed, must keep grad checkpoint); finite-state recall ceiling remains (KDA 0/40 cross-seam, SWA only local 2048); and closed TTT-Linear prior. Do the cheap layer parity/microbench first; kill on import/sm120/parity/wall gates before spending on a 650M arm.

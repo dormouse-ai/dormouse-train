@@ -51,7 +51,7 @@ from sft import _encode as encode_chat  # noqa: E402
 from dormouse_train.config_load import load_config  # noqa: E402
 from dormouse_train.data.sft import render_chat  # noqa: E402
 from dormouse_train.model import quant  # noqa: E402
-from dormouse_train.model.decode import DecodeSession  # noqa: E402
+from dormouse_train.model.decode import DecodeSession, PrefixCache  # noqa: E402
 from dormouse_train.model.model import DormouseModel  # noqa: E402
 
 TASKS = ROOT / "data-agentic" / "tasks" / "tasks.jsonl"
@@ -105,6 +105,17 @@ class AgentSession(DecodeSession):
         if logits is None:
             raise ValueError("prefill with an empty prompt has no logits")
         return logits
+
+    @torch.no_grad()
+    def prefill_cached(self, ids: torch.Tensor, cache: PrefixCache) -> tuple[torch.Tensor, int]:
+        """Cached prefill with this class's last-position-logits return shape.
+
+        Follows `DecodeSession` pass semantics (the gate floor and the GQA
+        pass stride), where `prefill` above hardcodes its own; the two agree
+        at `passes=1`, which is every shipped agent checkpoint.
+        """
+        logits, hit = super().prefill_cached(ids, cache)
+        return logits[:, -1:], hit
 
 
 def _inside(root: Path, name: str) -> Path:
@@ -231,6 +242,16 @@ def _workspace_fingerprint(workspace: Path) -> str:
     return digest.hexdigest()
 
 
+def closed_after_result(turns: list[str]) -> bool:
+    """Whether a turn written after a tool result closes a `<tool_call>` block.
+
+    The first turn is written before the model has seen a result, so a close there
+    says nothing about agentic behaviour. Only a later close shows the model can
+    answer the harness with another completed call.
+    """
+    return any("</tool_call>" in turn for turn in turns[1:])
+
+
 def _decode(
     session: AgentSession,
     logits: torch.Tensor,
@@ -311,7 +332,9 @@ def episode(
     keep: bool,
     graph: bool,
     cache_prefill: bool,
+    passes: int | None = None,
     device: str = "cuda",
+    prefix_cache: PrefixCache | None = None,
 ) -> dict[str, Any]:
     workspace = WORK / label / task["id"] / f"s{sample:03d}"
     sandbox = Sandbox(workspace)
@@ -344,7 +367,7 @@ def episode(
     last_fingerprint = _workspace_fingerprint(workspace)
     unchanged = 0
     started = time.time()
-    session = AgentSession(model, max_seq=int(config.model.seq_len), batch=1)
+    session = AgentSession(model, max_seq=int(config.model.seq_len), batch=1, passes=passes)
     if graph and device.startswith("cuda"):
         torch.cuda.empty_cache()
         with torch.no_grad():
@@ -363,7 +386,13 @@ def episode(
         quant.set_code_cache(cache_prefill)
         if device.startswith("cuda"):
             torch.cuda.empty_cache()
-        logits = session.prefill(torch.tensor([ids], device=device))
+        if prefix_cache is not None:
+            #: Every turn re-renders the whole history; the exact-prefix cache
+            #: resumes from the longest block boundary the last turns stored
+            #: instead of re-prefilling the shared history.
+            logits, _hit = session.prefill_cached(torch.tensor([ids], device=device), prefix_cache)
+        else:
+            logits = session.prefill(torch.tensor([ids], device=device))
         quant.set_code_cache(True)
         text, end, produced, turn_stop = _decode(
             session,
@@ -429,6 +458,9 @@ def episode(
         "tool_calls": len(calls),
         "valid_tool_calls": len(calls),
         "valid_tool_call": bool(calls),
+        #: An episode closes a call after a result when a later turn carries the
+        #: terminator; the first turn had no result to answer yet.
+        "closed_calls": closed_after_result(raw_turns),
         "stopped": saw_end,
         "stopped_by": stopped_by,
         "budget_ended": stopped_by == "budget",
@@ -570,6 +602,13 @@ def main() -> None:
     parser.add_argument("--stop-on-success", action="store_true")
     parser.add_argument("--low-memory", action="store_true")
     parser.add_argument("--cache-prefill", action="store_true")
+    parser.add_argument(
+        "--prefix-cache-mb",
+        type=float,
+        default=0.0,
+        help="exact-prefix decode-state cache budget in MiB (0 = off); shared across episodes",
+    )
+    parser.add_argument("--passes", type=int, default=None)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--out", type=Path, default=OUT)
@@ -589,6 +628,9 @@ def main() -> None:
         raise SystemExit("no tasks selected")
 
     device = args.device
+    prefix_cache = (
+        PrefixCache(int(args.prefix_cache_mb * 1024 * 1024)) if args.prefix_cache_mb > 0 else None
+    )
     model, tokenizer, config = load_model(args.config, args.checkpoint, device)
     seq_len = int(config.model.seq_len)
     if device.startswith("cuda"):
@@ -596,7 +638,7 @@ def main() -> None:
         #: code caches, before the first scored episode (otherwise the first task pays it).
         warm = torch.randint(0, int(config.model.vocab), (1, 1024), device="cuda")
         quant.set_code_cache(args.cache_prefill)
-        AgentSession(model, max_seq=seq_len, batch=1).prefill(warm)
+        AgentSession(model, max_seq=seq_len, batch=1, passes=args.passes).prefill(warm)
         quant.set_code_cache(True)
         torch.cuda.synchronize()
         del warm
@@ -633,7 +675,9 @@ def main() -> None:
                     keep=args.keep,
                     graph=not args.no_graph,
                     cache_prefill=args.cache_prefill,
+                    passes=args.passes,
                     device=device,
+                    prefix_cache=prefix_cache,
                 )
                 sink.write(json.dumps(record) + "\n")
                 sink.flush()

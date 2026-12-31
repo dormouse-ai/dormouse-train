@@ -4,8 +4,9 @@
 with `moe_topk=1`. A softmax over one logit is 1.0 for every token, so the top-1 weight
 is the constant 1.0 whatever the router computes, and the router's gradient is exactly
 zero. The two assertions below are the proof: the module output is bit-identical when
-the router weights are replaced with noise, and one backward leaves the router's
-gradient at zero while the experts read real gradients. If a future edit gives the
+the router weights are replaced with noise, and one backward leaves the router with no
+gradient (`None`: the one-expert fast path has no graph to it) while the experts read
+real gradients. If a future edit gives the
 router a live path at one expert (a learned scale on the expert output, a residual
 gate), the bit-identity fails and the config has to be decided, not inherited.
 Measurements: `research/ROUTER-INERT.md`.
@@ -41,7 +42,7 @@ def test_one_expert_topk_weight_is_exactly_one_after_a_balance_step() -> None:
     assert torch.count_nonzero(chosen) == 0
 
 
-def test_router_weights_cannot_change_the_output_and_receive_zero_gradient() -> None:
+def test_router_weights_cannot_change_the_output_and_receive_no_gradient() -> None:
     moe = _moe()
     moe.train()
     x = torch.randn(2, 16, 64)
@@ -52,8 +53,7 @@ def test_router_weights_cannot_change_the_output_and_receive_zero_gradient() -> 
 
     moe.zero_grad(set_to_none=True)
     moe(x).pow(2).mean().backward()
-    assert moe.router.weight.grad is not None
-    assert torch.count_nonzero(moe.router.weight.grad) == 0
+    assert moe.router.weight.grad is None
     #: Not a vacuous zero: the expert the router "chose" is the trained path.
     expert_grads = [p.grad for p in moe.experts_list[0].parameters() if p.grad is not None]
     assert any(torch.count_nonzero(g) > 0 for g in expert_grads)

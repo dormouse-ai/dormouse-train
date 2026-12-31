@@ -1,0 +1,80 @@
+# 650M-class latent SG-Top1 MoE pretrain on Corpus v3 (hard mix), AttnRes P1.
+# Shape: 650m_moe_latent.toml from the speed window (E64 / ell192 / Fe1024 / Fs128 /
+# top-1; stacked dispatch, capacity 256; 15L d1280, KDA/KDA/GQA, ternary_native +
+# nvfp4, hi_precision_blocks 1) — 651.9M total, ~94.5M active.
+# Difference from the speed-bench config: controller is the tested-good one
+# (prefix-mean + sign eta 0.05, router_mean beta 0.2), and lowbit_backward stays
+# off (default): selective fp4 both on MoE failed its 200-step quality gate
+# (bpb 2.6648 -> 2.7049), full both gave nothing on MoE.
+# Data: data-corpus-v3/train.interleaved.bin, 550,026,489 tokens (sha256
+# 3aeeabbcbe015c2b156e005b7e0ecae4977b6dc1ce7205428dd4b6f2061a1e83), 1 epoch in
+# 67,142 steps x 8,192 tokens. Eval: data-eval-contract heldout (64 windows),
+# eval_batches 16, every 500 steps.
+# Checkpoint: rolling ckpt.pt (~2.5 GB) every 1000 steps, atomic save ~5.2 GB peak.
+[model]
+layers = 15
+d_model = 1280
+n_heads = 20
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 128
+vocab = 32773
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+lowbit_backward = "dw"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 64
+moe_topk = 1
+moe_shared = 1
+moe_expert_ffn = 1024
+moe_latent = 192
+moe_sg_top1 = true
+moe_sg_controller = "sign"
+moe_sign_eta = 0.05
+moe_router_mean_beta = 0.2
+moe_dispatch = "stacked"
+moe_capacity = 256
+loop_passes = 1
+attnres = true
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+activation_store = "bf16"
+
+[data]
+train = "/home/sehaxe/dormouse2/train/data-corpus-v3/train.interleaved.bin"
+heldout = "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin"
+tokenizer = "/home/sehaxe/dormouse2/train/tokenizer32k_special.json"
+dtype = "uint16"
+
+[train]
+tokens = 550027264
+batch = 1
+pack_docs = 4
+lr = 1e-5
+warmup = 0.02
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "/home/sehaxe/dormouse2/train/runs/pretrain_v6_moe_latent"
+eval_batches = 16
+eval_every = 500
+ckpt_every = 1000
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.0
+bytes_per_token = 3.750708939038025
+grad_checkpoint = true
+cuda_graph = true
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 220
+
+paired_init = true

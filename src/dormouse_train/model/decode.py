@@ -17,6 +17,7 @@ single launch-train.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
@@ -78,6 +79,92 @@ class _GQAState:
         shape = (batch, gqa.n_kv_heads, max_seq, gqa.head_dim)
         self.k = torch.zeros(shape, device=device, dtype=dtype)
         self.v = torch.zeros(shape, device=device, dtype=dtype)
+
+
+class _PrefixSnapshot:
+    """One session's carried state after a whole number of prefix blocks.
+
+    Per (pass, block): a KDA state is `(S, conv)` clones, a GQA state is the
+    `(k, v)` pool slices up to the block boundary. `token` is the greedy next
+    token the boundary logits already chose, so a restored session continues
+    exactly where the storing prefill left off.
+    """
+
+    __slots__ = ("nbytes", "states", "token")
+
+    def __init__(self, states: list[list[tuple[torch.Tensor, torch.Tensor]]], token: torch.Tensor):
+        self.states = states
+        self.token = token
+        self.nbytes = sum(
+            part.numel() * part.element_size() for row in states for pair in row for part in pair
+        )
+
+
+class PrefixCache:
+    """Exact-prefix decode-state cache, LRU under a byte budget.
+
+    Keys are the raw token ids of a prefix (`int64` bytes), so a hit is an
+    exact token-for-token prefix match by construction: no hash, no fuzzy
+    reuse, nothing to leak across different prompts. Entries live at block
+    boundaries (a whole number of KDA tiles); a lookup returns the longest
+    stored boundary strictly inside the prompt, and the caller recomputes
+    only the suffix from there with the same window kernels a cold prefill
+    uses. A cache is bound to the first model that stores into it: states
+    from other weights are never served, even at identical shapes. Not
+    thread-safe; callers hold their own lock (the server's engine lock does).
+    `ponytail: one device/dtype per cache; a session on another device
+    simply misses.`
+    """
+
+    def __init__(self, max_bytes: int, block: int = 64) -> None:
+        if int(max_bytes) < 1:
+            raise LoudError(
+                f"prefix cache budget {max_bytes} holds nothing",
+                "give the cache at least one snapshot's bytes, or disable it",
+            )
+        if int(block) < 1:
+            raise LoudError(f"prefix block {block} holds no tokens", "use a positive block")
+        self.max_bytes = int(max_bytes)
+        self.block = int(block)
+        self.hits = 0
+        self.misses = 0
+        self._bytes = 0
+        self._entries: OrderedDict[bytes, _PrefixSnapshot] = OrderedDict()
+        self._owner: int | None = None
+
+    @property
+    def bytes_used(self) -> int:
+        return self._bytes
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def lookup(self, id_bytes: bytes, seq: int) -> tuple[int, _PrefixSnapshot | None]:
+        """Longest stored block boundary `< seq` that prefixes `id_bytes`, else `(0, None)`."""
+        length = ((seq - 1) // self.block) * self.block if seq > self.block else 0
+        while length >= self.block:
+            key = id_bytes[: length * 8]
+            snap = self._entries.get(key)
+            if snap is not None:
+                self._entries.move_to_end(key)
+                self.hits += 1
+                return length, snap
+            length -= self.block
+        self.misses += 1
+        return 0, None
+
+    def store(self, key: bytes, snap: _PrefixSnapshot) -> None:
+        """Keep `snap` unless it alone exceeds the budget; evict LRU until it fits."""
+        if snap.nbytes > self.max_bytes:
+            return
+        old = self._entries.pop(key, None)
+        if old is not None:
+            self._bytes -= old.nbytes
+        self._entries[key] = snap
+        self._bytes += snap.nbytes
+        while self._bytes > self.max_bytes:
+            _, evicted = self._entries.popitem(last=False)
+            self._bytes -= evicted.nbytes
 
 
 class DecodeSession:
@@ -463,6 +550,197 @@ class DecodeSession:
             st.k[:, :, :seq].copy_(k)
             st.v[:, :, :seq].copy_(v)
         return cast(torch.Tensor, block.mlp(block.norm2(attn)) * block.pure_scale)
+
+    # ------------------------------------------------------------ prefix cache
+    def _snapshot(self, length: int) -> _PrefixSnapshot:
+        rows: list[list[tuple[torch.Tensor, torch.Tensor]]] = []
+        for row in self.states:
+            out: list[tuple[torch.Tensor, torch.Tensor]] = []
+            for st in row:
+                if isinstance(st, _KDAState):
+                    out.append((st.S.clone(), st.conv.clone()))
+                else:
+                    out.append((st.k[:, :, :length].clone(), st.v[:, :, :length].clone()))
+            rows.append(out)
+        return _PrefixSnapshot(rows, self.token.clone())
+
+    def _restore(self, snap: _PrefixSnapshot, length: int) -> bool:
+        """Copy a snapshot into the carried states; `False` (a miss) on any mismatch."""
+        if len(snap.states) != len(self.states):
+            return False
+        for row, srow in zip(self.states, snap.states, strict=True):
+            if len(row) != len(srow):
+                return False
+            for st, pair in zip(row, srow, strict=True):
+                if isinstance(st, _KDAState):
+                    if st.S.shape != pair[0].shape or st.conv.shape != pair[1].shape:
+                        return False
+                    if pair[0].device != st.S.device or pair[0].dtype != st.S.dtype:
+                        return False
+                    if pair[1].device != st.conv.device or pair[1].dtype != st.conv.dtype:
+                        return False
+                else:
+                    if pair[0].shape[2] != length or pair[0].shape[:2] != st.k.shape[:2]:
+                        return False
+                    if pair[0].device != st.k.device or pair[0].dtype != st.k.dtype:
+                        return False
+        for row, srow in zip(self.states, snap.states, strict=True):
+            for st, pair in zip(row, srow, strict=True):
+                if isinstance(st, _KDAState):
+                    st.S.copy_(pair[0])
+                    st.conv.copy_(pair[1])
+                else:
+                    st.k.zero_()
+                    st.v.zero_()
+                    st.k[:, :, :length].copy_(pair[0])
+                    st.v[:, :, :length].copy_(pair[1])
+        self.pos.fill_(length)
+        self.token.copy_(snap.token)
+        return True
+
+    def _attn_window(self, block: Any, normed: torch.Tensor, st: Any, start: int) -> torch.Tensor:
+        """`Block` attention over one tile-aligned chunk, continuing the carried state.
+
+        KDA reads the carried `S` and the packed conv history; GQA writes the
+        chunk's rotated KV at its absolute positions and attends over the pool
+        up to the chunk end. At `start=0` both are the fresh-window forms.
+        """
+        seq = int(normed.shape[1])
+        if isinstance(block.attn, KDA):
+            attn, state = block.attn.run(normed, None, st.S, st.conv)
+            st.S.copy_(state)
+            st.conv.copy_(block.attn.project(normed[:, -st.conv.shape[1] :]))
+            return attn
+        positions = (
+            torch.arange(start, start + seq, device=normed.device)
+            .unsqueeze(0)
+            .expand(self.batch, -1)
+        )
+        _, k, v = block.attn._project(normed, positions)
+        st.k[:, :, start : start + seq].copy_(k)
+        st.v[:, :, start : start + seq].copy_(v)
+        kv = (st.k[:, :, : start + seq], st.v[:, :, : start + seq])
+        return cast(torch.Tensor, block.attn.attend_from(normed, kv, positions))
+
+    def _block_window(self, block: Any, x: torch.Tensor, st: Any, start: int) -> torch.Tensor:
+        """`_block_prefill` for a chunk at absolute `start`, state already carried."""
+        normed = block.norm1(x)
+        attn = self._attn_window(block, normed, st, start)
+        if self.pure:
+            return cast(torch.Tensor, block.mlp(block.norm2(attn)) * block.pure_scale)
+        x, normed = fused.residual_norm(x, attn, block.norm2.weight, block.norm2.eps)
+        return cast(torch.Tensor, x + block.mlp(normed))
+
+    def _prefill_chunk(self, ids: torch.Tensor, start: int) -> torch.Tensor:
+        """One cache-block of `_prefill_window` at absolute `start` (tile-aligned)."""
+        model = self.model
+        h = model.embed(ids)
+        if self.pure:
+            for index in range(self.passes):
+                inner = h
+                for block, st in zip(model.blocks, self.states[index], strict=True):
+                    inner = self._block_window(block, inner, st, start)
+                if index and model.loop_omega is not None:
+                    omega = model.loop_omega[index - 1].to(h.dtype)
+                    h = h + omega * (inner - h)
+                else:
+                    h = model.norm(inner) if index and model.config.loop_pure_norm else inner
+        else:
+            for index in range(self.passes):
+                if index == 0:
+                    for block, st in zip(model.blocks, self.states[0], strict=True):
+                        h = self._block_window(block, h, st, start)
+                    continue
+                gates = model.loop_gates
+                assert gates is not None
+                beta = gates.score(h, index - 1).clamp(GATE_FLOOR, 1.0)
+                inner = h
+                for block, st in zip(model.blocks, self.states[index], strict=True):
+                    if self.every > 1 and block.is_gqa and (index - 1) % self.every:
+                        continue
+                    inner = self._block_window(block, inner, st, start)
+                h = fused.residual_scale(h, inner - h, beta)
+        h = model._tail(h)
+        model._aux = []
+        return cast(torch.Tensor, model.head(h))
+
+    @torch.no_grad()
+    def prefill_cached(self, ids: torch.Tensor, cache: PrefixCache) -> tuple[torch.Tensor, int]:
+        """Prefill reusing the longest exact cached prefix; returns `(suffix_logits, hit)`.
+
+        The returned logits cover only the recomputed suffix `[hit, seq)`; the
+        last row is the next-token logits, and the session is left exactly as
+        `prefill` leaves it (states at `seq`, `pos == seq`, greedy `token` set),
+        so `step` continues unchanged. Every block boundary crossed is stored,
+        so a later prompt sharing this prefix resumes from the longest one.
+        Batch 1 only: a snapshot is one sequence's state.
+        """
+        if self.batch != 1 or ids.shape[0] != 1:
+            raise LoudError(
+                "the prefix cache carries one sequence", "decode the cached prompt at batch 1"
+            )
+        if getattr(self.model, "scratch", None) is not None:
+            raise LoudError(
+                "the prefix cache cannot carry a lag-one scratchpad state",
+                "serve the scratchpad form without the cache",
+            )
+        if cache.block % self.tile:
+            raise LoudError(
+                f"prefix block {cache.block} does not tile the KDA chunk {self.tile}",
+                f"use a block that is a multiple of {self.tile}",
+            )
+        if ids.shape[1] > self.max_seq:
+            raise LoudError(
+                f"prefill of {ids.shape[1]} exceeds max_seq={self.max_seq}",
+                "shorten the prompt or build the session with the window it needs",
+            )
+        if ids.shape[1] < 1:
+            raise LoudError(
+                "prefill of an empty prompt has no position to read", "pass at least one token"
+            )
+        seq = int(ids.shape[1])
+        id_bytes = ids.detach().cpu().contiguous().numpy().tobytes()
+        if cache._owner is None:
+            cache._owner = id(self.model)
+        elif cache._owner != id(self.model):
+            cache._entries.clear()
+            cache._bytes = 0
+            cache._owner = id(self.model)
+        hit, snap = cache.lookup(id_bytes, seq)
+        if snap is None or not self._restore(snap, hit):
+            hit = 0
+            for row in self.states:
+                for st in row:
+                    if isinstance(st, _GQAState):
+                        st.k.zero_()
+                        st.v.zero_()
+                    else:
+                        st.S.zero_()
+                        st.conv.zero_()
+            self.pos.zero_()
+        head = (seq // self.tile) * self.tile
+        pieces: list[torch.Tensor] = []
+        start = hit
+        while start < head:
+            end = min(start + cache.block, head)
+            chunk_logits = self._prefill_chunk(ids[:, start:end], start)
+            pieces.append(chunk_logits)
+            start = end
+            self.pos.fill_(start)
+            self.token.copy_(chunk_logits[:, -1].argmax(-1).view(self.batch, 1))
+            #: Block-at-a-time is also the parity contract: each chunk runs the
+            #: same 64-token kernel calls a cold window runs internally, which
+            #: is what makes a hit bit-identical to a miss on CPU. A miss stores
+            #: every boundary it crosses; a hit stores only its final boundary
+            #: (the one a longer extension of this prompt will resume from) and
+            #: saves the snapshot clones in between.
+            if not hit or start == head == seq:
+                cache.store(id_bytes[: start * 8], self._snapshot(start))
+        for index in range(start, seq):
+            self.token.copy_(ids[:, index : index + 1])
+            pieces.append(self._step())
+            self.pos.add_(1)
+        return torch.cat(pieces, dim=1), hit
 
     # ------------------------------------------------------------------ graph
     @torch.no_grad()

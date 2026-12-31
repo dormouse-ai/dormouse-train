@@ -112,12 +112,37 @@ class TwoLevelIndex:
         remap[used] = torch.arange(int(used.sum()), device=keys.device)
         return cls(keys, cent[used], remap[assign])
 
+    @property
+    def n_cells(self) -> int:
+        """How many non-empty cells a search can probe."""
+        return int(self._centroids.shape[0])
+
+    def probe(
+        self, query: torch.Tensor, keep: int = 8, *, euclidean: bool = False
+    ) -> list[torch.Tensor]:
+        """Candidate leaf ids per query row: the leaves under the `keep` nearest cells.
+
+        Cells rank by centre dot product by default, or by euclidean distance to the
+        centre when `euclidean` (the ranking `tools/pyramid_ivf.py` measured primary,
+        since a loose cell's centre norm makes dot ranking keep the wrong far cell).
+        The caller rescores the leaves it wants; returned ids are detached indices.
+        """
+        if query.dim() != 2:
+            raise ValueError(f"query must be [batch, dim], got {tuple(query.shape)}")
+        keep = min(keep, self.n_cells)
+        if euclidean:
+            picked = torch.cdist(query, self._centroids).topk(keep, dim=-1, largest=False).indices
+        else:
+            picked = (query @ self._centroids.T).topk(keep, dim=-1).indices
+        return [torch.cat([self._lists[int(c)] for c in row]) for row in picked]
+
     def search(
         self,
         query: torch.Tensor,
         keep: int = 8,
         top_k: int = 4,
         *,
+        euclidean: bool = False,
         stats: dict[str, int] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return `top_k` exact leaf scores and positions for each row of `query`.
@@ -126,17 +151,11 @@ class TwoLevelIndex:
         read. Leaf scores are exact dot products, so a returned number is the number
         an exhaustive scan would give; `keep=cells` makes the candidate set every leaf.
         """
-        if query.dim() != 2:
-            raise ValueError(f"query must be [batch, dim], got {tuple(query.shape)}")
-        cells = self._centroids.shape[0]
-        keep = min(keep, cells)
-        cell_scores = query @ self._centroids.T
-        picked = cell_scores.topk(keep, dim=-1).indices
+        candidates = self.probe(query, keep, euclidean=euclidean)
         out_scores: list[torch.Tensor] = []
         out_positions: list[torch.Tensor] = []
         read = 0
-        for row in range(query.shape[0]):
-            cand = torch.cat([self._lists[int(c)] for c in picked[row]])
+        for row, cand in enumerate(candidates):
             if cand.numel() == 0:
                 raise ValueError("a kept cell is empty: rebuild with more keys or fewer cells")
             read += int(cand.numel())
@@ -146,7 +165,7 @@ class TwoLevelIndex:
             out_scores.append(top.values)
             out_positions.append(cand[top.indices])
         if stats is not None:
-            stats["comparisons"] = int(query.shape[0] * cells + read)
+            stats["comparisons"] = int(query.shape[0] * self.n_cells + read)
             stats["leaves"] = read
         return torch.stack(out_scores), torch.stack(out_positions)
 

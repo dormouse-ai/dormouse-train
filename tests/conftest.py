@@ -40,10 +40,34 @@ def _restore_global_quant_state() -> object:
     in the full suite while passing alone, because the mechanism had been disabled by an
     earlier test rather than by the run.
     """
-    from dormouse_train.model import quant
+    from dormouse_train.model import lowbit_mm, packed, quant
 
-    saved = (quant._code_cache, getattr(quant, "_width", None))
+    missing = object()
+    width = getattr(quant, "_width", missing)
+    saved = (
+        quant._code_cache,
+        quant._THRESHOLD_MODE,
+        quant._step_cache,
+        quant._deferred,
+        quant._ste_backward,
+        lowbit_mm._MODE,
+        lowbit_mm._BWD,
+        dict(lowbit_mm._STATS),
+        packed._packed,
+    )
     yield None
-    quant._code_cache = saved[0]
-    if saved[1] is not None:
-        quant._width = saved[1]
+    (
+        quant._code_cache,
+        quant._THRESHOLD_MODE,
+        quant._step_cache,
+        quant._deferred,
+        quant._ste_backward,
+        lowbit_mm._MODE,
+        lowbit_mm._BWD,
+        lowbit_mm._STATS,
+        packed._packed,
+    ) = saved
+    if width is missing:
+        quant.__dict__.pop("_width", None)
+    else:
+        quant._width = width

@@ -170,6 +170,7 @@ class Block(nn.Module):
                 write_std=write_std,
                 dispatch=config.moe_dispatch,
                 capacity=config.moe_capacity,
+                rank=config.ffn_tsct_rank,
             )
         else:
             base = SwiGLU(
@@ -215,10 +216,11 @@ class Block(nn.Module):
             #: `native_int4ize` swaps only `nn.Linear`; the FFN factor pair is a
             #: `FactorLinear`, so the four-bit body needs its own arm or the factors
             #: would train on their fp32 shadows while the file anchor charges them.
-            #: `factor_bits` is the width validation pins to 4 for this arm, so the
-            #: build and the file accounting read one value.
+            #: The width is 4 by construction here, not read from `factor_bits`:
+            #: this arm also serves `hi_precision_blocks`, whose global config
+            #: declares the ternary width for the blocks past the first.
             lowbit.native_int4ize(self)
-            tsct.native_ternarize(self, bits=config.factor_bits)
+            tsct.native_ternarize(self, bits=4)
 
     def forward(
         self,

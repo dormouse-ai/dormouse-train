@@ -1,0 +1,13 @@
+--- results/evo/src_base/search.cpp	2026-12-24 19:08:05.885681549 +0300
++++ vendor/Stockfish/src/search.cpp	2026-12-24 19:13:30.206941499 +0300
+@@ -1359,6 +1359,10 @@
+         if (allNode)
+             r += r * Evo::LMR_ALL / (256 * depth + 268);
+ 
++        // Captures are forcing and reduced less
++        if (capture)
++            r -= 500;
++
+         // Apply the computed LMR
+         if (depth >= 2 && moveCount > 1)
+         {

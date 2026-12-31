@@ -1,0 +1,19 @@
+schema: spec-driven
+
+context: |
+  dormouse train repo (src/dormouse_train). CPU gates are the default; GPU runs
+  need explicit approval. Every mechanism below is default-off behind a config
+  flag and, when enabled, MUST increment a dormouse_core Counters counter that
+  is armed in the MissingReport set, so an enabled-but-silent mechanism fails
+  the run instead of training nothing. One source of truth: specs live only
+  under openspec/; do not duplicate them into research/ markdown.
+
+rules:
+  proposal:
+    - State measured root-cause numbers, not adjectives.
+    - State the default-off flag name, the MissingReport-armed counter name,
+      files touched, rollback (flag off), and what is NOT built.
+    - Mark acceptance criteria NOT-YET-MEASURED when the prototype verdict
+      is pending; never write a target as achieved.
+  tasks:
+    - Flag + counter first, mechanism second, tests third, A/B gate last.

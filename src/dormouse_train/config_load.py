@@ -267,6 +267,24 @@ def load_config(path: str | Path) -> Config:
             vision_tokens=(
                 _int(model, "model", "vision_tokens") if "vision_tokens" in model else 0
             ),
+            vision_encoder=(
+                _bool(model, "model", "vision_encoder") if "vision_encoder" in model else False
+            ),
+            vision_marker=(
+                _int(model, "model", "vision_marker") if "vision_marker" in model else -1
+            ),
+            vision_image_size=(
+                _int(model, "model", "vision_image_size") if "vision_image_size" in model else 512
+            ),
+            vision_patch=(_int(model, "model", "vision_patch") if "vision_patch" in model else 16),
+            vision_encoder_dim=(
+                _int(model, "model", "vision_encoder_dim") if "vision_encoder_dim" in model else 256
+            ),
+            vision_encoder_layers=(
+                _int(model, "model", "vision_encoder_layers")
+                if "vision_encoder_layers" in model
+                else 2
+            ),
             slot_bits=_int(model, "model", "slot_bits") if "slot_bits" in model else 0,
             slot_dim=_int(model, "model", "slot_dim") if "slot_dim" in model else 0,
             slot_key_dim=(_int(model, "model", "slot_key_dim") if "slot_key_dim" in model else 64),
@@ -291,6 +309,37 @@ def load_config(path: str | Path) -> Config:
             slot_marker=(_int(model, "model", "slot_marker") if "slot_marker" in model else -1),
             keystore_bits=(
                 _int(model, "model", "keystore_bits") if "keystore_bits" in model else 0
+            ),
+            keystore_search=(
+                _str(model, "model", "keystore_search") if "keystore_search" in model else "exact"
+            ),
+            keystore_ivf_clusters=(
+                _int(model, "model", "keystore_ivf_clusters")
+                if "keystore_ivf_clusters" in model
+                else 1024
+            ),
+            keystore_ivf_probes=(
+                _int(model, "model", "keystore_ivf_probes")
+                if "keystore_ivf_probes" in model
+                else 16
+            ),
+            step_jepa_weight=(
+                _float(model, "model", "step_jepa_weight") if "step_jepa_weight" in model else 0.0
+            ),
+            step_jepa_var_weight=(
+                _float(model, "model", "step_jepa_var_weight")
+                if "step_jepa_var_weight" in model
+                else 0.01
+            ),
+            step_jepa_cov_weight=(
+                _float(model, "model", "step_jepa_cov_weight")
+                if "step_jepa_cov_weight" in model
+                else 0.02
+            ),
+            step_jepa_contrast_weight=(
+                _float(model, "model", "step_jepa_contrast_weight")
+                if "step_jepa_contrast_weight" in model
+                else 0.0
             ),
             loop_halt_head=(
                 _bool(model, "model", "loop_halt_head") if "loop_halt_head" in model else False
@@ -384,6 +433,11 @@ def load_config(path: str | Path) -> Config:
             ),
             tape_read_alpha=(
                 _float(model, "model", "tape_read_alpha") if "tape_read_alpha" in model else 0.0
+            ),
+            tape_address_mode=(
+                _str(model, "model", "tape_address_mode")
+                if "tape_address_mode" in model
+                else "shift"
             ),
             scratch_cells=(
                 _int(model, "model", "scratch_cells") if "scratch_cells" in model else 0

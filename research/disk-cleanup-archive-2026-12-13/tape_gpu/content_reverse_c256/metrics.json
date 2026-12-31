@@ -1,0 +1,155 @@
+{
+  "arm": "content",
+  "task": "reverse",
+  "cells": 256,
+  "steps": 5000,
+  "batch": 8,
+  "seed": 7,
+  "threads": 8,
+  "device": "cuda",
+  "device_name": "NVIDIA GeForce RTX 5070 Ti",
+  "lr": 0.0003,
+  "passes": 2,
+  "train_seconds": 342.8,
+  "parameters": 27928342,
+  "scale": "full",
+  "exact": {
+    "16": {
+      "n": 200,
+      "correct": 200,
+      "accuracy": 1.0,
+      "seconds": 10.2
+    },
+    "32": {
+      "n": 200,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 7.7
+    },
+    "64": {
+      "n": 200,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 12.8
+    }
+  },
+  "teacher_forced": {
+    "16": {
+      "n_docs": 200,
+      "target_tokens": 3200,
+      "target_correct": 3200,
+      "target_accuracy": 1.0,
+      "all_tokens": 8600,
+      "all_accuracy": 0.63105
+    },
+    "32": {
+      "n_docs": 200,
+      "target_tokens": 6400,
+      "target_correct": 1050,
+      "target_accuracy": 0.16406,
+      "all_tokens": 15000,
+      "all_accuracy": 0.17873
+    },
+    "64": {
+      "n_docs": 200,
+      "target_tokens": 12800,
+      "target_correct": 707,
+      "target_accuracy": 0.05523,
+      "all_tokens": 27800,
+      "all_accuracy": 0.09043
+    }
+  },
+  "counters": {
+    "16": {
+      "seq_len_mean": 44.0,
+      "forwards": 4,
+      "tape_write_per_forward": 44.0,
+      "tape_read_per_forward": 44.0,
+      "counters": {
+        "fused_norm_fwd": 16896,
+        "gqa_fwd": 8448,
+        "fused_glu_fwd": 25952256,
+        "loop_fwd": 4,
+        "fused_scale_fwd": 1408,
+        "tape_write": 176,
+        "tape_read": 176
+      }
+    },
+    "32": {
+      "seq_len_mean": 76.0,
+      "forwards": 4,
+      "tape_write_per_forward": 76.0,
+      "tape_read_per_forward": 76.0,
+      "counters": {
+        "fused_norm_fwd": 29184,
+        "gqa_fwd": 14592,
+        "fused_glu_fwd": 44826624,
+        "loop_fwd": 4,
+        "fused_scale_fwd": 2432,
+        "tape_write": 304,
+        "tape_read": 304
+      }
+    },
+    "64": {
+      "seq_len_mean": 140.0,
+      "forwards": 4,
+      "tape_write_per_forward": 140.0,
+      "tape_read_per_forward": 140.0,
+      "counters": {
+        "fused_norm_fwd": 53760,
+        "gqa_fwd": 26880,
+        "fused_glu_fwd": 82575360,
+        "loop_fwd": 4,
+        "fused_scale_fwd": 4480,
+        "tape_write": 560,
+        "tape_read": 560
+      }
+    }
+  },
+  "ablation_zero_read_exact": {
+    "16": {
+      "n": 200,
+      "correct": 4,
+      "accuracy": 0.02,
+      "seconds": 9.0
+    },
+    "32": {
+      "n": 200,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 5.3
+    },
+    "64": {
+      "n": 200,
+      "correct": 0,
+      "accuracy": 0.0,
+      "seconds": 8.0
+    }
+  },
+  "ablation_zero_read_tf": {
+    "16": {
+      "n_docs": 200,
+      "target_tokens": 3200,
+      "target_correct": 2588,
+      "target_accuracy": 0.80875,
+      "all_tokens": 8600,
+      "all_accuracy": 0.56035
+    },
+    "32": {
+      "n_docs": 200,
+      "target_tokens": 6400,
+      "target_correct": 499,
+      "target_accuracy": 0.07797,
+      "all_tokens": 15000,
+      "all_accuracy": 0.1426
+    },
+    "64": {
+      "n_docs": 200,
+      "target_tokens": 12800,
+      "target_correct": 306,
+      "target_accuracy": 0.02391,
+      "all_tokens": 27800,
+      "all_accuracy": 0.07212
+    }
+  }
+}

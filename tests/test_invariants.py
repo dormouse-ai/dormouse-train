@@ -130,6 +130,12 @@ PARAM_LITERAL = re.compile(r"\b1?\d{1,3},\d{3},\d{3}\b|\b\d{2,3},\d{3},\d{3}\b")
 #: Every comma-grouped count is either a measured number with its file, or retired.
 KNOWN_MEASURED = {
     "191,351,292": "research/ROUTER-INERT.md",
+    #: FIRST600M smoke candidate: quoted (STABLE-SCALE §2), meta-built dense and
+    #: twin-FFN counts (FIRST600M-SMOKE.md), and its 1200 x 8192 token budget.
+    "608,014,042": "research/STABLE-SCALE.md",
+    "608,014,030": "research/FIRST600M-SMOKE.md",
+    "1,117,649": "research/FIRST600M-SMOKE.md",
+    "9,830,400": "research/FIRST600M-SMOKE.md",
     # Not a parameter count: the SFT step budget, 734,134 tokens x 20 epochs. The scan
     # cannot tell a token budget from a weight count, so it is named here with its
     # derivation in the config header.

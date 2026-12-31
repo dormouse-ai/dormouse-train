@@ -23,7 +23,7 @@ Measured on the built production model, `configs/train138m.toml`, 12 MoE blocks,
 | chosen expert per token | exactly `[0]`, every token |
 | router logits across 64 random input rows | −1.209 to 1.405 (it does compute) |
 | module output after `router.weight ~ N(0, 10²)` | bit-identical, `max\|diff\| = 0.000e+00` |
-| `router.weight.grad` norm after one backward, per block | 0.000e+00 in 12 of 12 |
+| `router.weight.grad` after one backward, per block | `None` (no gradient) in 12 of 12 since the one-expert fast path; 0.000e+00 norm before it |
 | `experts_list[0]` grad norm, per block | 6.88 to 32.48 |
 | `shared` grad norm, per block | 8.26 to 22.81 |
 
@@ -105,10 +105,11 @@ this repo has no measurement separating them; pick it explicitly, do not inherit
 - `test_one_expert_topk_weight_is_exactly_one_after_a_balance_step`: the router logits
   have nonzero spread, the top-1 weight is exactly 1.0, the chosen id is 0, and a
   `update_balance()` step does not change the weight.
-- `test_router_weights_cannot_change_the_output_and_receive_zero_gradient`: the output
-  is bit-identical after `router.weight ~ N(0, 10²)`, `router.weight.grad` is all zeros
-  after one backward, and the chosen expert's parameters do receive a nonzero gradient
-  (so the zero is not vacuous).
+- `test_router_weights_cannot_change_the_output_and_receive_no_gradient`: the output
+  is bit-identical after `router.weight ~ N(0, 10²)`, `router.weight.grad` is `None`
+  after one backward (the one-expert fast path keeps the router out of the graph; the
+  pre-fast-path gradient was exactly zero), and the chosen expert's parameters do
+  receive a nonzero gradient (so the missing gradient is not vacuous).
 
 The second assertion is the one that cannot be fooled. A contrast run with
 `experts=2, top_k=2` on the same module gives weights that are not 1.0, an output that
@@ -116,7 +117,7 @@ changes with the router, and 128 nonzero router gradient entries. If a future ed
 the one-expert router a live path (a learned scale on the expert output, a residual
 gate), the bit-identity fails and the config must be decided, not inherited.
 
-A counter firing was never the evidence here. The zero gradient is.
+A counter firing was never the evidence here. The absent gradient is.
 
 ## 5. Hand-computed parameter counts
 

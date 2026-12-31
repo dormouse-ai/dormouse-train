@@ -1,0 +1,93 @@
+# First 600M smoke: STABLE-SCALE ladder candidate shape, 1200 steps at 8192 tok/step.
+#
+# Shape source: research/STABLE-SCALE.md section 2, "600M-candidate: L18 d1536,
+# d_ffn 6144, kv2, embed_rank=128, pattern kda,kda,gqa (proposal)" = 608,014,042
+# by meta-build accounting (tools/stable_scale_check.py). Meta-build in the
+# current tree (2026-12-12 session): 608,014,030 params (-12 vs the doc, same
+# shape; -0.5% tolerance is +-3.0M). That accounting builds the candidate with
+# moe_experts=0, i.e. ONE dense SwiGLU FFN per block (model/block.py SwiGLU
+# branch), matching STABLE-SCALE section 3 axis 6 / section 6 checklist
+# ("router: none (dense FFN)"). It is NOT the train138m twin-FFN scaling:
+# moe_experts=1 + moe_shared=1 at L18/d1536/d_ffn6144 meta-counts 1,117,649,682.
+#
+# Everything else is configs/train138m.toml verbatim unless noted below:
+# ternary body, block 0 at 4 bits, nvfp4 forward, graph, packing, adamw8bit,
+# seed 7, hard15 data, tokenizer32k.json (shipped 32k; no 64k re-encode here).
+#
+# Deviations from train138m.toml, each with its reason:
+# - lr 1e-5 -> 5e-6: STABLE-SCALE section 4 muP table prescribes x(768/d) for
+#   the Adam embed/hidden groups; at d=1536 that is x0.5. The trainer has one
+#   scalar lr, so the 0.5x is applied globally (the doc's x1 vector subgroup is
+#   the known compromise). The slope is the doc's provisional table, not the
+#   section 5 sweep fit, which has not been run.
+# - lowbit_backward = "dw" (absent in train138m, defaults "off"): the current
+#   dw fp4 backward fix. dx/both stay off because config_validate refuses them
+#   under cuda_graph; dw is the graph-safe arm.
+# - tokens 2.3B -> 9,830,400 = 1200 steps x 8192. The run is also launched with
+#   --steps 1200; the schedule total is the step budget either way, so warmup is
+#   24 steps and the wsd decay lands in the last 10% (not comparable to the
+#   train138m journal's 280,761-step schedule at the same step numbers).
+# - ckpt_every 2000 -> 600: saves at step 600 and at the final step only
+#   (one ckpt.pt overwritten; no per-step copies without DORMOUSE_CKPT_COPY).
+# - max_file_mb 90 -> 0.0 (disabled): the 90 MB anchor cap refuses any wider
+#   model (STABLE-SCALE section 5 note); 0 disables the selfcost refusal.
+# - moe_experts=0 explicit, moe_shared/moe_topk/moe_dispatch omitted (defaults
+#   1/2/eager, all inert with no routed experts; validator refuses capacity
+#   dispatch without experts).
+[model]
+layers = 18
+d_model = 1536
+n_heads = 24
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 6144
+vocab = 32768
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+lowbit_backward = "dw"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 0
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+loop_form = "residual"
+loop_spectral = 0.0
+loop_no_skip = false
+activation_store = "bf16"
+
+[data]
+train = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin"
+heldout = "/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin"
+tokenizer = "tokenizer32k.json"
+dtype = "uint16"
+
+[train]
+tokens = 9830400
+batch = 1
+pack_docs = 4
+lr = 5e-6
+warmup = 0.02
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/first600m_smoke"
+eval_batches = 8
+eval_every = 200
+ckpt_every = 600
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.995
+bytes_per_token = 3.63578
+grad_checkpoint = true
+cuda_graph = true
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 0.0

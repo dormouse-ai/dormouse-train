@@ -111,6 +111,24 @@ def _batch(seed: int, config: ModelConfig = SMALL) -> tuple[torch.Tensor, torch.
     return ids, (ids + 1) % config.vocab
 
 
+def _poison_gradients(model: DormouseModel) -> None:
+    """Patch `model.loss`: value unchanged (finite), one parameter's gradient is inf.
+
+    The added term is `sqrt(s - s.detach())` for a parameter sum `s`: exactly zero
+    in the forward, but its derivative at zero is infinite, so backward writes an
+    infinite gradient for that parameter while the loss stays finite. The patch
+    must be in place before capture: a replay runs the recorded kernels, so
+    removing the patch afterwards would not un-poison a replay.
+    """
+    first = next(model.parameters())
+    original = model.loss
+
+    def patched(*args: object, **kwargs: object) -> torch.Tensor:
+        return original(*args, **kwargs) + torch.sqrt(first.sum() - first.sum().detach())
+
+    model.loss = patched  # type: ignore[method-assign]
+
+
 def test_a_zero_learning_rate_becomes_the_floor() -> None:
     """The warmup's first step asks for 0; AdamW's captured form divides by the rate."""
     assert _rate(0.0) == FLOOR > 0.0
@@ -148,8 +166,8 @@ def _parity(config: ModelConfig, steps: int) -> None:
         want = train_step(eager_model, eager_optimizer, x.to(DEVICE), y.to(DEVICE), clip=1.0)
         got = graph.step(x, y, lr=LR)
         assert got.tokens == want.tokens
-        assert got.loss == pytest.approx(want.loss, abs=1e-6)
-        assert got.grad_norm == pytest.approx(want.grad_norm, abs=1e-6)
+        assert float(got.loss) == pytest.approx(float(want.loss), abs=1e-6)
+        assert float(got.grad_norm) == pytest.approx(float(want.grad_norm), abs=1e-6)
 
     for (name, eager), (other, simulated) in zip(
         eager_model.named_parameters(), graph_model.named_parameters(), strict=True
@@ -192,20 +210,20 @@ def test_a_captured_replay_rebuilds_the_four_bit_pack_for_each_batch() -> None:
             x, y = _batch(seed, config)
             want = train_step(eager_model, eager_optimizer, x.to(DEVICE), y.to(DEVICE), clip=1.0)
             got = graph.step(x, y, lr=LR)
-            assert got.loss == pytest.approx(want.loss, abs=1e-5), (
+            assert float(got.loss) == pytest.approx(float(want.loss), abs=1e-5), (
                 f"replay on batch {seed} did not recompute its pack"
             )
-            losses.append(got.loss)
+            losses.append(float(got.loss))
         assert len(set(round(value, 6) for value in losses)) == 3
 
         #: Zero every learned scale after capture. A `scale_b` table rebuilt inside the
         #: graph reads the new value; a table frozen at capture does not move.
-        before = graph.step(*_batch(34, config), lr=LR).loss
+        before = float(graph.step(*_batch(34, config), lr=LR).loss)
         with torch.no_grad():
             for name, parameter in graph_model.named_parameters():
                 if name.endswith(("scale", "scale_u", "scale_v")):
                     parameter.zero_()
-        after = graph.step(*_batch(34, config), lr=LR).loss
+        after = float(graph.step(*_batch(34, config), lr=LR).loss)
         assert abs(after - before) > 1e-2, "the fp4 weight scale is frozen in the graph"
     finally:
         lowbit_mm.set_mode("off")
@@ -224,6 +242,65 @@ def test_the_captured_step_matches_the_eager_step() -> None:
 def test_the_captured_step_matches_eager_on_kda_gqa_with_two_loop_passes() -> None:
     """The final architecture: KDA+GQA slots and the loop's extra pass in the graph."""
     _parity(HYBRID, 2)
+
+
+@needs_cuda
+@pytest.mark.gpu
+def test_a_finite_loss_with_a_non_finite_gradient_counts_as_a_bad_graph_step() -> None:
+    """Finite loss + infinite gradient: the graph counts the step bad, as eager does.
+
+    Eager's `bad_steps` is loss-OR-any-gradient non-finite; the captured body used
+    to count the loss only, so a finite-loss/infinite-gradient step was scrubbed
+    to zero by the mask but never reported. The poisoned graph step must report
+    `bad_steps`/boundary delta 1, move the weights exactly as the poisoned eager
+    twin does (decay on zero gradients), and the unpoisoned control must report 0.
+    """
+    x, y = _batch(12, SMALL)
+    graph_model, graph_optimizer = _pair(11, SMALL)
+    _poison_gradients(graph_model)
+    graph = GraphStep(
+        graph_model,
+        graph_optimizer,
+        batch=BATCH,
+        seq_len=SMALL.seq_len,
+        clip=1.0,
+        device=DEVICE,
+    )
+    eager_model, eager_optimizer = _pair(11, SMALL)
+    _poison_gradients(eager_model)
+    before = [p.detach().clone() for p in graph_model.parameters()]
+
+    got = graph.step(x, y, lr=LR)
+    want = train_step(eager_model, eager_optimizer, x.to(DEVICE), y.to(DEVICE), clip=1.0)
+    assert math.isfinite(float(got.loss))
+    assert float(got.loss) == pytest.approx(float(want.loss), abs=1e-6)
+    assert int(want.bad_steps) == 1
+    assert int(got.bad_steps) == 1
+    loss_at_boundary, _norm_at_boundary, nan_delta = graph.boundary_values()
+    assert math.isfinite(loss_at_boundary)
+    assert nan_delta == 1
+    assert graph.boundary_values()[2] == 0  # the delta is reported once, not per read
+    for parameter, prior, eager in zip(
+        graph_model.parameters(), before, eager_model.parameters(), strict=True
+    ):
+        torch.testing.assert_close(parameter, eager.detach(), atol=1e-6, rtol=1e-5)
+        #: Zero gradients and zero moments: AdamW only decays, `p *= (1 - lr * wd)`.
+        torch.testing.assert_close(parameter, prior * (1.0 - LR * 0.1), rtol=1e-5, atol=1e-8)
+
+    control_model, control_optimizer = _pair(11, SMALL)
+    control = GraphStep(
+        control_model,
+        control_optimizer,
+        batch=BATCH,
+        seq_len=SMALL.seq_len,
+        clip=1.0,
+        device=DEVICE,
+    )
+    clean = control.step(x, y, lr=LR)
+    assert math.isfinite(float(clean.loss))
+    assert float(clean.loss) == pytest.approx(float(got.loss), abs=1e-6)
+    assert int(clean.bad_steps) == 0
+    assert control.boundary_values()[2] == 0
 
 
 @needs_cuda
@@ -254,8 +331,8 @@ def test_the_body_only_graph_steps_eagerly_and_reports_both_counters() -> None:
         want = train_step(eager_model, eager_optimizer, x.to(DEVICE), y.to(DEVICE), clip=1.0)
         got = graph.step(x, y, lr=LR)
         assert got.tokens == want.tokens
-        assert got.loss == pytest.approx(want.loss, abs=1e-6)
-        assert got.grad_norm == pytest.approx(want.grad_norm, abs=1e-6)
+        assert float(got.loss) == pytest.approx(float(want.loss), abs=1e-6)
+        assert float(got.grad_norm) == pytest.approx(float(want.grad_norm), abs=1e-6)
 
     for name, eager in eager_model.named_parameters():
         simulated = dict(graph_model.named_parameters())[name]
@@ -340,7 +417,7 @@ def test_a_zero_learning_rate_step_is_a_no_op_not_a_nan() -> None:
     result = graph.step(x, y, lr=0.0)
     train_step(eager_model, eager_optimizer, x.to(DEVICE), y.to(DEVICE), clip=1.0)
 
-    assert math.isfinite(result.loss)
+    assert math.isfinite(float(result.loss))
     for start, (name, now), (_, other) in zip(
         before, graph_model.named_parameters(), eager_model.named_parameters(), strict=True
     ):
@@ -504,7 +581,11 @@ def test_a_graph_step_reports_gradient_checkpointing_and_the_loop(tmp_path: Path
     Without the reports the trainer raises `MissingReport` after the first replay.
     """
     config = _tiny_config(tmp_path, HYBRID)
-    config = dataclasses.replace(config, train=dataclasses.replace(config.train, cuda_graph=True))
+    #: eval_every=1 makes every step a boundary, so every step record carries
+    #: its loss (production cadence reports loss at boundaries only).
+    config = dataclasses.replace(
+        config, train=dataclasses.replace(config.train, cuda_graph=True, eval_every=1)
+    )
 
     Trainer(config, steps=2, device="cuda").run()
 
@@ -526,8 +607,12 @@ def test_a_resumed_graph_run_keeps_the_trajectory(tmp_path: Path) -> None:
     flat = dataclasses.replace(HYBRID, loop_bias_start=0.0, loop_bias_end=0.0)
     full = _tiny_config(tmp_path, flat, out=tmp_path / "full", ckpt_every=2)
     split = _tiny_config(tmp_path, flat, out=tmp_path / "split", ckpt_every=2)
-    full = dataclasses.replace(full, train=dataclasses.replace(full.train, cuda_graph=True))
-    split = dataclasses.replace(split, train=dataclasses.replace(split.train, cuda_graph=True))
+    full = dataclasses.replace(
+        full, train=dataclasses.replace(full.train, cuda_graph=True, eval_every=1)
+    )
+    split = dataclasses.replace(
+        split, train=dataclasses.replace(split.train, cuda_graph=True, eval_every=1)
+    )
 
     Trainer(full, steps=4, device="cuda").run()
     Trainer(split, steps=2, device="cuda").run()
@@ -568,10 +653,10 @@ def test_the_captured_step_matches_eager_with_the_key_store() -> None:
     want = train_step(eager_model, eager_optimizer, x.to(DEVICE), y.to(DEVICE), clip=1.0)
     got = graph.step(x, y, lr=LR)
 
-    assert got.loss == pytest.approx(want.loss, abs=1e-5)
+    assert float(got.loss) == pytest.approx(float(want.loss), abs=1e-5)
     #: Two identical eager runs differ by ~1e-5 in the norm on a shared card: the
     #: backward's bf16 reductions are not bit-stable, so the tolerance is the floor.
-    assert got.grad_norm == pytest.approx(want.grad_norm, abs=1e-4)
+    assert float(got.grad_norm) == pytest.approx(float(want.grad_norm), abs=1e-4)
     eager_store = eager_model.keystore
     graph_store = graph_model.keystore
     assert eager_store is not None and graph_store is not None

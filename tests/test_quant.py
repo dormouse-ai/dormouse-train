@@ -366,6 +366,36 @@ def test_native_ternarize_carries_the_bit_width() -> None:
     assert not any(name.endswith("scale_u") for name, _ in model.named_parameters())
 
 
+def test_hi_precision_first_block_factors_are_four_bit_the_rest_ternary() -> None:
+    """`hi_precision_blocks=1` reads block 0 at four bits, factors included.
+
+    The global config declares the ternary width (`factor_bits=2`) for the blocks past
+    the first; block 0's Linears swap to INT4, so its `FactorLinear`s must read at 4
+    too, or the widest block would carry the narrowest factors. The width is the
+    `NativeFactorLinear.bits` attribute the read branches on.
+    """
+    torch.manual_seed(14)
+    model = DormouseModel(dataclasses.replace(TERNARY, hi_precision_blocks=1))
+    first, rest = model.blocks
+    for projection in (first.mlp.gate, first.mlp.up, first.mlp.down):
+        assert type(projection) is NativeFactorLinear
+        assert projection.bits == 4
+        assert not hasattr(projection, "scale_u"), "a four-bit factor carries no ternary scale"
+    assert isinstance(first.attn.q_proj, lowbit.NativeInt4Linear)
+    for projection in (rest.mlp.gate, rest.mlp.up, rest.mlp.down):
+        assert type(projection) is NativeFactorLinear
+        assert projection.bits == 2
+        assert hasattr(projection, "scale_u")
+
+
+def test_global_int4_body_reads_every_factor_at_four_bits() -> None:
+    torch.manual_seed(15)
+    model = DormouseModel(dataclasses.replace(TERNARY, weight_qat="int4_native", factor_bits=4))
+    factors = [module for module in model.modules() if isinstance(module, FactorLinear)]
+    assert len(factors) == TERNARY.layers * 3
+    assert all(factor.bits == 4 for factor in factors)
+
+
 def test_an_unknown_factor_width_is_refused() -> None:
     with pytest.raises(LoudError, match="factor bits"):
         NativeFactorLinear(8, 6, 4, std=0.02, bits=3)

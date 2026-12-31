@@ -1,0 +1,58 @@
+{
+ "config": "configs/passsig_p0.toml",
+ "ckpt": "runs/passsig/p0/ckpt_step3000.pt",
+ "weights": "average",
+ "passes": 8,
+ "rows": [
+  {
+   "pass": 1,
+   "ce": 5.943853,
+   "move": null,
+   "cos": null
+  },
+  {
+   "pass": 2,
+   "ce": 5.907876,
+   "move": 0.169348463416,
+   "cos": 0.99447
+  },
+  {
+   "pass": 3,
+   "ce": 5.903657,
+   "move": 0.042575486004,
+   "cos": 0.999664
+  },
+  {
+   "pass": 4,
+   "ce": 5.900254,
+   "move": 0.034260712564,
+   "cos": 0.999801
+  },
+  {
+   "pass": 5,
+   "ce": 5.89746,
+   "move": 0.03338349238,
+   "cos": 0.999822
+  },
+  {
+   "pass": 6,
+   "ce": 5.895201,
+   "move": 0.03253660351,
+   "cos": 0.999841
+  },
+  {
+   "pass": 7,
+   "ce": 5.893414,
+   "move": 0.03172076121,
+   "cos": 0.999857
+  },
+  {
+   "pass": 8,
+   "ce": 5.892047,
+   "move": 0.030933996662,
+   "cos": 0.999871
+  }
+ ],
+ "signal": null,
+ "first_fixed_pass": null
+}

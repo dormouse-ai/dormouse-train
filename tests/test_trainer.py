@@ -18,7 +18,9 @@ from dormouse_train.data.sft import SFTBin
 from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.optim import ADAMW_BETAS, build_optimizer
+from dormouse_train.train import trainer
 from dormouse_train.train.checkpoint import load, save
+from dormouse_train.train.gate import BaseGate
 from dormouse_train.train.trainer import Trainer, _graph_optimizer
 
 MODEL = ModelConfig(
@@ -260,6 +262,25 @@ def test_a_resume_restores_the_gradient_clip(tmp_path: Path) -> None:
     assert step_losses(split) == pytest.approx(step_losses(full), abs=1e-6)
 
 
+def test_eval_journal_reports_the_clip_window(tmp_path: Path) -> None:
+    """Eval (and end) rows carry the per-row clip window; step rows stay sync-free."""
+    config = tiny_config(tmp_path, steps=2)
+    config = dataclasses.replace(config, train=dataclasses.replace(config.train, param_clip=1e-6))
+    Trainer(config, steps=2, device="cpu").run()
+
+    evals = [r for r in records(config) if r["kind"] == "eval"]
+    assert evals and evals[-1]["param_clip_window_steps"] == 1
+    last = evals[-1]
+    assert 0.0 < float(last["param_clip_frac"]) <= 1.0  # type: ignore[arg-type]
+    assert last["param_clip_top8"]  # every row clipped on the tight second step
+    groups = last["param_clip_groups"]
+    assert isinstance(groups, dict)
+    assert sum(groups.values()) >= sum(row[2] for row in last["param_clip_top8"])  # type: ignore[union-attr]
+    end = next(r for r in records(config) if r["kind"] == "end")
+    assert end["param_clip_top8"] == last["param_clip_top8"]
+    assert end["param_clip_groups"] == last["param_clip_groups"]
+
+
 def test_a_resume_refuses_a_checkpoint_without_clip_state(tmp_path: Path) -> None:
     """An older checkpoint has no ceilings; resuming it silently restarts the cap."""
     config = tiny_config(tmp_path, steps=2)
@@ -467,3 +488,41 @@ def test_a_resume_refuses_a_rebuilt_corpus(tmp_path: Path) -> None:
     assert config.data.train.stat().st_size == before + 2
     with pytest.raises(LoudError, match="resume would read a different token stream"):
         Trainer(config, steps=3, device="cpu", resume=True).run()
+
+
+def test_a_depth_sampled_step_gates_at_the_full_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate scores the same depth eval does, not the step's random draw.
+
+    The gate block ran before eval reset `loop_passes`, so a step that drew one pass
+    measured the base at one pass while the eval reported the full budget. Two
+    different functions under one `gate_every`.
+    """
+    config = tiny_config(tmp_path, steps=2)
+    config = dataclasses.replace(
+        config,
+        model=dataclasses.replace(
+            config.model, loop_passes=2, loop_depth_sampling=True, loop_depth_min=1
+        ),
+        data=dataclasses.replace(config.data, base_heldout=config.data.heldout),
+        train=dataclasses.replace(config.train, gate_every=1),
+    )
+    depths: list[int] = []
+
+    class RecordingGate(BaseGate):
+        """A real gate shape whose measurement records the pass count it saw."""
+
+        def measure(self) -> float:
+            return 1.0
+
+        def check(self, step: int, journal: object) -> float:
+            depths.append(int(self.model.loop_passes))
+            return 1.0
+
+    #: Force every draw to one pass: the buggy order only shows on a non-maximum draw.
+    monkeypatch.setattr(torch, "randint", lambda *args, **kwargs: torch.tensor([1]))
+    monkeypatch.setattr(trainer, "BaseGate", RecordingGate)
+    Trainer(config, steps=2, device="cpu").run()
+
+    assert depths == [2, 2]

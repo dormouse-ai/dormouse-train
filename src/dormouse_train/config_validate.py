@@ -102,6 +102,16 @@ def validate(config: Config) -> None:
             f"model.lowbit_backward={model.lowbit_backward!r} is not off/dx/dw/both: a "
             "backward with no kernel would run the dense product under a four-bit name"
         )
+    if train.cuda_graph and model.lowbit_backward in ("dx", "both"):
+        raise LoudError(
+            f"cuda_graph cannot capture lowbit_backward={model.lowbit_backward!r}: the fp4 "
+            "dx backward segfaults cuGraphLaunch on replay at production shapes (12 layers, "
+            ">=3584 tokens/step, grad checkpointing on); dw-only and dense backward capture "
+            "clean. The crash moves with pool layout changes and no kernel fault reproduces "
+            "under compute-sanitizer, so it is refused rather than captured",
+            "set lowbit_backward='dw' or 'off' with cuda_graph, or run dx/both eager "
+            "(cuda_graph=false)",
+        )
     if model.activation_store not in ("bf16", "fp8", "fp4"):
         raise ValueError(f"model.activation_store={model.activation_store!r} is not bf16/fp8/fp4")
     if train.param_clip < 0.0:
@@ -173,6 +183,23 @@ def validate(config: Config) -> None:
     if model.tape_read_mode not in ("add", "unit", "learned", "clip"):
         raise ValueError(
             f"model.tape_read_mode={model.tape_read_mode!r} is not one of add, unit, learned, clip"
+        )
+    if model.tape_address_mode not in ("shift", "content"):
+        raise ValueError(
+            f"model.tape_address_mode={model.tape_address_mode!r} is not one of "
+            "shift, content: a typo here would silently train the stock per-position tape"
+        )
+    if model.tape_address_mode == "content" and not model.tape_cells:
+        raise ValueError(
+            "model.tape_address_mode='content' needs model.tape_cells > 0: with no "
+            "tape there is no shared bank to address, so the flag would be inert"
+        )
+    if model.tape_address_mode == "content" and model.tape_cells < model.seq_len:
+        raise ValueError(
+            f"model.tape_cells={model.tape_cells} < model.seq_len={model.seq_len} with "
+            "tape_address_mode='content': positions past the last cell would clamp "
+            "into it and be readable by earlier queries, so the content read would "
+            "see the future; set tape_cells >= seq_len"
         )
     if model.scratch_cells:
         if model.scratch_cells < 2:
@@ -252,6 +279,40 @@ def validate(config: Config) -> None:
             f"model.keystore_bits={model.keystore_bits} is not 0, 2, 4 or 8: the store "
             "is measured at those widths, not at a width no experiment reads"
         )
+    if model.keystore_search not in ("exact", "ivf"):
+        raise ValueError(
+            f"model.keystore_search={model.keystore_search!r} is not 'exact' or 'ivf': "
+            "the store reads by full scan or by k-means IVF, nothing else is wired"
+        )
+    if model.keystore_search == "ivf":
+        if not model.keystore_bits:
+            raise ValueError(
+                "model.keystore_search='ivf' needs model.keystore_bits > 0: there is "
+                "no store to search, so the flag would silently train the exact scan"
+            )
+        if model.keystore_ivf_clusters < 1:
+            raise ValueError(
+                f"model.keystore_ivf_clusters={model.keystore_ivf_clusters} builds no "
+                "centroid to probe; ivf needs at least one cluster"
+            )
+        if model.keystore_ivf_probes < 1:
+            raise ValueError(
+                f"model.keystore_ivf_probes={model.keystore_ivf_probes} probes no "
+                "centroid; ivf needs at least one probe"
+            )
+        if model.keystore_ivf_probes > model.keystore_ivf_clusters:
+            raise ValueError(
+                f"model.keystore_ivf_probes={model.keystore_ivf_probes} exceeds "
+                f"model.keystore_ivf_clusters={model.keystore_ivf_clusters}: a probe "
+                "budget larger than the centroid count probes every cell, which is "
+                "the exact scan at IVF cost; lower the probes or raise the clusters"
+            )
+        if train.cuda_graph:
+            raise ValueError(
+                "model.keystore_search='ivf' does not run train.cuda_graph: the index "
+                "is built lazily from the written keys inside the read, and a captured "
+                "replay cannot build it; use the exact search or eager steps"
+            )
     if model.keystore_bits:
         refused = [
             name
@@ -624,15 +685,17 @@ def validate(config: Config) -> None:
                 "beside ternary ones; every block is already four-bit",
                 "set hi_precision_blocks=0",
             )
-        if model.ffn_tsct_rank and model.factor_bits != 4:
+        if model.factor_bits != 4:
             #: The factor pair is a `FactorLinear`, which `native_int4ize` does not reach;
-            #: it reads at `factor_bits`. A two-bit pair would train a width the four-bit
-            #: file anchor never charges, so the two keys have to agree.
+            #: the int4 arm reads it at four bits by construction. A two-bit declaration
+            #: would train a width the four-bit file anchor never charges (and, at
+            #: `ffn_tsct_rank=0`, declares a width nothing reads), so the keys have to
+            #: agree. `hi_precision_blocks` is exempt: it widens only the first blocks
+            #: beside a ternary body whose `factor_bits` still prices the rest.
             raise LoudError(
-                f"model.factor_bits={model.factor_bits} with weight_qat=int4_native and "
-                f"ffn_tsct_rank={model.ffn_tsct_rank}",
+                f"model.factor_bits={model.factor_bits} with weight_qat=int4_native",
                 "the four-bit body reads its FFN factor pair at four bits; set "
-                "factor_bits=4, or train the pair with weight_qat=ternary_native",
+                "factor_bits=4, or train with weight_qat=ternary_native",
             )
     if model.weight_bits_schedule:
         #: Parse first: every grammar refusal (a width that rises, a tail under 5%, a last
@@ -981,6 +1044,27 @@ def validate(config: Config) -> None:
         raise ValueError(
             f"model.vision_tokens={model.vision_tokens} with vision=false; set vision=true or 0"
         )
+    if model.vision_encoder:
+        if model.vision or model.vision_tokens:
+            raise ValueError(
+                "model.vision_encoder cannot run with the placeholder projector; "
+                "run one vision interface"
+            )
+        if not 0 <= model.vision_marker < model.vocab:
+            raise ValueError(
+                f"model.vision_marker must be in [0, vocab), got {model.vision_marker}; "
+                "the production 64k plan reserves 65526"
+            )
+        if model.vision_patch <= 0 or model.vision_image_size % model.vision_patch:
+            raise ValueError(
+                f"model.vision_patch {model.vision_patch} does not tile "
+                f"model.vision_image_size {model.vision_image_size}"
+            )
+    elif model.vision_marker != -1:
+        raise ValueError(
+            f"model.vision_marker={model.vision_marker} with vision_encoder=false; "
+            "set vision_encoder=true or vision_marker=-1"
+        )
     if model.slot_bits:
         if model.slot_bits < 2 or model.slot_bits % 2:
             raise ValueError(
@@ -1011,6 +1095,53 @@ def validate(config: Config) -> None:
         raise ValueError(f"model.c_lat must be in [0, d_model], got {model.c_lat}")
     if model.kda_chunk < 1:
         raise ValueError(f"model.kda_chunk must be > 0, got {model.kda_chunk}")
+    if model.step_jepa_weight < 0.0:
+        raise ValueError(
+            f"model.step_jepa_weight={model.step_jepa_weight} would reward a bad "
+            "next-segment prediction; use 0.0 to turn the objective off"
+        )
+    if (
+        model.step_jepa_var_weight < 0.0
+        or model.step_jepa_cov_weight < 0.0
+        or model.step_jepa_contrast_weight < 0.0
+    ):
+        raise ValueError(
+            "model.step_jepa_var_weight/step_jepa_cov_weight/step_jepa_contrast_weight "
+            "must be >= 0: a negative anti-collapse/contrastive weight rewards "
+            "collapsing latents or repelling the true next segment"
+        )
+    if model.step_jepa_weight > 0.0 and model.patch_size > 1:
+        raise ValueError(
+            "model.step_jepa_weight > 0 with patch_size > 1: the patcher hands "
+            "vectors, not token rows, so there are no turn segments to encode"
+        )
+    if model.step_jepa_weight > 0.0:
+        #: Mirrors the loss gate in `model_loss.loss`: the JEPA piece only fires
+        #: with an SFT mask (`mask is not None`), outside `cuda_graph` capture
+        #: (`segment_loss` synchronises to the host per row), and with no scan
+        #: pass slicing (`pass_width is None`). Configured on without those, the
+        #: head would be built and the counter never fire: refuse at load.
+        refused = [
+            name
+            for name, on in (
+                ("data.kind != 'sft' (no SFT mask)", data.kind != "sft"),
+                ("train.cuda_graph", train.cuda_graph),
+                ("model.loop_scan", model.loop_scan),
+            )
+            if on
+        ]
+        if refused:
+            raise ValueError(
+                f"model.step_jepa_weight={model.step_jepa_weight} > 0 does not run "
+                f"with {', '.join(refused)}: the JEPA loss needs an SFT mask, no "
+                "cuda_graph capture and no scan pass slices, so it could never "
+                "fire; set step_jepa_weight = 0 or drop the named setting"
+            )
+    if model.step_jepa_weight > 0.0 and model.sleep_chunks > 1:
+        raise ValueError(
+            "model.step_jepa_weight > 0 with sleep_chunks > 1: the sleep path "
+            "scores chunk by chunk and never holds the whole turn hidden stream"
+        )
     if "kda" in kinds and model.seq_len % model.kda_chunk:
         raise ValueError(
             f"model.seq_len={model.seq_len} does not tile model.kda_chunk="

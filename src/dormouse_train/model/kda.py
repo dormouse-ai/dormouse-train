@@ -244,23 +244,33 @@ class KDA(LatentProjections):
         x: torch.Tensor,
         counters: Counters | None = None,
         state0: torch.Tensor | None = None,
+        packed_hist: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """`x [batch, seq, d_model]` → the attention write, same shape."""
-        return self.run(x, counters, state0)[0]
+        return self.run(x, counters, state0, packed_hist)[0]
 
     def run(
         self,
         x: torch.Tensor,
         counters: Counters | None = None,
         state0: torch.Tensor | None = None,
+        packed_hist: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the write and the final recurrent state `S_T` of every head.
 
         The state is returned, not hidden, because "the state does not grow with the
         window" is a property of this tensor and nothing else. `state0` is the
         carried `S` of the previous chunk (offline recurrence); `None` is the
-        literal zero state of a fresh window.
+        literal zero state of a fresh window. `packed_hist` is the last
+        `conv_width - 1` packed `q|k|v` rows before `x`: with a carried state the
+        short conv at the seam must read them instead of the zero pad a fresh
+        window starts with, exactly as the single-token step carries them.
         """
+        if packed_hist is not None and state0 is None:
+            raise LoudError(
+                "a packed conv history with no carried state S_0",
+                "pass state0 with packed_hist, or pass neither for a fresh window",
+            )
         batch, seq, _ = x.shape
         if seq % self.chunk:
             raise LoudError(
@@ -269,7 +279,7 @@ class KDA(LatentProjections):
                 f"pad the window to a multiple of {self.chunk}, or build KDA with a "
                 "chunk that divides it",
             )
-        q, k, v, alpha, beta = self._project(x)
+        q, k, v, alpha, beta = self._project(x, packed_hist)
         #: The clamp already happened inside `_project`; the flag is read only where
         #: no device sync can sit inside a capture.
         capturing = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
@@ -333,7 +343,7 @@ class KDA(LatentProjections):
 
     # -------------------------------------------------------------- internals
     def _project(
-        self, x: torch.Tensor
+        self, x: torch.Tensor, packed_hist: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """`x` → `q, k, v [b, s, h, d]`, `alpha [b, s, h, d]`, `beta [b, s, h]`.
 
@@ -342,7 +352,23 @@ class KDA(LatentProjections):
         """
         batch, seq, _ = x.shape
         packed = self.project(x).transpose(1, 2)
-        packed = self.activation(self.conv(packed)[..., :seq]).transpose(1, 2)
+        if packed_hist is None:
+            packed = self.activation(self.conv(packed)[..., :seq]).transpose(1, 2)
+        else:
+            width = self.conv.kernel_size[0]
+            if packed_hist.shape != (batch, width - 1, self.packed):
+                raise LoudError(
+                    f"packed history {tuple(packed_hist.shape)} cannot feed this conv",
+                    f"the history is the last {width - 1} packed rows [batch, {width - 1}, "
+                    f"{self.packed}] of the previous chunk",
+                )
+            buf = torch.cat((packed_hist.transpose(1, 2), packed), dim=2)
+            #: The module's own left pad still sits before the history; chunk row `t`
+            #: is conv output `width - 1 + t`, whose window is exactly the history
+            #: rows it causally reads plus the chunk rows up to `t`.
+            packed = self.activation(self.conv(buf)[..., width - 1 : width - 1 + seq]).transpose(
+                1, 2
+            )
         q, k, v = self.split(packed)
         q = nn.functional.normalize(q, dim=-1, eps=1e-6)
         k = nn.functional.normalize(k, dim=-1, eps=1e-6)

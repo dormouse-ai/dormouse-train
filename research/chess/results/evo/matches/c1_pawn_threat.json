@@ -1,0 +1,35 @@
+{
+  "id": "c1_pawn_threat",
+  "binary": "bin/evo/c1_pawn_threat",
+  "batches": [
+    {
+      "batch": 0,
+      "seed": 20261225,
+      "w": 36,
+      "d": 122,
+      "l": 42,
+      "games": 200,
+      "wall_s": 406.6,
+      "concurrency": 3,
+      "rc": 0
+    },
+    {
+      "batch": 1,
+      "seed": 20262234,
+      "w": 42,
+      "d": 125,
+      "l": 33,
+      "games": 200,
+      "wall_s": 382.6,
+      "concurrency": 3,
+      "rc": 0
+    }
+  ],
+  "W": 78,
+  "D": 247,
+  "L": 75,
+  "games": 400,
+  "elo": 2.6058157511977584,
+  "ci95": 21.05758622656384,
+  "llr": -0.20721388651181033
+}

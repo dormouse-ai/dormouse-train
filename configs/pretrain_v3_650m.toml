@@ -1,0 +1,81 @@
+# Full 650M pretrain on Corpus v3 (hard mix), AttnRes P1.
+# Shape and model arm are configs/lr2e5/attnres_2e5n.toml (Phase 0, 650M AttnRes P1:
+# meta-count DormouseModel(...).parameters() = 659,547,023, i.e. plain 649,638,543
+# plus 9,908,480 AttnRes parameters; train600m_run.toml proved cuda_graph=true on
+# this 650M stack and attnres_2e5n ran 4,000 steps with it).
+#
+# Data: data-corpus-v3/train.interleaved.bin
+#   tokens 550,026,489 (uint16, 1,100,052,978 B)
+#   sha256 3aeeabbcbe015c2b156e005b7e0ecae4977b6dc1ce7205428dd4b6f2061a1e83
+#   built by tools/build_pretrain_v3_stream.py, seed 7, 1024-token blocks
+#   weights: web 15, rus 6, math_openmath 19, math_openr1 9, math_finemath 5,
+#            code 16, wiki 12, cosmopedia 10, chat 4, agent 4 (sum 100)
+#   manifest train.interleaved.bin.json: sum shares 1.0, max |achieved-target| 1.9e-5
+# Eval: data-eval-contract/heldout.bin (131,136 tokens, 64 windows; eval_batches 16
+#   uses windows 0..15 = 32,784 tokens; bytes_per_token 4.589769 is read from its
+#   manifest, so BPB uses the held-out split's own denominator).
+# Steps: 67,142 x 8,192 tokens/step (batch 1 x seq_len 2048 x pack_docs 4) =
+#   550,027,264 token budget. Corpus holds 550,026,489, i.e. 775 tokens short of the
+#   rounded-up step grid; windows are sampled with replacement from the 550M stream,
+#   so 67,142 steps is one full epoch.
+# EMA weight_average = 0.0: Phase 0 650M OOM'd when the averaged copy was resident;
+#   checkpoint save keeps one copy and no extra average state.
+# Checkpoint: one rolling ckpt.pt (~2.6 GB file, atomic save peaks ~5.2 GB) every
+#   1000 steps (~15 min at 9.1k tok/s). Disk currently cannot hold that: blocker.
+[model]
+layers = 15
+d_model = 1280
+n_heads = 20
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 5120
+vocab = 32773
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+attnres = true
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+activation_store = "bf16"
+
+[data]
+train = "/home/sehaxe/dormouse2/train/data-corpus-v3/train.interleaved.bin"
+heldout = "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin"
+tokenizer = "/home/sehaxe/dormouse2/train/tokenizer32k_special.json"
+dtype = "uint16"
+
+[train]
+tokens = 550027264
+batch = 1
+pack_docs = 4
+lr = 2e-5
+warmup = 0.02
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "/home/sehaxe/dormouse2/train/runs/pretrain_v3_650m"
+eval_batches = 16
+eval_every = 500
+ckpt_every = 1000
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.0
+bytes_per_token = 3.750708939038025
+grad_checkpoint = true
+cuda_graph = true
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 220

@@ -65,7 +65,6 @@ python assignment, so replay k does not accumulate into replay k-1.
 from __future__ import annotations
 
 import contextlib
-import math
 from typing import Any
 
 import torch
@@ -162,6 +161,16 @@ def _refuse(model: DormouseModel) -> None:
             "the window cascade reads its mean entropy on the host and picks the pass "
             "count from it; a replay cannot branch on a device value",
         )
+    if config.lowbit_backward in ("dx", "both"):
+        raise LoudError(
+            f"cuda_graph cannot capture lowbit_backward={config.lowbit_backward!r}: the fp4 "
+            "dx backward segfaults cuGraphLaunch on replay at production shapes (12 layers, "
+            ">=3584 tokens/step, grad checkpointing on); dw-only and dense backward capture "
+            "clean. The crash moves with pool layout changes and no kernel fault reproduces "
+            "under compute-sanitizer, so it is refused rather than captured",
+            "set lowbit_backward='dw' or 'off' with cuda_graph, or run dx/both eager "
+            "(cuda_graph=false)",
+        )
 
 
 class GraphStep:
@@ -249,6 +258,11 @@ class GraphStep:
         #: Python that increments them, so this is what each replay is credited with.
         self.lowbit_per_replay: dict[str, int] = {}
         self.lowbit_totals: dict[str, int] = {}
+        #: Cumulative bad-step count (loss or any gradient non-finite),
+        #: incremented on device inside the captured body; the host reads the
+        #: delta only at an eval boundary (`boundary_values`), which is what
+        #: reports `nan_guard`.
+        self._nan_reported = 0
         #: Capture-entry buffer identities, held for this GraphStep's lifetime (see
         #: `_capture`): the graph's exec reads the allocations live at capture entry,
         #: and a module that rebinds a buffer in its forward drops them right after.
@@ -279,6 +293,8 @@ class GraphStep:
         self.y = torch.zeros(self.batch, self.seq_len, dtype=torch.int64, device=self.device)
         self.loss = torch.zeros((), device=self.device)
         self.norm = torch.zeros((), device=self.device)
+        self._bad = torch.zeros((), dtype=torch.int64, device=self.device)
+        self._nan_steps = torch.zeros((), dtype=torch.int64, device=self.device)
         self.graph = torch.cuda.CUDAGraph()
         self._capture()
 
@@ -322,6 +338,14 @@ class GraphStep:
         #: slip through as a zero update.
         for grad in grads:
             finite = finite * torch.isfinite(grad).all().to(loss.dtype)
+        #: Bad-step count, exactly the eager contract: the loss is non-finite
+        #: OR any gradient is non-finite, i.e. the folded mask above is zero.
+        #: Decided here, before the scrub, and kept on device in `_bad` so a
+        #: replay never reads the host; `_nan_steps` accumulates it for the
+        #: boundary read that reports `nan_guard`.
+        bad = (finite == 0).to(torch.int64)
+        self._bad.copy_(bad)
+        self._nan_steps.add_(bad)
         for grad in grads:
             torch.nan_to_num_(grad, nan=0.0, posinf=0.0, neginf=0.0)
             grad.mul_(finite)
@@ -420,6 +444,11 @@ class GraphStep:
                 for value in state.values():
                     if isinstance(value, torch.Tensor):
                         value.zero_()
+        #: The warmup bodies incremented the on-device bad-loss counter; the
+        #: capture is undone, so the counter starts at zero with the run.
+        self._nan_steps.zero_()
+        self._bad.zero_()
+        self._nan_reported = 0
         #: The capture's transients are dead, and the graph's private pool is not the
         #: ordinary allocator's to reuse. Returning the cached segments here is what makes
         #: the first eager 8-bit step (3.2 GiB of int8 moments) fit beside the pool.
@@ -442,9 +471,22 @@ class GraphStep:
         assert self.lr_tensor is not None
         self.lr_tensor.fill_(_rate(lr))
 
-    def _last_loss(self) -> float:
-        """The loss of the last replay, read from the static output buffer."""
-        return float(self.loss)
+    def boundary_values(self) -> tuple[float, float, int]:
+        """`(loss, grad_norm, nan_delta)` of the last replay: ONE host read.
+
+        This is the only place the captured step's scalars reach the host.
+        The caller runs it at an eval boundary (every `eval_every` steps),
+        counts `nan_delta` into `nan_guard`, and must run it before the
+        graph is deleted or replayed again, because `loss`/`norm` are the
+        static buffers the next replay overwrites.
+        """
+        values = torch.stack(
+            [self.loss.double(), self.norm.double(), self._nan_steps.double()]
+        ).tolist()
+        cumulative = round(float(values[2]))
+        delta = cumulative - self._nan_reported
+        self._nan_reported = cumulative
+        return float(values[0]), float(values[1]), delta
 
     def step(
         self,
@@ -503,8 +545,9 @@ class GraphStep:
                             ),
                         )
             counters.count("nan_check")
-            if not math.isfinite(self._last_loss()):
-                counters.count("nan_guard")
+            #: `nan_guard` is NOT counted here: the bad-step total lives on
+            #: device (`_nan_steps`) and the trainer reports its delta at
+            #: the next eval boundary via `boundary_values`.
             if self.ste_per_replay:
                 counters.count("ternary_ste_bwd", self.ste_per_replay)
             if self.param_clip is not None:
@@ -521,8 +564,12 @@ class GraphStep:
                 self.lowbit_totals[key] = self.lowbit_totals.get(key, 0) + value
             if fused.available():
                 counters.count(fused.kernel_counter() or fused.EAGER_COUNTER)
+        #: The static buffers themselves, no host read: the next replay
+        #: overwrites them, so a caller that needs the values past this
+        #: step reads them through `boundary_values` at a boundary first.
         return StepResult(
-            loss=float(self.loss),
-            grad_norm=float(self.norm),
+            loss=self.loss.detach(),
+            grad_norm=self.norm.detach(),
             tokens=self.tokens,
+            bad_steps=self._bad.detach(),
         )

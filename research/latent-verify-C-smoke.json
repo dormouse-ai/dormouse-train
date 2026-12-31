@@ -1,0 +1,107 @@
+{
+ "arm": "C",
+ "seed": 0,
+ "overall_pass": false,
+ "invariants": {
+  "std": {
+   "pass": false,
+   "value": {
+    "d3": {
+     "median_std": 0.46556127071380615,
+     "frac_below_0.05": 0.0
+    },
+    "d6": {
+     "median_std": 0.43201497197151184,
+     "frac_below_0.05": 0.0
+    }
+   },
+   "band": "median dim std >=0.50 and <=5% dims <0.05 at d3,d6"
+  },
+  "rank": {
+   "pass": false,
+   "value": {
+    "d3": 7.745062351226807,
+    "d6": 6.775569438934326
+   },
+   "band": "participation ratio >=16 of 64 dims at d3,d6"
+  },
+  "movement": {
+   "pass": false,
+   "value": {
+    "d3": 0.03580813109874725,
+    "d6": 0.02269304357469082
+   },
+   "band": "mean consecutive-step cosine distance in [0.10,1.50] (FAIL <0.05 frozen)"
+  },
+  "input_determination": {
+   "pass": true,
+   "value": {
+    "diff_dist": 2.437347173690796,
+    "same_input_perturbed_dist": 0.018922753632068634,
+    "relative_diff": 0.9922363322565104
+   },
+   "band": "diff>1.0 AND same<diff AND relative diff>=0.3"
+  },
+  "grad_h1": {
+   "pass": false,
+   "value": {
+    "grad_first_median": 2.018916347878985e-06,
+    "grad_last_median": 2.023652314164792e-06,
+    "ratio_first_last": 0.9976596936871729
+   },
+   "band": "grad_h1>=1e-3 AND pass1/pass_last ratio>=1e-3"
+  },
+  "norm_ratio": {
+   "pass": true,
+   "value": {
+    "latent_norm_d6_over_d1": 1.1296180486679077
+   },
+   "band": "ratio <3.0"
+  },
+  "state_carriage_probe": {
+   "pass": false,
+   "value": {
+    "d3": 0.06266666948795319,
+    "d6": 0.029333332553505898,
+    "chance": 0.015625
+   },
+   "band": "value probe >=50% d3 AND >=3x chance d6"
+  },
+  "shuffle_zero_ablation": {
+   "pass": false,
+   "value": {
+    "intact": 0.0390625,
+    "shuffled": 0.0390625,
+    "zeroed": 0.0390625,
+    "chance": 0.015625
+   },
+   "band": "shuffled within 5pts of chance AND zeroed drops >=20pts vs intact"
+  },
+  "counters": {
+   "pass": false,
+   "value": {
+    "latent_forward_passes": 800,
+    "teacher": {
+     "first50": 4.112876296043396,
+     "final50": 3.8003141832351686
+    },
+    "student": {
+     "first50": 4.186039972305298,
+     "final50": 4.057426099777222
+    },
+    "total": {
+     "first50": 8.340336589813232,
+     "final50": 7.921966485977173
+    },
+    "kd": {
+     "first50": 0.04142032064497471,
+     "final50": 0.06422617353498936
+    }
+   },
+   "band": "all counters present/positive, final50<first50 (kd required arm C)"
+  }
+ },
+ "accuracy_intact_d3": null,
+ "note": "accuracy unread (null) unless overall_pass; quote checker path with any table",
+ "seeds_arg": "0"
+}

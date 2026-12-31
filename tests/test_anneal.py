@@ -99,6 +99,24 @@ def test_a_schedule_with_a_factor_pair_is_refused(tmp_path: Path) -> None:
         )
 
 
+def test_a_schedule_with_an_moe_factor_pair_is_refused(tmp_path: Path) -> None:
+    """The schedule refusal keys on the config rank, not on the dense FFN: an MoE with a
+    ranking builds the same unannealed factor pairs in every expert, shared included."""
+    model = {
+        "weight_bits_schedule": '"4:0.8,3:0.9,2:1.0"',
+        "moe_experts": 4,
+        "moe_topk": 2,
+    }
+    with pytest.raises(LoudError, match="factor pair"):
+        load_config(
+            write_config(tmp_path, weight_qat="ternary_native", ffn_tsct_rank=16, model=model)
+        )
+    #: The dense MoE control loads: the refusal targets the rank, not the routing.
+    config = load_config(write_config(tmp_path, weight_qat="ternary_native", model=model))
+    assert config.model.moe_experts == 4
+    assert config.model.ffn_tsct_rank == 0
+
+
 def test_a_schedule_with_cuda_graph_is_refused(tmp_path: Path) -> None:
     model = {"weight_bits_schedule": '"4:0.8,3:0.9,2:1.0"'}
     with pytest.raises(LoudError, match="cuda_graph"):

@@ -1,0 +1,1756 @@
+.....ss................................................................. [  5%]
+.............................................................F........sF [ 10%]
+F.F.................................................sssssss..s..s...F.FF [ 15%]
+FFFFFFFFFF..F..FFFF..................................................... [ 21%]
+........................................................................ [ 26%]
+........................................................................ [ 31%]
+.....................................................................FFF [ 37%]
+............................F.......................................F... [ 42%]
+....................sss...................s.ssss.s.FF.FFFFFF............ [ 47%]
+........................................................................ [ 53%]
+.................F..........................s........................... [ 58%]
+..............sss.......F.......................................ssss.... [ 63%]
+............................................F..F..................ssssss [ 68%]
+s......................FFFFFFFFF........................................ [ 74%]
+........................................................................ [ 79%]
+........................................................................ [ 84%]
+........................................................................ [ 90%]
+F.......................s............................................F.F [ 95%]
+.F...................FFFFF...................................            [100%]
+=================================== FAILURES ===================================
+____________________ test_a_vocabulary_mismatch_is_refused _____________________
+
+tmp_path = PosixPath('/tmp/pytest-of-sehaxe/pytest-17/test_a_vocabulary_mismatch_is_0')
+
+    def test_a_vocabulary_mismatch_is_refused(tmp_path) -> None:
+        import dataclasses
+    
+        from dormouse_train.config_load import load_config
+        from dormouse_train.train.resume import _changed_config
+    
+>       config = load_config("configs/train138m.toml")
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_checkpoint.py:704: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_____________________ test_the_old_sft_corpus_is_known_bad _____________________
+
+tmp_path = PosixPath('/tmp/pytest-of-sehaxe/pytest-17/test_the_old_sft_corpus_is_kno0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f62fdeceac0>
+capsys = <_pytest.capture.CaptureFixture object at 0x7f62fdfa30b0>
+
+    def test_the_old_sft_corpus_is_known_bad(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A manifest that claims more tokens than the file holds must fail the doctor.
+    
+        The v2 corpus was rebuilt with a correct held-out manifest, so the fixture writes the
+        old shape: 100M claimed for a 1M-token file.
+        """
+        tokenizer = wordlevel(tmp_path / "tokenizer.json")
+        stream_path = tmp_path / "heldout.bin"
+        (np.arange(1000, dtype=np.uint16)).tofile(stream_path)
+        stream_path.with_suffix(".bin.json").write_text('{"tokens": 1000000, "bytes_per_token": 4.0}')
+        monkeypatch.setattr(cli, "load_config", cli.load_config)
+>       config = cli.load_config(Path("configs/train_100m_sft_v2.toml"))
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_cli_doctor.py:182: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-sft-v2/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-sft-v2/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+__________________ test_a_pretrain_config_reads_the_token_bin __________________
+
+    def test_a_pretrain_config_reads_the_token_bin() -> None:
+>       config = load_config(Path("configs/train_100m_loop2.toml"))
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_cli_eval.py:30: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_________________ test_an_sft_config_reads_the_mask_aware_bin __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f62fdecd470>
+
+    def test_an_sft_config_reads_the_mask_aware_bin(monkeypatch) -> None:
+>       config = load_config(Path("configs/train_100m_loop2.toml"))
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_cli_eval.py:74: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_______ test_every_unbudgeted_config_is_refused_for_the_recorded_reason ________
+
+    def test_every_unbudgeted_config_is_refused_for_the_recorded_reason() -> None:
+        for name, reason in UNBUDGETED.items():
+            path = ROOT / "configs" / name
+            assert path.exists(), name
+>           with pytest.raises(LoudError, match=reason):
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: Regex pattern did not match.
+E             Expected regex: 'the int4 block arm was moved to sandbox'
+E             Actual message: "cuda_graph needs moe_dispatch='capacity', got 'eager'. Escape: the eager MoE gathers each expert's exact rows with nonzero, so a captured graph freezes one routing shape; use capacity dispatch or turn the graph off"
+
+tests/test_config_budget.py:135: AssertionError
+________ test_a_shipped_config_points_at_data_that_exists[chat_v3.toml] ________
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/chat_v3.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: chat_v3.toml names data that is not on this machine: train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/train.bin; heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/heldout.bin
+E       assert not ['train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3...39a53e/data-token-hard15-v3/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15-v3/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+________ test_a_shipped_config_points_at_data_that_exists[cont_v1.toml] ________
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/cont_v1.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: cont_v1.toml names data that is not on this machine: train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/cont_v1/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/cont_v1/train.bin; heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin
+E       assert not ['train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/cont_v1/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/cont_...28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+______ test_a_shipped_config_points_at_data_that_exists[keystore_k0.toml] ______
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/keystore_k0.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: keystore_k0.toml names data that is not on this machine: train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin; heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin
+E       assert not ['train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339...28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+______ test_a_shipped_config_points_at_data_that_exists[keystore_k1.toml] ______
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/keystore_k1.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: keystore_k1.toml names data that is not on this machine: train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin; heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin
+E       assert not ['train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339...28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+______ test_a_shipped_config_points_at_data_that_exists[masterpiece.toml] ______
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/masterpiece.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: masterpiece.toml names data that is not on this machine: train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin; heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin
+E       assert not ['train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339...28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+______ test_a_shipped_config_points_at_data_that_exists[production.toml] _______
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/production.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: production.toml names data that is not on this machine: train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin; heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin
+E       assert not ['train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339...28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+_______ test_a_shipped_config_points_at_data_that_exists[sft_agent.toml] _______
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/sft_agent.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: sft_agent.toml names data that is not on this machine: train=data-agentic/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic/train.bin; heldout=data-agentic/heldout.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic/heldout.bin
+E       assert not ['train=data-agentic/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic/train.bin', 'heldout=data-agentic/heldout.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+____ test_a_shipped_config_points_at_data_that_exists[sft_agent_clean.toml] ____
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/sft_agent_clean.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: sft_agent_clean.toml names data that is not on this machine: train=data-agentic-clean/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-clean/train.bin; heldout=data-agentic-clean/heldout.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-clean/heldout.bin; tokenizer=data-agentic-clean/tokenizer32k.json -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-clean/tokenizer32k.json
+E       assert not ['train=data-agentic-clean/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-clean/train.bin', 'heldout=da...izer=data-agentic-clean/tokenizer32k.json -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-clean/tokenizer32k.json']
+
+tests/test_config_budget.py:172: AssertionError
+_____ test_a_shipped_config_points_at_data_that_exists[sft_agent_v2.toml] ______
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/sft_agent_v2.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: sft_agent_v2.toml names data that is not on this machine: train=data-agentic-special/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-special/train.bin; heldout=data-agentic-special/heldout.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-special/heldout.bin; replay=data-pretrain-bound/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-pretrain-bound/train.bin; base_heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin
+E       assert not ['train=data-agentic-special/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-special/train.bin', 'heldou...28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+___ test_a_shipped_config_points_at_data_that_exists[sft_agent_v2_full.toml] ___
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/sft_agent_v2_full.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: sft_agent_v2_full.toml names data that is not on this machine: train=data-agentic-special/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-special/train.bin; heldout=data-agentic-special/heldout.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-special/heldout.bin; replay=data-pretrain-bound/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-pretrain-bound/train.bin; base_heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin
+E       assert not ['train=data-agentic-special/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-special/train.bin', 'heldou...28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+_ test_a_shipped_config_points_at_data_that_exists[sft_agent_v2_lastblock.toml] _
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/sft_agent_v2_lastblock.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: sft_agent_v2_lastblock.toml names data that is not on this machine: train=data-agentic-special/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-special/train.bin; heldout=data-agentic-special/heldout.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-special/heldout.bin; replay=data-pretrain-bound/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-pretrain-bound/train.bin; base_heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin
+E       assert not ['train=data-agentic-special/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-agentic-special/train.bin', 'heldou...28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+_______ test_a_shipped_config_points_at_data_that_exists[sft_chat.toml] ________
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/sft_chat.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: sft_chat.toml names data that is not on this machine: train=data-chat/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-chat/train.bin; heldout=data-chat/heldout.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-chat/heldout.bin; replay=data-pretrain-bound/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-pretrain-bound/train.bin; base_heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin
+E       assert not ['train=data-chat/train.bin -> /home/sehaxe/dormouse2/wt-v4-oracle/data-chat/train.bin', 'heldout=data-chat/heldout.bi...28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+_______ test_a_shipped_config_points_at_data_that_exists[train138m.toml] _______
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/train138m.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: train138m.toml names data that is not on this machine: train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin; heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin
+E       assert not ['train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339...28de3339a53e/data-token-hard15/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+____ test_a_shipped_config_points_at_data_that_exists[train_100m_gqa.toml] _____
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/train_100m_gqa.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: train_100m_gqa.toml names data that is not on this machine: train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin; heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin
+E       assert not ['train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de...a53e/dormouse-data-100m-v2/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+___ test_a_shipped_config_points_at_data_that_exists[train_100m_loop2.toml] ____
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/train_100m_loop2.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: train_100m_loop2.toml names data that is not on this machine: train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin; heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin
+E       assert not ['train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de...a53e/dormouse-data-100m-v2/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+___ test_a_shipped_config_points_at_data_that_exists[train_100m_sft_v2.toml] ___
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/train_100m_sft_v2.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: train_100m_sft_v2.toml names data that is not on this machine: train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-sft-v2/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-sft-v2/train.bin; heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-sft-v2/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-sft-v2/heldout.bin
+E       assert not ['train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-sft-v2/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/d...2-45b4-b45f-28de3339a53e/data-sft-v2/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-sft-v2/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+___ test_a_shipped_config_points_at_data_that_exists[train_fp4_rank256.toml] ___
+
+path = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/train_fp4_rank256.toml')
+
+    @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
+    def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
+        """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+        data = tomllib.loads(path.read_text())["data"]
+        absent = []
+        for key in PATH_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            target = Path(value)
+            target = target if target.is_absolute() else ROOT / target
+            if not target.is_file():
+                absent.append((f"{key}={value}", target))
+        if not absent:
+            return
+        drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+>       assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
+E       AssertionError: train_fp4_rank256.toml names data that is not on this machine: train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin; heldout=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin
+E       assert not ['train=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de...a53e/dormouse-data-100m-v2/heldout.bin -> /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/heldout.bin']
+
+tests/test_config_budget.py:172: AssertionError
+______________ test_train138m_builds_the_measured_parameter_count ______________
+
+    def test_train138m_builds_the_measured_parameter_count() -> None:
+>       assert _measured() == MEASURED
+               ^^^^^^^^^^^
+
+tests/test_declared_params.py:36: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_declared_params.py:32: in _measured
+    return sum(p.numel() for p in DormouseModel(load_config(CONFIG).model).parameters())
+                                                ^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_____________ test_metrics_fixture_quotes_the_same_parameter_count _____________
+
+    def test_metrics_fixture_quotes_the_same_parameter_count() -> None:
+        """The checked-in copy cannot skip in CI; a stale number fails here."""
+>       assert _declared(FIXTURE) == _measured()
+                                     ^^^^^^^^^^^
+
+tests/test_declared_params.py:48: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_declared_params.py:32: in _measured
+    return sum(p.numel() for p in DormouseModel(load_config(CONFIG).model).parameters())
+                                                ^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+______________ test_metrics_json_quotes_the_same_parameter_count _______________
+
+    def test_metrics_json_quotes_the_same_parameter_count() -> None:
+        """When the site checkout exists, the live deck reaches `parameters` must also agree.
+    
+        The old test skipped here in CI, which is exactly where the number went stale
+        unnoticed; the fixture above now runs unconditionally.
+        """
+        if not METRICS.exists():
+            pytest.skip(f"site checkout is absent at {METRICS}")
+>       assert _declared(METRICS) == _measured()
+                                     ^^^^^^^^^^^
+
+tests/test_declared_params.py:59: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_declared_params.py:32: in _measured
+    return sum(p.numel() for p in DormouseModel(load_config(CONFIG).model).parameters())
+                                                ^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+___________________ test_delta_experts_parse_from_the_config ___________________
+
+tmp_path = PosixPath('/tmp/pytest-of-sehaxe/pytest-17/test_delta_experts_parse_from_0')
+
+    def test_delta_experts_parse_from_the_config(tmp_path) -> None:
+        """A key that is not parsed is a config that silently does nothing."""
+        from dormouse_train.config_load import load_config
+    
+        text = Path("configs/production.toml").read_text(encoding="utf-8")
+        text = text.replace('out = "runs/defaults"', f'out = "{tmp_path}/run"')
+        target = tmp_path / "c.toml"
+        target.write_text(text, encoding="utf-8")
+>       config = load_config(target)
+                 ^^^^^^^^^^^^^^^^^^^
+
+tests/test_delta.py:91: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+__________________ test_the_8bit_arm_matches_the_adamw_recipe __________________
+
+    def test_the_8bit_arm_matches_the_adamw_recipe() -> None:
+        """The arm only measures quantisation if betas and decay match adamw exactly."""
+        from dormouse_train.config_load import load_config
+        from dormouse_train.model.model import DormouseModel
+        from dormouse_train.optim.eightbit import build_8bit
+        from dormouse_train.optim.muon import ADAMW_BETAS
+    
+>       config = load_config("configs/production.toml")
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_eightbit.py:13: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_____________________ test_every_pattern_matches_something _____________________
+
+    def test_every_pattern_matches_something() -> None:
+>       model, _opt, _clip, _avg, _engine = Trainer(_small("all"), steps=1, device="cpu").build(1)
+                                                    ^^^^^^^^^^^^^
+
+tests/test_freeze.py:38: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_freeze.py:18: in _small
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+________ test_the_format_slice_trains_the_tied_head_and_the_final_norm _________
+
+    def test_the_format_slice_trains_the_tied_head_and_the_final_norm() -> None:
+        """The output head is the tied table; a frozen table freezes the head.
+    
+        `format` used to match `blocks.0.norm1` and `attn.head_norm` across every block
+        while matching neither `embed.a` nor the final `norm.weight`, so the run trained
+        the wrong slice and the head could not learn a new output preference.
+        """
+>       trainer = Trainer(_small("format"), steps=1, device="cpu")
+                          ^^^^^^^^^^^^^^^^
+
+tests/test_freeze.py:52: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_freeze.py:18: in _small
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+___________ test_the_optimizer_owns_no_frozen_parameter[adamw-head] ____________
+
+optimizer = 'adamw', slice_name = 'head'
+
+    @pytest.mark.parametrize(
+        ("optimizer", "slice_name"),
+        [("adamw", "head"), ("adamw8bit", "head"), ("muon", "last_block")],
+    )
+    def test_the_optimizer_owns_no_frozen_parameter(optimizer: str, slice_name: str) -> None:
+        """Every arm, not only the one that happened to be tested.
+    
+        The muon arm needs at least one matrix in the live set and refuses with a named error
+        when the slice holds none, which is the correct behaviour and the reason it is paired
+        with the wider slice here.
+        """
+>       base = _small(slice_name)
+               ^^^^^^^^^^^^^^^^^^
+
+tests/test_freeze.py:93: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_freeze.py:18: in _small
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_________ test_the_optimizer_owns_no_frozen_parameter[adamw8bit-head] __________
+
+optimizer = 'adamw8bit', slice_name = 'head'
+
+    @pytest.mark.parametrize(
+        ("optimizer", "slice_name"),
+        [("adamw", "head"), ("adamw8bit", "head"), ("muon", "last_block")],
+    )
+    def test_the_optimizer_owns_no_frozen_parameter(optimizer: str, slice_name: str) -> None:
+        """Every arm, not only the one that happened to be tested.
+    
+        The muon arm needs at least one matrix in the live set and refuses with a named error
+        when the slice holds none, which is the correct behaviour and the reason it is paired
+        with the wider slice here.
+        """
+>       base = _small(slice_name)
+               ^^^^^^^^^^^^^^^^^^
+
+tests/test_freeze.py:93: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_freeze.py:18: in _small
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_________ test_the_optimizer_owns_no_frozen_parameter[muon-last_block] _________
+
+optimizer = 'muon', slice_name = 'last_block'
+
+    @pytest.mark.parametrize(
+        ("optimizer", "slice_name"),
+        [("adamw", "head"), ("adamw8bit", "head"), ("muon", "last_block")],
+    )
+    def test_the_optimizer_owns_no_frozen_parameter(optimizer: str, slice_name: str) -> None:
+        """Every arm, not only the one that happened to be tested.
+    
+        The muon arm needs at least one matrix in the live set and refuses with a named error
+        when the slice holds none, which is the correct behaviour and the reason it is paired
+        with the wider slice here.
+        """
+>       base = _small(slice_name)
+               ^^^^^^^^^^^^^^^^^^
+
+tests/test_freeze.py:93: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_freeze.py:18: in _small
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_________________ test_frozen_weights_do_not_move_after_a_step _________________
+
+    def test_frozen_weights_do_not_move_after_a_step() -> None:
+>       trainer = Trainer(_small("head"), steps=2, device="cpu")
+                          ^^^^^^^^^^^^^^
+
+tests/test_freeze.py:105: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_freeze.py:18: in _small
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+________ test_a_format_step_moves_the_tied_head_and_not_the_frozen_body ________
+
+    def test_a_format_step_moves_the_tied_head_and_not_the_frozen_body() -> None:
+        """The table is the output head: if it is frozen, no output preference can move."""
+        from dormouse_train.train.step import train_step
+    
+>       trainer = Trainer(_small("format"), steps=1, device="cpu")
+                          ^^^^^^^^^^^^^^^^
+
+tests/test_freeze.py:122: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_freeze.py:18: in _small
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+____________________ test_a_frozen_run_reports_both_counts _____________________
+
+    def test_a_frozen_run_reports_both_counts() -> None:
+>       trainer = Trainer(_small("head"), steps=1, device="cpu")
+                          ^^^^^^^^^^^^^^
+
+tests/test_freeze.py:140: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_freeze.py:18: in _small
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_____________________ test_no_hand_written_parameter_count _____________________
+
+    def test_no_hand_written_parameter_count() -> None:
+        """A new comma-grouped count in a config or a research note fails until sourced."""
+        for literal, source in KNOWN_MEASURED.items():
+            path = ROOT / source
+            assert path.exists(), f"{literal}: source {source} does not exist"
+>           assert literal in path.read_text(encoding="utf-8"), f"{literal} is not in {source}"
+E           AssertionError: 191,351,308 is not in configs/train138m.toml
+E           assert '191,351,308' in '# 191M measured: the size the calendar can actually train. The file name keeps the\n# old 138M label, which was a han...3.63578\ngrad_checkpoint = true\ncuda_graph = true\nshadow_dtype = "bf16"\noptimizer = "adamw8bit"\nmax_file_mb = 90\n'
+E            +  where '# 191M measured: the size the calendar can actually train. The file name keeps the\n# old 138M label, which was a han...3.63578\ngrad_checkpoint = true\ncuda_graph = true\nshadow_dtype = "bf16"\noptimizer = "adamw8bit"\nmax_file_mb = 90\n' = read_text(encoding='utf-8')
+E            +    where read_text = PosixPath('/home/sehaxe/dormouse2/wt-v4-oracle/configs/train138m.toml').read_text
+
+tests/test_invariants.py:177: AssertionError
+_____________ test_construction_chooses_the_configured_arithmetic ______________
+
+    def test_construction_chooses_the_configured_arithmetic() -> None:
+        """A model must mean the same function wherever it is built.
+    
+        The mode is a process global that only the trainer set, so every evaluation and every
+        server ran the dense branch while the journal recorded the quantised one: one
+        checkpoint scored one point zero six bits per byte through `dorm eval` and zero point
+        nine seven in its own journal, a fifth of a nat apart.
+        """
+        import dataclasses
+    
+        from dormouse_train.config_load import load_config
+        from dormouse_train.model import lowbit_mm
+        from dormouse_train.model.model import DormouseModel
+    
+>       config = load_config("configs/train138m.toml")
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_lowbit_scale_floor.py:110: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+______________ test_config_refuses_negative_and_orphan_expert_ffn ______________
+
+    def test_config_refuses_negative_and_orphan_expert_ffn() -> None:
+>       base = load_config(REPO / "configs" / "train138m.toml")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_moe_split.py:158: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+___________________ test_shipped_moe_config_regression_total ___________________
+
+    def test_shipped_moe_config_regression_total() -> None:
+        """`configs/train138m.toml` (E1 k1) meta total recorded before the split."""
+>       shipped = load_config(REPO / "configs" / "train138m.toml").model
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_moe_split.py:209: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+__________ test_the_production_config_names_every_measured_mechanism ___________
+
+    def test_the_production_config_names_every_measured_mechanism() -> None:
+>       config = load_config(PRODUCTION)
+                 ^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_production_defaults.py:59: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+__________ test_the_built_model_has_ternary_weights_and_the_pure_norm __________
+
+    def test_the_built_model_has_ternary_weights_and_the_pure_norm() -> None:
+>       _config, _trainer, model, _clip, _average = _built()
+                                                    ^^^^^^^^
+
+tests/test_production_defaults.py:74: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_production_defaults.py:40: in _built
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+__________ test_the_built_model_requests_the_full_loop_four_bit_store __________
+
+    def test_the_built_model_requests_the_full_loop_four_bit_store() -> None:
+        """The mechanism, not the recipe.
+    
+        Production runs one residual pass, so a whole-loop segment is not requested there and
+        asserting that it is would encode a recipe the measurements retired. The mechanism must
+        still switch on when a multi-pass loop asks for it, which is what this builds.
+        """
+>       config, _trainer, model, _clip, _average = _built()
+                                                   ^^^^^^^^
+
+tests/test_production_defaults.py:94: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_production_defaults.py:40: in _built
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_________________ test_the_trainer_built_a_cap_and_an_average __________________
+
+    def test_the_trainer_built_a_cap_and_an_average() -> None:
+>       _config, trainer, _model, clip, average = _built()
+                                                  ^^^^^^^^
+
+tests/test_production_defaults.py:107: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_production_defaults.py:40: in _built
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_____________ test_the_ternary_code_is_built_once_and_then_reused ______________
+
+    def test_the_ternary_code_is_built_once_and_then_reused() -> None:
+>       _config, _trainer, model, _clip, _average = _built()
+                                                    ^^^^^^^^
+
+tests/test_production_defaults.py:115: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_production_defaults.py:40: in _built
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+________________ test_the_four_bit_segment_reports_its_counter _________________
+
+    def test_the_four_bit_segment_reports_its_counter() -> None:
+        """A multi-pass loop must report the four-bit segment counter.
+    
+        Production is one residual pass, so the whole-loop segment is not requested there;
+        the counter belongs to the mechanism, and the mechanism needs a loop that has more
+        than one pass to segment.
+        """
+>       config, _trainer, _model, _clip, _average = _built()
+                                                    ^^^^^^^^
+
+tests/test_production_defaults.py:133: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_production_defaults.py:40: in _built
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_____________________ test_the_gradient_cap_clips_a_spike ______________________
+
+    def test_the_gradient_cap_clips_a_spike() -> None:
+>       _config, _trainer, model, clip, _average = _built()
+                                                   ^^^^^^^^
+
+tests/test_production_defaults.py:151: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_production_defaults.py:40: in _built
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+________________ test_the_weight_average_takes_a_step_and_moves ________________
+
+    def test_the_weight_average_takes_a_step_and_moves() -> None:
+>       _config, _trainer, model, _clip, average = _built()
+                                                   ^^^^^^^^
+
+tests/test_production_defaults.py:165: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_production_defaults.py:40: in _built
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_____________________ test_packing_changes_the_step_budget _____________________
+
+    def test_packing_changes_the_step_budget() -> None:
+>       config, _trainer, _model, _clip, _average = _built()
+                                                    ^^^^^^^^
+
+tests/test_production_defaults.py:180: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_production_defaults.py:40: in _built
+    config = load_config(PRODUCTION)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_______________________ test_production_param_count_meta _______________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f62f4f2b3f0>
+
+    def test_production_param_count_meta(monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.chdir(REPO_ROOT)  # load_config resolves the tokenizer from cwd
+>       full = load_config(REPO_ROOT / "configs" / "train138m.toml")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_v3_m4_stack.py:97: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_________________ test_both_eightbit_arms_receive_adamw_betas __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f631c8c1630>
+
+    def test_both_eightbit_arms_receive_adamw_betas(monkeypatch: pytest.MonkeyPatch) -> None:
+        """F2 method: fake bnb module captures kwargs; builtin pinned by default+builder."""
+        captured: dict[str, object] = {}
+    
+        class FakeAdamW8bit:
+            def __init__(self, params: object, **kwargs: object) -> None:
+                captured.update(kwargs)
+                self.params = params
+    
+        fake_opt = types.ModuleType("bitsandbytes.optim")
+        fake_opt.AdamW8bit = FakeAdamW8bit  # type: ignore[attr-defined]
+        fake_pkg = types.ModuleType("bitsandbytes")
+        monkeypatch.setitem(sys.modules, "bitsandbytes", fake_pkg)
+        monkeypatch.setitem(sys.modules, "bitsandbytes.optim", fake_opt)
+    
+        param = torch.nn.Parameter(torch.zeros(4))
+        assert _bnb([param], lr=1e-3) is not None
+        assert captured["betas"] == ADAMW_BETAS == (0.9, 0.999)
+    
+        from dormouse_train.config_load import load_config
+    
+>       config = load_config("configs/production.toml")
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_wave1b_m1.py:197: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+__________________ test_body_only_refuses_a_tensor_lr_at_load __________________
+
+    def test_body_only_refuses_a_tensor_lr_at_load() -> None:
+        """F8: tensor lr + body_only would sync in the eager 8-bit step; refuse early."""
+        model = _model()
+        optimizer = torch.optim.AdamW(model.parameters(), lr=torch.tensor(1e-3), capturable=True)
+>       with pytest.raises(LoudError, match="body_only needs a Python-float"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: Regex pattern did not match.
+E         Expected regex: 'body_only needs a Python-float'
+E         Actual message: 'cuda_graph body_only needs AdamW8Bit, got AdamW. Escape: use the 8-bit engine with body_only, or the captured optimizer step without it'
+
+tests/test_wave1b_m1.py:228: AssertionError
+_______________ test_body_only_refuses_a_tensor_lr_in_any_group ________________
+
+    def test_body_only_refuses_a_tensor_lr_in_any_group() -> None:
+        """F8 microfix: the float-lr refusal scans every group, not just group 0."""
+        model = _model()
+        params = list(model.parameters())
+        for first, second in [
+            (1e-3, torch.tensor(1e-3)),
+            (torch.tensor(1e-3), 1e-3),
+        ]:
+            optimizer = AdamW8Bit(
+                [{"params": params[:1], "lr": first}, {"params": params[1:], "lr": second}]
+            )
+>           with pytest.raises(LoudError, match="body_only needs a Python-float"):
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: Regex pattern did not match.
+E             Expected regex: 'body_only needs a Python-float'
+E             Actual message: 'cuda_graph needs a CUDA device, got cpu. Escape: turn train.cuda_graph off on CPU, or run on the card'
+
+tests/test_wave1b_m1.py:267: AssertionError
+___________ test_handler_missing_optional_becomes_loud[torch-torch] ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f631c8c2c80>
+missing = 'torch', root = 'torch'
+
+    @pytest.mark.parametrize(
+        ("missing", "root"),
+        [("torch", "torch"), ("torch.cuda", "torch"), ("fla", "fla"), ("triton", "triton")],
+    )
+    def test_handler_missing_optional_becomes_loud(monkeypatch, missing: str, root: str) -> None:
+        def raiser(_config):
+            raise ModuleNotFoundError(f"No module named {missing!r}", name=missing)
+    
+        monkeypatch.setattr(cli, "_doctor", raiser)
+        with pytest.raises(LoudError, match=rf"optional dependency {root} is required") as caught:
+>           cli.main(["doctor", "--config", "configs/train_100m_gqa.toml"])
+
+tests/test_wave1b_m8.py:78: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/cli.py:259: in main
+    return _dispatch(args)
+           ^^^^^^^^^^^^^^^
+src/dormouse_train/cli.py:214: in _dispatch
+    config = load_config(args.config)
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_________ test_handler_missing_optional_becomes_loud[torch.cuda-torch] _________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f62f4f04de0>
+missing = 'torch.cuda', root = 'torch'
+
+    @pytest.mark.parametrize(
+        ("missing", "root"),
+        [("torch", "torch"), ("torch.cuda", "torch"), ("fla", "fla"), ("triton", "triton")],
+    )
+    def test_handler_missing_optional_becomes_loud(monkeypatch, missing: str, root: str) -> None:
+        def raiser(_config):
+            raise ModuleNotFoundError(f"No module named {missing!r}", name=missing)
+    
+        monkeypatch.setattr(cli, "_doctor", raiser)
+        with pytest.raises(LoudError, match=rf"optional dependency {root} is required") as caught:
+>           cli.main(["doctor", "--config", "configs/train_100m_gqa.toml"])
+
+tests/test_wave1b_m8.py:78: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/cli.py:259: in main
+    return _dispatch(args)
+           ^^^^^^^^^^^^^^^
+src/dormouse_train/cli.py:214: in _dispatch
+    config = load_config(args.config)
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_____________ test_handler_missing_optional_becomes_loud[fla-fla] ______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f62f4f056a0>
+missing = 'fla', root = 'fla'
+
+    @pytest.mark.parametrize(
+        ("missing", "root"),
+        [("torch", "torch"), ("torch.cuda", "torch"), ("fla", "fla"), ("triton", "triton")],
+    )
+    def test_handler_missing_optional_becomes_loud(monkeypatch, missing: str, root: str) -> None:
+        def raiser(_config):
+            raise ModuleNotFoundError(f"No module named {missing!r}", name=missing)
+    
+        monkeypatch.setattr(cli, "_doctor", raiser)
+        with pytest.raises(LoudError, match=rf"optional dependency {root} is required") as caught:
+>           cli.main(["doctor", "--config", "configs/train_100m_gqa.toml"])
+
+tests/test_wave1b_m8.py:78: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/cli.py:259: in main
+    return _dispatch(args)
+           ^^^^^^^^^^^^^^^
+src/dormouse_train/cli.py:214: in _dispatch
+    config = load_config(args.config)
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+__________ test_handler_missing_optional_becomes_loud[triton-triton] ___________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f62f4fad550>
+missing = 'triton', root = 'triton'
+
+    @pytest.mark.parametrize(
+        ("missing", "root"),
+        [("torch", "torch"), ("torch.cuda", "torch"), ("fla", "fla"), ("triton", "triton")],
+    )
+    def test_handler_missing_optional_becomes_loud(monkeypatch, missing: str, root: str) -> None:
+        def raiser(_config):
+            raise ModuleNotFoundError(f"No module named {missing!r}", name=missing)
+    
+        monkeypatch.setattr(cli, "_doctor", raiser)
+        with pytest.raises(LoudError, match=rf"optional dependency {root} is required") as caught:
+>           cli.main(["doctor", "--config", "configs/train_100m_gqa.toml"])
+
+tests/test_wave1b_m8.py:78: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/cli.py:259: in main
+    return _dispatch(args)
+           ^^^^^^^^^^^^^^^
+src/dormouse_train/cli.py:214: in _dispatch
+    config = load_config(args.config)
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+_______________ test_handler_missing_non_optional_passes_through _______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f631c741b70>
+
+    def test_handler_missing_non_optional_passes_through(monkeypatch) -> None:
+        def raiser(_config):
+            raise ModuleNotFoundError("No module named 'os'", name="os")
+    
+        monkeypatch.setattr(cli, "_doctor", raiser)
+        with pytest.raises(ModuleNotFoundError, match="No module named 'os'"):
+>           cli.main(["doctor", "--config", "configs/train_100m_gqa.toml"])
+
+tests/test_wave1b_m8.py:88: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/dormouse_train/cli.py:259: in main
+    return _dispatch(args)
+           ^^^^^^^^^^^^^^^
+src/dormouse_train/cli.py:214: in _dispatch
+    config = load_config(args.config)
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+src/dormouse_train/config_load.py:144: in load_config
+    validate(config)
+src/dormouse_train/config_validate.py:359: in validate
+    _need(path.exists(), f"{label} does not exist: {path}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+ok = False
+message = 'data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin'
+
+    def _need(ok: bool, message: str) -> None:
+        """Refuse one value unless its predicate holds."""
+        if not ok:
+>           raise ValueError(message)
+E           ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin
+
+src/dormouse_train/config_validate.py:52: ValueError
+=============================== warnings summary ===============================
+tests/test_delta.py::test_delta_experts_route_and_balance
+  /home/sehaxe/dormouse2/wt-v4-oracle/tests/test_delta.py:24: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+  Consider using tensor.detach() first. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:820.)
+    assert float(correction.abs().sum()) > 0.0
+
+tests/test_kda.py::test_the_eager_forward_runs_under_bf16_autocast
+  /home/sehaxe/dormouse2/wt-v3/.venv/lib/python3.15/site-packages/torch/nn/functional.py:3012: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/layer_norm.cpp:350.)
+    return torch.rms_norm(input, normalized_shape, weight, eps)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_actstore.py:75: fused decode is a Triton kernel
+SKIPPED [1] tests/test_actstore.py:86: fused decode is a Triton kernel
+SKIPPED [1] tests/test_cli_doctor.py:160: external mix corpus is not checked out at /home/sehaxe/dormouse2/wt/arch-csa-hca
+SKIPPED [1] tests/test_config_budget.py:75: cont_v1.toml: ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/cont_v1/train.bin
+SKIPPED [1] tests/test_config_budget.py:75: sft_agent.toml: ValueError: data.train does not exist: data-agentic/train.bin
+SKIPPED [1] tests/test_config_budget.py:75: sft_agent_clean.toml: ValueError: data.train does not exist: data-agentic-clean/train.bin
+SKIPPED [1] tests/test_config_budget.py:75: sft_agent_v2.toml: ValueError: data.train does not exist: data-agentic-special/train.bin
+SKIPPED [1] tests/test_config_budget.py:75: sft_agent_v2_full.toml: ValueError: data.train does not exist: data-agentic-special/train.bin
+SKIPPED [1] tests/test_config_budget.py:75: sft_agent_v2_lastblock.toml: ValueError: data.train does not exist: data-agentic-special/train.bin
+SKIPPED [1] tests/test_config_budget.py:75: sft_chat.toml: ValueError: data.train does not exist: data-chat/train.bin
+SKIPPED [1] tests/test_config_budget.py:75: train138m.toml: ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/train.bin
+SKIPPED [1] tests/test_config_budget.py:75: train_fp4_rank256.toml: ValueError: data.train does not exist: /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/dormouse-data-100m-v2/train.bin
+SKIPPED [1] tests/test_eos.py:60: external mix corpus is not checked out at /home/sehaxe/dormouse2/wt/arch-csa-hca
+SKIPPED [1] tests/test_eos.py:71: external mix corpus is not checked out at /home/sehaxe/dormouse2/wt/arch-csa-hca
+SKIPPED [1] tests/test_eos.py:79: external mix corpus is not checked out at /home/sehaxe/dormouse2/wt/arch-csa-hca
+SKIPPED [1] tests/test_fp4_pair_pack.py:80: the fused quantiser is a CUDA kernel
+SKIPPED [1] tests/test_fp4_pair_pack.py:145: the fused quantiser is a CUDA kernel
+SKIPPED [1] tests/test_fp4_pair_pack.py:178: the fused quantiser is a CUDA kernel
+SKIPPED [1] tests/test_fp4_pair_pack.py:190: the fused quantiser is a CUDA kernel
+SKIPPED [1] tests/test_fp4_pair_pack.py:236: the fused quantiser is a CUDA kernel
+SKIPPED [1] tests/test_fp4_pair_pack.py:268: the fused quantiser is a CUDA kernel
+SKIPPED [1] tests/test_kda.py:462: runs/masterpiece/ckpt.pt is not present
+SKIPPED [1] tests/test_loss_gemm.py:113: Triton CE needs a GPU
+SKIPPED [1] tests/test_loss_gemm.py:135: Triton CE needs a GPU
+SKIPPED [1] tests/test_loss_gemm.py:152: Triton CE needs a GPU
+SKIPPED [2] tests/test_manifest.py:202: external mix corpus is not checked out at /home/sehaxe/dormouse2/wt/arch-csa-hca
+SKIPPED [1] tests/test_manifest.py:210: external mix corpus is not checked out at /home/sehaxe/dormouse2/wt/arch-csa-hca
+SKIPPED [1] tests/test_manifest.py:216: external mix corpus is not checked out at /home/sehaxe/dormouse2/wt/arch-csa-hca
+SKIPPED [1] tests/test_packed.py:47: packed read needs CUDA
+SKIPPED [1] tests/test_packed.py:60: packed read needs CUDA
+SKIPPED [1] tests/test_packed.py:73: packed read needs CUDA
+SKIPPED [1] tests/test_packed.py:83: packed read needs CUDA
+SKIPPED [1] tests/test_packed.py:98: packed read needs CUDA
+SKIPPED [1] tests/test_packed.py:115: packed read needs CUDA
+SKIPPED [1] tests/test_packed.py:130: packed read needs CUDA
+SKIPPED [1] tests/test_v3_m5_quant.py:218: CUDA parity only
+FAILED tests/test_checkpoint.py::test_a_vocabulary_mismatch_is_refused - Valu...
+FAILED tests/test_cli_doctor.py::test_the_old_sft_corpus_is_known_bad - Value...
+FAILED tests/test_cli_eval.py::test_a_pretrain_config_reads_the_token_bin - V...
+FAILED tests/test_cli_eval.py::test_an_sft_config_reads_the_mask_aware_bin - ...
+FAILED tests/test_config_budget.py::test_every_unbudgeted_config_is_refused_for_the_recorded_reason
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[chat_v3.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[cont_v1.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[keystore_k0.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[keystore_k1.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[masterpiece.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[production.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_agent.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_agent_clean.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_agent_v2.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_agent_v2_full.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_agent_v2_lastblock.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_chat.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[train138m.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[train_100m_gqa.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[train_100m_loop2.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[train_100m_sft_v2.toml]
+FAILED tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[train_fp4_rank256.toml]
+FAILED tests/test_declared_params.py::test_train138m_builds_the_measured_parameter_count
+FAILED tests/test_declared_params.py::test_metrics_fixture_quotes_the_same_parameter_count
+FAILED tests/test_declared_params.py::test_metrics_json_quotes_the_same_parameter_count
+FAILED tests/test_delta.py::test_delta_experts_parse_from_the_config - ValueE...
+FAILED tests/test_eightbit.py::test_the_8bit_arm_matches_the_adamw_recipe - V...
+FAILED tests/test_freeze.py::test_every_pattern_matches_something - ValueErro...
+FAILED tests/test_freeze.py::test_the_format_slice_trains_the_tied_head_and_the_final_norm
+FAILED tests/test_freeze.py::test_the_optimizer_owns_no_frozen_parameter[adamw-head]
+FAILED tests/test_freeze.py::test_the_optimizer_owns_no_frozen_parameter[adamw8bit-head]
+FAILED tests/test_freeze.py::test_the_optimizer_owns_no_frozen_parameter[muon-last_block]
+FAILED tests/test_freeze.py::test_frozen_weights_do_not_move_after_a_step - V...
+FAILED tests/test_freeze.py::test_a_format_step_moves_the_tied_head_and_not_the_frozen_body
+FAILED tests/test_freeze.py::test_a_frozen_run_reports_both_counts - ValueErr...
+FAILED tests/test_invariants.py::test_no_hand_written_parameter_count - Asser...
+FAILED tests/test_lowbit_scale_floor.py::test_construction_chooses_the_configured_arithmetic
+FAILED tests/test_moe_split.py::test_config_refuses_negative_and_orphan_expert_ffn
+FAILED tests/test_moe_split.py::test_shipped_moe_config_regression_total - Va...
+FAILED tests/test_production_defaults.py::test_the_production_config_names_every_measured_mechanism
+FAILED tests/test_production_defaults.py::test_the_built_model_has_ternary_weights_and_the_pure_norm
+FAILED tests/test_production_defaults.py::test_the_built_model_requests_the_full_loop_four_bit_store
+FAILED tests/test_production_defaults.py::test_the_trainer_built_a_cap_and_an_average
+FAILED tests/test_production_defaults.py::test_the_ternary_code_is_built_once_and_then_reused
+FAILED tests/test_production_defaults.py::test_the_four_bit_segment_reports_its_counter
+FAILED tests/test_production_defaults.py::test_the_gradient_cap_clips_a_spike
+FAILED tests/test_production_defaults.py::test_the_weight_average_takes_a_step_and_moves
+FAILED tests/test_production_defaults.py::test_packing_changes_the_step_budget
+FAILED tests/test_v3_m4_stack.py::test_production_param_count_meta - ValueErr...
+FAILED tests/test_wave1b_m1.py::test_both_eightbit_arms_receive_adamw_betas
+FAILED tests/test_wave1b_m1.py::test_body_only_refuses_a_tensor_lr_at_load - ...
+FAILED tests/test_wave1b_m1.py::test_body_only_refuses_a_tensor_lr_in_any_group
+FAILED tests/test_wave1b_m8.py::test_handler_missing_optional_becomes_loud[torch-torch]
+FAILED tests/test_wave1b_m8.py::test_handler_missing_optional_becomes_loud[torch.cuda-torch]
+FAILED tests/test_wave1b_m8.py::test_handler_missing_optional_becomes_loud[fla-fla]
+FAILED tests/test_wave1b_m8.py::test_handler_missing_optional_becomes_loud[triton-triton]
+FAILED tests/test_wave1b_m8.py::test_handler_missing_non_optional_passes_through
+57 failed, 1263 passed, 37 skipped, 30 deselected, 2 warnings in 158.81s (0:02:38)

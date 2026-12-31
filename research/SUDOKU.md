@@ -1,0 +1,17 @@
+# Sudoku constraint-propagation prototype (CPU, 8 threads)
+Why: exact rules + unique verifiable solutions; difficulty = givens + inference depth (singles -> pairs -> pointing/X-wing -> search). Loop passes map to propagation rounds, convergence = fixed point; unlike arithmetic chains this tests learning local propagation vs memorizing solutions.
+Format: cells row-major, digits 0=blank. Plain vocab13: BOS,puzzle81,SEP,answer81,EOS; loss on blank answer cells; scored 1-forward teacher-forced argmax, givens clamped. Loop vocab10: per pass input=current grid81, shared 4 blocks (d256, FF512, 4 heads) emit 81x10 logits (scratchpad=full current grid); train P in {1..16} (85% Geometric(.5), 15% Uniform), per-pass CE vs solution on blanks, oracle-filtered commit between passes; inference commit conf>=0.85, iterate <=32. Arm3 candidate-mask: NOT RUN (wall cap; arms 1-2 prioritized, not sacrificed).
+Generator: dig holes random order keeping C-solver uniqueness (count<=2, guide=known solution), snapshot at givens 44/40/38/37/34/30/27/24/23/22. Train 1561 digs (snap 27:1558, 24:842, 23:315, 22:60; T1 nonsingles rejects 10; pools T1 4673/T2 4683/T3 2400 -> kept 2400/tier); test 1017 digs -> 200/tier (T4 bottleneck). Gen wall 35.7s total, 0 timeouts; uniqueness+validity re-verified.
+Data: train 7200 puzzles (T1/T2/T3, 1561 distinct solutions), test 800 (200/tier T1-T4, 414 solutions), solution-hash overlap 0; NN given-pattern overlap mean 0.769 max 0.913. Singles-propagation baseline on test: T1 1.000, T2 0.930, T3 0.625, T4 0.500.
+Arms matched: plain 2.158M vs loop 2.135M params (1.1%); 120 steps x bs32 = 3840 examples/arm (0.53 epoch, symmetry augmentation), lr 2e-3 cosine. Train wall: plain 727s, loop 1389s (host load avg ~62 contention).
+| tier | plain exact/cell | loop P32 exact/cell |
+| T1 | 0.000 / 0.738 | 0.000 / 0.598 |
+| T2 | 0.000 / 0.685 | 0.000 / 0.516 |
+| T3 | 0.000 / 0.620 | 0.000 / 0.423 |
+| T4 | 0.000 / 0.598 | 0.000 / 0.387 |
+ALL cell: plain 0.660, loop 0.481. Violations/invalid (duplicate excess over 27 units): plain 53.9/63.6/74.2/77.7 (T1-T4), loop 87.4/105.2/126.1/134.8. First-error median cell 0 both arms (means: plain 1.4, loop 0.9; 100% within first 27 cells).
+Loop pass curve exact: P1=P2=P4=P8=P16=P32=0.000 (ALL and T3); cell flat 0.4809 at every pass. Diagnostic commit-all-argmax (200 puzzles): cell P1 0.4803 -> P8 0.4801; fraction of blanks with conf>=0.85 at P1 = 0.000. Iteration never engages: model sits at own-prediction fixed point.
+Gates: loop >= plain+15pts on T3 FAIL (0.000 vs 0.000); loop T2 exact >=0.70 FAIL (0.000); non-decreasing to P16 within 2pts vacuous at exact 0 (cell flat) -> "propagation learned" NOT supported.
+Binding constraint: wall-truncated training (120 steps, <1 epoch; final loss plain 1.36, loop 1.1-2.2 noisy by sampled P) under CPU contention; exact 0/800 both arms, loop below plain on cell accuracy at every tier. Hypothesis untested at this scale: needs ~10-50x steps/examples and/or lower commit threshold.
+Commands: `.venv/bin/python -u tools/sudoku_proto.py selftest|gen|train-plain --steps 120 --batch 32 --lr 2e-3|train-loop ...|eval`. Device CPU only (OMP_NUM_THREADS=8). Results: runs/sudoku_proto/results.json; data.npz 0.45MB.
+Files: tools/sudoku_proto.py, research/SUDOKU.md, runs/sudoku_proto/{data.npz,plain.pt,loop.pt,*.log,results.json,gen_stats.json}; embedded C solver compiled at runtime into runs dir. No src edits, no commit.

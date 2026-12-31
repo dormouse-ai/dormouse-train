@@ -145,6 +145,27 @@ def _check_weight(x: torch.Tensor, weight: torch.Tensor) -> None:
         )
 
 
+def _pair_ok(x: torch.Tensor) -> bool:
+    """Whether the norm+quantise epilogue can take this tensor (structural, not a flag).
+
+    The fused kernel owns one 1024-wide chunk and both fp4 packings, so it needs a
+    CUDA, contiguous, grad-enabled tensor whose width tiles 128 and whose row count
+    tiles 64, in bf16 or fp32, with the fp4 mode actually selected: outside that the
+    library/eager path below is the only norm. Grad-enabled excludes decode and
+    eval, whose projections never read a producer dw pack.
+    """
+    if not (x.is_cuda and torch.is_grad_enabled() and x.is_contiguous()):
+        return False
+    if x.dtype not in (torch.bfloat16, torch.float32):
+        return False
+    width = x.shape[-1]
+    if width % 128 or width > 1024 or x.numel() // width % 64:
+        return False
+    from . import lowbit_mm
+
+    return lowbit_mm.enabled() and lowbit_mm.mode() == "fp4" and _MODE != "off"
+
+
 def residual_norm(
     x: torch.Tensor,
     delta: torch.Tensor,
@@ -155,6 +176,10 @@ def residual_norm(
     """Return ``(x + delta, rmsnorm(x + delta))``; one launch or the torch chain."""
     _check_pair(x, delta, "residual_norm")
     _check_weight(x, weight)
+    if _pair_ok(x) and delta.is_contiguous():
+        from . import fp4_bwd
+
+        return fp4_bwd.residual_norm_quantise(x, delta, weight, eps, counters)
     delta = _cast_like(x, delta)
     if _use(x):
         lib = cast(Any, _lib())
@@ -178,6 +203,10 @@ def norm(
 ) -> torch.Tensor:
     """Return `rmsnorm(x)`; one launch, or the torch chain when the kernel cannot run."""
     _check_weight(x, weight)
+    if _pair_ok(x):
+        from . import fp4_bwd
+
+        return fp4_bwd.norm_quantise(x, weight, eps, counters)
     if _use(x):
         lib = cast(Any, _lib())
         return cast(torch.Tensor, lib.rmsnorm(x, weight, eps, counters))

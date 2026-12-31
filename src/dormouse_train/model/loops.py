@@ -33,6 +33,7 @@ from . import fused
 from .block import INIT_STD, Block
 from .mod import MoDBlock
 from .tape import TapeState
+from .vision_encoder import marker_starts
 
 __all__ = ["GATE_CEIL", "GATE_FLOOR", "LoopGates", "StreamExchange"]
 
@@ -668,16 +669,124 @@ def project_vision(
     return torch.cat((merged, h[:, model.vision_tokens :]), dim=1)
 
 
+def insert_vision_encoder(
+    model: Any,
+    ids: torch.Tensor,
+    h: torch.Tensor,
+    images: torch.Tensor | None,
+    counters: Any,
+) -> torch.Tensor:
+    """Write encoder outputs over the patch span after each row's `<|image|>` marker.
+
+    The marker keeps its own embedding; the `num_patches` positions after it are the
+    raster patch tokens (their ids are placeholder 0s from the collator, overwritten
+    here). Counting rule: `vision_tokens` counts patch positions only, 1024 per row
+    at the design point — the marker is a real vocab token and is not counted.
+    """
+    encoder = model.vision_encoder
+    assert encoder is not None
+    marker = int(model.config.vision_marker)
+    patches = int(encoder.num_patches)
+    if images is None:
+        raise LoudError(
+            f"model.vision_encoder is on (marker {marker}, {patches} patches), "
+            "but no images were passed",
+            "pass images [batch, patches, 3*patch*patch] in [-1, 1] "
+            "(vision_encoder.patchify), or set model.vision_encoder = false",
+        )
+    counts = (ids == marker).sum(dim=1)
+    if int(counts.min()) != 1 or int(counts.max()) != 1:
+        raise LoudError(
+            f"vision rows need exactly one marker {marker}, got counts {counts.tolist()}",
+            "one <|image|> per row in v1; the span length is fixed by the encoder",
+        )
+    starts = marker_starts(ids, marker)
+    if int(starts.max()) + 1 + patches > h.shape[1]:
+        raise LoudError(
+            f"the {patches}-patch span after the marker at {int(starts.max())} "
+            f"exceeds the {h.shape[1]}-wide window",
+            "widen seq_len or drop the image",
+        )
+    try:
+        encoded = encoder(images)
+    except ValueError as error:
+        raise LoudError(
+            str(error), "images are [batch, patches, 3*patch*patch] in [-1, 1]"
+        ) from error
+    if encoded.shape[0] != h.shape[0]:
+        raise LoudError(
+            f"images have batch {encoded.shape[0]}, the rows want {h.shape[0]}",
+            "one image per row",
+        )
+    index = starts.unsqueeze(1) + 1 + torch.arange(patches, device=h.device).unsqueeze(0)
+    if counters is not None:
+        counters.count("vision_tokens", patches * h.shape[0])
+    return h.scatter(1, index.unsqueeze(-1).expand(-1, -1, h.shape[-1]), encoded.to(h.dtype))
+
+
+def _apply_content_tape(
+    model: Any, h: torch.Tensor, counters: Counters | None, pass_index: int = 0
+) -> torch.Tensor:
+    """Shared-bank tape step (`tape_address_mode="content"`).
+
+    One bank per sequence, not per position: position s writes cell s through the
+    tape's existing erase/add projections (`Tape.write_sequential`), then every
+    position reads all causally visible cells by cosine content
+    (`Tape.read_all`, cells <= the query position only, so no future token can
+    shape an earlier output). The read joins the state through the stock
+    `Tape.visible` scaling named by `tape_read_mode`. This is the proto's
+    `apply_content_tape` (`tools/tape_reverse_proto.py`) with the production
+    scaling and checkpointing kept: counted per token query like the proto's
+    `read_all` convention, unlike the stock path's one count per pass.
+    """
+    if h.ndim != 3:
+        raise LoudError(
+            f"content tape needs a [batch, seq, width] hidden stream, got shape {tuple(h.shape)}",
+            "the shared bank is one per sequence; flatten leading axes before the loop",
+        )
+
+    def _step(value: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """One sequential write and causal content read on the shared bank."""
+        cells = model.tape.write_sequential(value)
+        read = model.tape.read_all(cells, value)
+        alpha = 1.0
+        tape_alpha = getattr(model, "tape_alpha", None)
+        if tape_alpha is not None:
+            alpha = tape_alpha[pass_index].to(value.dtype)
+        read = model.tape.visible(value, read, mode=model.tape_read_mode, alpha=alpha)
+        return value + read, cells
+
+    if model.grad_checkpoint and torch.is_grad_enabled():
+        out, cells = checkpoint(_step, h, use_reentrant=False)
+    else:
+        out, cells = _step(h)
+    model.tape_state = TapeState(
+        cells=cells,
+        head=torch.zeros(cells.shape[0], cells.shape[1], device=h.device, dtype=h.dtype),
+    )
+    if counters is not None:
+        seq = int(h.shape[1])
+        counters.count("tape_write", seq)
+        counters.count("tape_read", seq)
+        counters.count("tape_content_reads", seq)
+    return out
+
+
 def apply_tape(
     model: Any, h: torch.Tensor, counters: Counters | None, pass_index: int = 0
 ) -> torch.Tensor:
     """One tape step between loop passes, addressed per position.
 
     A token keeps its own cell across passes, so intermediate results live outside the
-    `d_model` numbers of the state itself.
+    `d_model` numbers of the state itself. With `tape_address_mode="content"` the
+    step is instead `_apply_content_tape`: one shared bank per sequence, written
+    sequentially and read causally by content.
     """
     if model.tape is None:
         return h
+    mode = getattr(model, "tape_address_mode", None) or getattr(model.tape, "address_mode", "shift")
+    if mode == "content":
+        return _apply_content_tape(model, h, counters, pass_index)
     shape = h.shape
     flat = h.reshape(-1, shape[-1])
     state = model.tape_state

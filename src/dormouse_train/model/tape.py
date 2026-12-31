@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import cast
 
 import torch
+from dormouse_core.errors import LoudError
 from torch import nn
 
 __all__ = ["Tape", "TapeState"]
@@ -36,12 +37,28 @@ class TapeState:
 class Tape(nn.Module):
     """Read, write and move on a fixed bank of cells; the state travels with the caller."""
 
-    def __init__(self, cells: int, width: int, *, hard: bool = False) -> None:
-        """Allocate the learnable shift and key projections; cells start empty."""
+    def __init__(
+        self, cells: int, width: int, *, hard: bool = False, address_mode: str = "shift"
+    ) -> None:
+        """Allocate the learnable shift and key projections; cells start empty.
+
+        `address_mode="content"` switches `move()` to pure content addressing
+        (the shift and mix heads go unused) and enables `write_sequential` /
+        `read_all` as the shared-bank path used by `loops.apply_tape`. It adds
+        no parameters: the content path reuses `key` and `add`, so `shift` and
+        `content` models with the same `cells` share one state-dict shape and a
+        checkpoint warm-starts between them.
+        """
+        if address_mode not in ("shift", "content"):
+            raise ValueError(
+                f"address_mode={address_mode!r} is not one of shift, content: a typo "
+                "here would silently train the other addressing scheme"
+            )
         super().__init__()
         self.cells = cells
         self.width = width
         self.hard = hard
+        self.address_mode = address_mode
         self.shift = nn.Linear(width, 3, bias=False)
         self.key = nn.Linear(width, width, bias=False)
         self.erase = nn.Linear(width, width, bias=False)
@@ -114,8 +131,63 @@ class Tape(nn.Module):
         cells = cells + weights.unsqueeze(-1) * add.unsqueeze(1)
         return TapeState(cells=cells, head=weights)
 
+    def write_sequential(self, h: torch.Tensor) -> torch.Tensor:
+        """One shared bank per row: position s writes cell s with erase/add.
+
+        `h` is `[batch, seq, width]` (the content path in `loops.apply_tape`);
+        returns cells `[batch, cells, width]`. The bank starts at zero, so the
+        erase term in `write()` is 0 and each occupied cell is exactly
+        `tanh(add(h))` at its position. `seq` must not exceed `cells`: positions
+        past the last cell would clamp into it, and a query at that cell would
+        then read writes from future positions, so the mismatch refuses.
+        """
+        batch, seq, _width = h.shape
+        # ponytail: seq > cells refuses; upgrade = a rolling/multi-bank tape.
+        if seq > self.cells:
+            raise LoudError(
+                f"tape_cells={self.cells} < seq_len={seq}: positions past the last "
+                "cell would clamp into it and be readable by earlier queries; "
+                "raise tape_cells to at least seq_len",
+                "set model.tape_cells >= model.seq_len for tape_address_mode='content'",
+            )
+        add = torch.tanh(self.add(h))
+        weights = torch.zeros(batch, seq, self.cells, device=h.device, dtype=h.dtype)
+        pos = torch.arange(seq, device=h.device).clamp(max=self.cells - 1)
+        weights.scatter_(2, pos[None, :, None].expand(batch, seq, 1), 1.0)
+        return torch.einsum("bsc,bsd->bcd", weights, add)
+
+    def read_all(
+        self, cells: torch.Tensor, h: torch.Tensor, *, temperature: float = 16.0
+    ) -> torch.Tensor:
+        """Causal content read: every query position softmaxes over written cells.
+
+        `cells` is `[batch, cells, width]` from `write_sequential` and `h` is
+        `[batch, seq, width]`. The query is `key(h)`; the keys are the cells
+        themselves, cosine-scored at `temperature`. A cell is readable only by
+        a query at its own position or later, and cells past the sequence are
+        masked, so no future token can shape an earlier read.
+        """
+        _batch, seq, _width = h.shape
+        q = torch.nn.functional.normalize(self.key(h), dim=-1)
+        k = torch.nn.functional.normalize(cells.float(), dim=-1)
+        scores = torch.einsum("bsd,bcd->bsc", q.float(), k) * temperature
+        cell_pos = torch.arange(cells.shape[1], device=h.device)[None, None, :]
+        query_pos = torch.arange(seq, device=h.device)[None, :, None]
+        readable = (cell_pos <= query_pos) & (cell_pos < seq)
+        scores = scores.masked_fill(~readable, -1e9)
+        weights = torch.softmax(scores, dim=-1)
+        return torch.einsum("bsc,bcd->bsd", weights.to(cells.dtype), cells)
+
     def move(self, state: TapeState, query: torch.Tensor) -> torch.Tensor:
-        """Shift the head left, right or stay, then fall back to content addressing."""
+        """Shift the head left, right or stay, then fall back to content addressing.
+
+        In `content` mode this is pure content addressing (the proto's
+        `ContentTape.move`): the shift and mix heads are not used. The shared
+        path in `loops.apply_tape` reads through `read_all` instead and does
+        not call this.
+        """
+        if self.address_mode == "content":
+            return self.content_address(state, query)
         logits = self.shift(query)
         choice = torch.softmax(logits, dim=-1)
         left = torch.roll(state.head, shifts=1, dims=-1)

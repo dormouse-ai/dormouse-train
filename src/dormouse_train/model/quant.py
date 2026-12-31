@@ -25,6 +25,7 @@ table would quantise the logits' matrix and the embedding together.
 
 from __future__ import annotations
 
+import os
 from typing import Any, cast
 
 import torch
@@ -35,6 +36,7 @@ from . import lowbit_mm, packed, scalars
 
 __all__ = [
     "NativeTernaryLinear",
+    "begin_step_code_cache",
     "cached_ternarized",
     "current_width",
     "deferred_scale",
@@ -45,7 +47,9 @@ __all__ = [
     "scale_for_rms",
     "scale_grads",
     "set_code_cache",
+    "set_step_code_cache",
     "set_width",
+    "stash_dscale",
     "take_ste_backward",
     "ternarized",
     "ternary_codes",
@@ -58,6 +62,17 @@ _ste_backward = 0
 #: Reuse one ternary code per weight across the scan's slices. Off while a CUDA graph
 #: records, because the captured step has to contain the code kernels it replays.
 _code_cache = True
+
+#: Step-scoped reuse for `cached_read` builders (the low-bit weight packs): with this on,
+#: `prepare` stamps every entry with the current step generation and later reads in the
+#: same step hit it, even while `_code_cache` is off for checkpointing. Without it the
+#: per-call path rebuilds every pack at every projection call (forward, plus the
+#: checkpoint recompute in the backward). Off by default (`DORMOUSE_STEP_CODE_CACHE=1`
+#: enables): the checkpointed recompute reuses the forward's tensor, the asymmetry the
+#: `_code_cache` refusal was built against, so this stays opt-in until a graph-window
+#: measurement retires it.
+_step_cache = os.environ.get("DORMOUSE_STEP_CODE_CACHE", "0") == "1"
+_step_gen = 0
 
 #: Whether the scale gradient is deferred to `scale_grads` after the backward. Every
 #: ternarised matrix is the same operation on a different shape, so the per-weight
@@ -135,6 +150,17 @@ def scale_for_rms(shadow: torch.Tensor) -> torch.Tensor:
         return (shadow.square().mean().sqrt() / code_rms).reshape(()).clone()
 
 
+def _sum_to_shape(value: torch.Tensor, shape: tuple[int, ...]) -> torch.Tensor:
+    """Sum `value` down to a broadcast `shape`: `()` sums all, `[E, 1, 1]` sums per expert."""
+    if not shape:
+        return value.sum()
+    offset = value.ndim - len(shape)
+    dims = list(range(offset)) + [offset + i for i, dim in enumerate(shape) if dim == 1]
+    if dims:
+        value = value.sum(dim=dims, keepdim=True)
+    return value.reshape(shape)
+
+
 class _TernarySTE(torch.autograd.Function):
     """Forward `scale·code`; straight-through to the shadow, real gradient to scale.
 
@@ -157,6 +183,7 @@ class _TernarySTE(torch.autograd.Function):
         not needed after the forward and keeping it would hold one weight-sized bf16
         tensor per projection through the whole backward (3.2 GiB at the 3B shape).
         """
+        ctx.scale_shape = tuple(inputs[1].shape)
         if not _deferred:
             ctx.save_for_backward(inputs[2])
 
@@ -170,7 +197,7 @@ class _TernarySTE(torch.autograd.Function):
             #: sum is linear, so the total over every use is the same number.
             return grad, None, None
         (code,) = ctx.saved_tensors
-        return grad, (grad * code).sum(), None
+        return grad, _sum_to_shape(grad * code, getattr(ctx, "scale_shape", ())), None
 
 
 def ternary_codes(shadow: torch.Tensor) -> torch.Tensor:
@@ -264,6 +291,18 @@ def set_code_cache(enabled: bool) -> None:
     _code_cache = bool(enabled)
 
 
+def set_step_code_cache(enabled: bool) -> None:
+    """Turn step-scoped `cached_read` reuse on or off; see `_step_cache`."""
+    global _step_cache
+    _step_cache = bool(enabled)
+
+
+def begin_step_code_cache() -> None:
+    """Advance the step generation: entries stamped by earlier steps stop hitting."""
+    global _step_gen
+    _step_gen += 1
+
+
 def cached_read(
     module: nn.Module, slot: str, deps: tuple[torch.Tensor, ...], build: Any, force: bool = False
 ) -> torch.Tensor:
@@ -276,17 +315,22 @@ def cached_read(
     `_version` on every update, and a new tensor object forces a rebuild even if the
     version matches, so nothing stale survives a step.
     """
-    if not _code_cache and not force:
-        return cast(torch.Tensor, build())
     cache = cast(dict[str, tuple[Any, ...]], module.__dict__.setdefault("_reads", {}))
     entry = cache.get(slot)
     if force:
         entry = None
     stamps = tuple(tensor._version for tensor in deps)
-    if entry is not None and entry[0] is deps[0] and entry[1] == stamps:
+    if (
+        entry is not None
+        and entry[0] is deps[0]
+        and entry[1] == stamps
+        and (_code_cache or (_step_cache and entry[3] == _step_gen))
+    ):
         return cast(torch.Tensor, entry[2])
+    if not _code_cache and not force and not _step_cache:
+        return cast(torch.Tensor, build())
     value = build()
-    cache[slot] = (deps[0], stamps, value)
+    cache[slot] = (deps[0], stamps, value, _step_gen)
     return cast(torch.Tensor, value)
 
 
@@ -316,7 +360,7 @@ def cached_ternarized(
     ):
         code = entry[3]
     else:
-        code = ternary_codes(shadow)
+        code = _codes_for(module, slot, shadow)
         cache[slot] = (shadow, shadow._version, _THRESHOLD_MODE, code)
     if torch.is_grad_enabled():
         return cast("torch.Tensor", _TernarySTE.apply(shadow, scale, code))
@@ -324,9 +368,27 @@ def cached_ternarized(
     return cached_read(module, slot + "/read", (shadow, scale), lambda: scale * code)
 
 
-def _register(module: nn.Module, slot: str, shadow: torch.Tensor, scale: torch.Tensor) -> None:
-    """Remember which tensors `prepare` must re-code, so a step does not discover them."""
+def _register(
+    module: nn.Module,
+    slot: str,
+    shadow: torch.Tensor,
+    scale: torch.Tensor,
+    codes_fn: Any = None,
+) -> None:
+    """Remember which tensors `prepare` must re-code, so a step does not discover them.
+
+    `codes_fn` overrides the global-threshold code for a stacked tensor (the delta
+    experts' per-expert factors); every other slot keeps `ternary_codes`.
+    """
     module.__dict__.setdefault("_code_slots", {})[slot] = (shadow, scale)
+    if codes_fn is not None:
+        module.__dict__.setdefault("_code_fns", {})[slot] = codes_fn
+
+
+def _codes_for(module: nn.Module, slot: str, shadow: torch.Tensor) -> torch.Tensor:
+    """The code for a slot: its registered builder when it has one, else the global read."""
+    fn = module.__dict__.get("_code_fns", {}).get(slot)
+    return fn(shadow) if fn is not None else ternary_codes(shadow)
 
 
 def prepare(model: nn.Module) -> int:
@@ -362,7 +424,12 @@ def prepare(model: nn.Module) -> int:
                 and entry[2] == _THRESHOLD_MODE
             ):
                 continue
-            cache[slot] = (shadow, shadow._version, _THRESHOLD_MODE, ternary_codes(shadow))
+            cache[slot] = (
+                shadow,
+                shadow._version,
+                _THRESHOLD_MODE,
+                _codes_for(module, slot, shadow),
+            )
             built += 1
     return built
 
@@ -399,6 +466,26 @@ def deferred() -> bool:
     return _deferred
 
 
+def stash_dscale(module: nn.Module, slot: str, scale: torch.Tensor, value: torch.Tensor) -> None:
+    """Accumulate one use's dense-identity scale gradient on the module, for `scale_grads`.
+
+    The fp4 dw backward calls this under `deferred_scale()` instead of returning the
+    gradient per node: `sum(dt * code)` over fp4-quantised `dt` amplifies the quantiser
+    error by cancellation, so the caller passes the dense identity
+    `sum(g * (x @ code^T))` and the uses sum here. `scale_grads` consumes and zeroes the
+    buffer, so accumulation spans exactly the uses since the last consumption, the same
+    span `shadow.grad` accumulates over. One buffer per (module, slot), keyed on the
+    module the way `fp4_bwd` keeps its shift state; a CUDA graph's warmup allocates it and
+    the capture records the accumulation against that fixed address.
+    """
+    stash = cast(dict[str, list[Any]], module.__dict__.setdefault("_dscale_stash", {}))
+    held = stash.get(slot)
+    if held is None or held[0].data_ptr() != scale.data_ptr():
+        held = [scale, torch.zeros_like(scale, dtype=torch.float32)]
+        stash[slot] = held
+    held[1].add_(value.to(torch.float32))
+
+
 def scale_grads(model: nn.Module) -> int:
     """Compute every ternary scale's gradient once per step; return how many.
 
@@ -406,6 +493,9 @@ def scale_grads(model: nn.Module) -> int:
     shadow's accumulated gradient already carries every use and this pass reads it
     once. The code is the one `prepare` built for the step; a weight whose code is
     missing (eager, code cache off) rebuilds it here rather than going stale.
+
+    A scale with a stashed dense identity (`stash_dscale`, from an fp4 dw backward under
+    `deferred_scale()`) takes that instead of the sum below; see the stash note inline.
 
     One weight at a time, not a list of every code: the list held a bf16 copy of the
     whole ternary body (3.3 GiB at the 1.8B shape) across the pass, and the backward
@@ -425,8 +515,27 @@ def scale_grads(model: nn.Module) -> int:
                     and entry[1] == shadow._version
                     and entry[2] == _THRESHOLD_MODE
                 )
-                code = entry[3] if fresh else ternary_codes(shadow)
-                scale.grad = (shadow.grad * code).sum().reshape(scale.shape)
+                #: A stashed dense identity (`stash_dscale`) replaces the cancelling sum
+                #: for this scale: it is present only where an fp4 dw backward ran under
+                #: `deferred_scale()`, whose `dt` is quantised. Every use of one scale in
+                #: a step takes the same projection path (the dw gate reads the module's
+                #: fixed widths, and the ragged rows are padded onto it), so the stash
+                #: covers every use the shadow's gradient summed. Consume it, then zero
+                #: it: the next step's accumulation starts from nothing.
+                stash = next(
+                    (
+                        held
+                        for held in module.__dict__.get("_dscale_stash", {}).values()
+                        if held[0] is scale or held[0].data_ptr() == scale.data_ptr()
+                    ),
+                    None,
+                )
+                if stash is not None:
+                    scale.grad = stash[1].clone().to(scale.dtype)
+                    stash[1].zero_()
+                else:
+                    code = entry[3] if fresh else _codes_for(module, slot, shadow)
+                    scale.grad = _sum_to_shape(shadow.grad * code, tuple(scale.shape))
                 count += 1
     return count
 

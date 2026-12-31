@@ -1,0 +1,8 @@
+Stockfish 19 by the Stockfish developers (see AUTHORS file)
+id name Stockfish 19
+info depth 1 seldepth 0 multipv 1 score cp 0 nodes 0 nps 0 hashfull 0 tbhits 0 time 1 pv 
+bestmove a2a3
+===========================
+Total time (ms) : 2102
+Nodes searched  : 2497913
+Nodes/second    : 1188350

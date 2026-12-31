@@ -44,6 +44,7 @@ __all__ = [
     "enabled",
     "mode",
     "prepare",
+    "register_fused_pack",
     "set_backward",
     "set_mode",
     "set_stats",
@@ -255,6 +256,22 @@ def clear_quantised() -> None:
     _PACKS.clear()
 
 
+def register_fused_pack(x: torch.Tensor, codes: torch.Tensor, scales: torch.Tensor) -> None:
+    """Publish a producer fused pack (norm+quantise) under `_quantised`'s key for `x`.
+
+    Same entry shape and weakref lifetime as the `_quantised` builders, so the first
+    projection that reads `x` hits the pack the norm epilogue already wrote.
+    """
+    key = id(x)
+    _PACKS[key] = (
+        weakref.ref(x, lambda _ref, k=key: _PACKS.pop(k, None)),
+        x._version,
+        "fp4",
+        codes,
+        scales,
+    )
+
+
 def _quantised(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
     """`quantise`, once per activation while the projections that read it are alive.
 
@@ -375,9 +392,9 @@ def weight_codes(t: torch.Tensor, kind: str) -> torch.Tensor:
     activation can serve two projections with different scales.
     """
     if kind == "fp4":
-        nib = torch.zeros_like(t, dtype=torch.uint8)
-        nib[t > 0] = 2  # 1.0
-        nib[t < 0] = 2 | 8  # -1.0
+        #: `+1 -> 2 (0010)`, `-1 -> 10 (1010)`, `0 -> 0`, built arithmetically: the masked
+        #: assigns this replaces were two boolean index_puts over the whole matrix.
+        nib = ((t != 0).to(torch.uint8) << 1) | ((t < 0).to(torch.uint8) << 3)
         return (nib[:, 0::2] | (nib[:, 1::2] << 4)).to(torch.uint8).view(torch.float4_e2m1fn_x2)
     if kind == "fp8":
         return t.to(torch.float8_e4m3fn)
@@ -395,11 +412,14 @@ def prepare(model: Any) -> int:
     """
 
     clear_quantised()
-    from . import fp4_bwd
+    from . import fp4_bwd, quant
 
     fp4_bwd.clear_tpacks()
     if not enabled():
         return 0
+    #: One generation per step: the `force` builds below stamp it, and the per-call
+    #: builders hit it instead of rebuilding at every projection (see `quant._step_cache`).
+    quant.begin_step_code_cache()
     built = 0
     for module in model.modules():
         for slot, (shadow, transpose) in getattr(module, "_lowbit_slots", {}).items():
@@ -413,7 +433,7 @@ def prepare(model: Any) -> int:
                 _weight_scale(
                     module, slot, shadow, _module_scale(module, slot), t.shape[0], t.shape[1]
                 )
-                if _bwd_dx() and t.shape[0] % 128 == 0 and t.shape[1] % 128 == 0:
+                if _bwd_dx() and t.shape[0] % 64 == 0 and t.shape[1] % 64 == 0:
                     _dx_pair(module, shadow, t, slot, force=True)
             built += 1
     return built
@@ -447,6 +467,7 @@ class _LowBitLinear(torch.autograd.Function):
         dx_pack: torch.Tensor | None = None,
         dx_scale: torch.Tensor | None = None,
         module: Any | None = None,
+        slot: str = "w",
     ) -> torch.Tensor:
         """Run the projection through the tensor core at `kind`'s width."""
         out = _matmul(x, packed, scale, weight_scale, kind, code.shape[0])
@@ -458,6 +479,7 @@ class _LowBitLinear(torch.autograd.Function):
         ctx.dx_pack = dx_pack
         ctx.dx_scale = dx_scale
         ctx.module = module
+        ctx.slot = slot
         _bump(kind)
         #: `torch._scaled_mm` can hand back a view of its output buffer, and autograd
         #: forbids a custom Function returning a view that a caller later writes in place
@@ -503,14 +525,13 @@ class _LowBitLinear(torch.autograd.Function):
             _bump("bwd_dx_dense")
             _flops("flops_bwd_dx_dense", 2 * g.shape[0] * n * k)
         dx = dx[:m].reshape(x.shape)
-        if (
-            fp4
-            and _bwd_dw()
-            and not padded
-            and n % 128 == 0
-            and k % 128 == 0
-            and g.shape[0] % 64 == 0
-        ):
+        #: A padded window keeps the fp4 dw arm: `g`/`xf` already carry the zero rows
+        #: (added above for dx), and zero rows contribute nothing to `gᵀ·x`, so the
+        #: product is the dense one on the real rows. The pack cannot take the
+        #: producer's tpack (the padded copy is a new tensor), so it repacks.
+        dw_fp4 = False
+        if fp4 and _bwd_dw() and n % 64 == 0 and k % 64 == 0 and g.shape[0] % 64 == 0:
+            dw_fp4 = True
             gc, gs = fp4_bwd.quantise_transposed(g, ctx.module, "dwA")
             took = fp4_bwd.take_tpack(x)
             if took is None:
@@ -528,17 +549,45 @@ class _LowBitLinear(torch.autograd.Function):
             dt = g.t() @ xf.to(g.dtype)
             _bump("bwd_dw_dense")
             _flops("flops_bwd_dw_dense", 2 * g.shape[0] * n * k)
-        #: One bf16 multiply and a fused fp32-accumulating reduction. The fp32 pair of
-        #: casts this replaces was four weight-sized kernels per projection.
-        dscale = (
-            None if quant.deferred() else torch.sum(dt * code.to(dt.dtype), dtype=torch.float32)
-        )
+        #: When the dw arm ran four-bit, `sum(dt * code)` amplifies dt's quantiser
+        #: error by cancellation (the dense sum is a small residual of large
+        #: cancelling terms; measured rel. err. up to 38x on scalar scales at init,
+        #: sign flips included), so the scale gradient reads a dense `dt` instead:
+        #: one extra GEMM in dw mode, the same size as the `x @ code^T` identity it
+        #: replaces. The identity is exact in real arithmetic but its bf16
+        #: intermediate (`g * (x @ code^T)`, rounded elementwise) rounds
+        #: independently of the reference `sum(dt * code)`: both deviate from the
+        #: fp64 sum by their own bf16 GEMM rounding, which on a small-|sum| draw
+        #: is a double-digit relative error (measured: exact 2577.46, identity
+        #: -147, dense route +347). Recomputing `dt` densely and summing
+        #: `dt * code` is the reference computation itself, bit for bit. Under
+        #: `deferred_scale()` that sum is stashed per (module, slot) for
+        #: `quant.scale_grads` to consume, gated on exactly `dw_fp4` above: fp4
+        #: forward, dw/both backward, widths on 64 (the padded rows included).
+        if quant.deferred():
+            dscale = None
+            if dw_fp4 and ctx.module is not None:
+                dense_dt = g.t() @ xf.to(g.dtype)
+                quant.stash_dscale(
+                    ctx.module,
+                    getattr(ctx, "slot", "w"),
+                    scale,
+                    torch.sum(dense_dt * code.to(dense_dt.dtype), dtype=torch.float32).reshape(
+                        scale.shape
+                    ),
+                )
+        elif dw_fp4:
+            dense_dt = g.t() @ xf.to(g.dtype)
+            dscale = torch.sum(dense_dt * code.to(dense_dt.dtype), dtype=torch.float32)
+        else:
+            dscale = torch.sum(dt * code.to(dt.dtype), dtype=torch.float32)
         if ctx.transpose:
             dt = dt.t()
         return (
             dx,
             dt.to(code.dtype),
             None if dscale is None else dscale.to(scale.dtype).reshape(scale.shape),
+            None,
             None,
             None,
             None,
@@ -678,7 +727,7 @@ def ternary_linear(
     if kind == "off" or not x.is_cuda or bias is not None:
         return None
     k = x.shape[-1]
-    if k % 16 or shadow.shape[0] % 16 or shadow.shape[0] < 128:
+    if k % 16 or shadow.shape[0] % 16 or (shadow.shape[0] < 128 and shadow.shape[0] % 64):
         return None
     #: The fp4 scale buffer is tiled as one 4-scale group per 64 columns; a narrower K
     #: would allocate an empty `_scaled_mm` scale and fail inside the GEMM.
@@ -694,7 +743,7 @@ def ternary_linear(
         _weight_scale(module, slot, shadow, scale, code.shape[0], k) if kind == "fp4" else packed
     )
     dx_pack = dx_scale = None
-    if kind == "fp4" and _bwd_dx() and code.shape[0] % 128 == 0 and k % 128 == 0:
+    if kind == "fp4" and _bwd_dx() and code.shape[0] % 64 == 0 and k % 64 == 0:
         dx_pack, dx_scale = _dx_pair(module, shadow, t, slot)
     return cast(
         torch.Tensor,
@@ -710,5 +759,6 @@ def ternary_linear(
             dx_pack,
             dx_scale,
             module,
+            slot,
         ),
     )

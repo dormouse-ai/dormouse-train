@@ -1,0 +1,742 @@
+{
+  "schema": "v4-oracle-manifest-1",
+  "oracle_root": "/home/sehaxe/dormouse2/wt-v4-oracle",
+  "git": {
+    "head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396",
+    "detached": true,
+    "status_short": [
+      " M src/dormouse_train/model/lowbit_mm.py",
+      " M src/dormouse_train/model/quant.py"
+    ]
+  },
+  "selected_patches": {
+    "files": [
+      "src/dormouse_train/model/quant.py",
+      "src/dormouse_train/model/lowbit_mm.py"
+    ],
+    "patched_file_sha256": {
+      "src/dormouse_train/model/quant.py": "8123f574297ad8c7f065498d4d832894593986aa1039a73c835b210fc8239dc6",
+      "src/dormouse_train/model/lowbit_mm.py": "105bca627b077584b44abdb0b8b002fda897772ed7b778944030e6c0114feda7"
+    },
+    "clean_ed9e76d_file_sha256": {
+      "src/dormouse_train/model/quant.py": "6feb7c39cb491b20054f8e45e06e7045fd89545cb56ce9038b8ba975f4ba32df",
+      "src/dormouse_train/model/lowbit_mm.py": "3d721abe3620aa7a6ca838b77fa0a431310926d3e84e3b249c5649c1014e60f6"
+    },
+    "patch_diff_sha256": "ba58ef4d6c28edeeadd0baa4b59986a412a6bbee9119ef6369c9b847d7240e53",
+    "patch_diff_file": "/home/sehaxe/dormouse2/train/v4/oracle/selected_patch.diff",
+    "excluded": [
+      "ffn_wide_swiglu dirty hunks (config.py, config_validate.py, block.py, model.py, preflight.py, resume.py, test_ffn_wide_swiglu.py)",
+      "dirty tools/*, research/*.md, pyproject.toml"
+    ],
+    "parity_vs_clean_ed9e76d": {
+      "clean_probes_file": "/home/sehaxe/dormouse2/train/v4/oracle/clean_ed9e76d_PROBES.json",
+      "clean_probes_sha256": "e39db307017dbbbe1f2d6c79becde0ec8155cb268cf0c95d76a287e896191788",
+      "ignored_document_fields": [
+        "package_file",
+        "elapsed_s",
+        "P6.tree_sha256"
+      ],
+      "differences": 0,
+      "result": "0-diff"
+    }
+  },
+  "code_identity": {
+    "tree_sha256": "eae2634295686a5245a3c784bfe6d1d618bbb5c18900644bc076155d2085ad32",
+    "note": "sha256 of sorted path:git_blob_id over tracked working files + untracked imported py; includes the two selected patches"
+  },
+  "src_blobs": {
+    "count": 83,
+    "blobs_sha256": "3045de97bda461b06ea17501723d5ad675c78f13972d007f5e69c023b08048fc",
+    "files": [
+      {
+        "path": "src/dormouse_train/__init__.py",
+        "sha256": "afde722111f40cd9d99dcdeec6ee993b374802fbc3aa0f1fa3cce9b8bc834272",
+        "bytes": 65
+      },
+      {
+        "path": "src/dormouse_train/cli.py",
+        "sha256": "99da6ace54682601e265fc082a931318eec282a67a6edeadc7752b1a953f10a6",
+        "bytes": 10224
+      },
+      {
+        "path": "src/dormouse_train/config.py",
+        "sha256": "3ba714f4485a589501c1dd21187a795477bd84972a79a0f6fc8dec238ca69252",
+        "bytes": 5092
+      },
+      {
+        "path": "src/dormouse_train/config_load.py",
+        "sha256": "2c8b1b8eec47d5ceee664449e44ac1ca2002e1ff9196a7830a23a13a575d393a",
+        "bytes": 7101
+      },
+      {
+        "path": "src/dormouse_train/config_validate.py",
+        "sha256": "099b217b67030de5f3a08d71f7f4e260d123bc909126f625a89137487dcc9e47",
+        "bytes": 20170
+      },
+      {
+        "path": "src/dormouse_train/conveyor/__init__.py",
+        "sha256": "1688889c06291e5dcb6da9b562e7b0e9dfd87bd6e48eaa3990193d9c67650011",
+        "bytes": 690
+      },
+      {
+        "path": "src/dormouse_train/conveyor/__main__.py",
+        "sha256": "449a8b8e48670648596a080f1d11b161a65bd5c0310354f2630e644462bf76fd",
+        "bytes": 3964
+      },
+      {
+        "path": "src/dormouse_train/conveyor/core.py",
+        "sha256": "458a47628894e905b25def9e3ca8a09a0102c362e73ee9a96f1d344ed32003fd",
+        "bytes": 16213
+      },
+      {
+        "path": "src/dormouse_train/conveyor/manifest.py",
+        "sha256": "9f101fb3bc65c68d4ac636dd3944215c2020f50c38c2e2c47d28f109a6dd6da1",
+        "bytes": 15067
+      },
+      {
+        "path": "src/dormouse_train/data/__init__.py",
+        "sha256": "f818f505c61efff3168911e41007103bf354cb4388b4d06bdfb6fab39ce7299b",
+        "bytes": 55
+      },
+      {
+        "path": "src/dormouse_train/data/bin.py",
+        "sha256": "a3ac0a57dcdb98d571604355cd2311eb8122871b6fb6838c759c146c04a49336",
+        "bytes": 6074
+      },
+      {
+        "path": "src/dormouse_train/data/eos.py",
+        "sha256": "de2f88951ceb1c978aa3a0f53fa3703873a973024dcc5547934a143bbc9d99b6",
+        "bytes": 4293
+      },
+      {
+        "path": "src/dormouse_train/data/grounding.py",
+        "sha256": "488e3fbf08358e5cf482b7c3b1a8c02d686a4e15d255d833d6120377bffc73b6",
+        "bytes": 2590
+      },
+      {
+        "path": "src/dormouse_train/data/manifest.py",
+        "sha256": "b0b4af7d90f993e80932eba75b88c9fab31dda1952ad346185c987475e1de36e",
+        "bytes": 10847
+      },
+      {
+        "path": "src/dormouse_train/data/minhash.py",
+        "sha256": "928de7a6e4bbfd73f1ffd2c4c36afb00307df2567dbddb90d51cc1a6b5dfd5c9",
+        "bytes": 3195
+      },
+      {
+        "path": "src/dormouse_train/data/replay.py",
+        "sha256": "9b978d264771f2b62f9d7da847f355121d108b9ae53db06f0d3a63002522dee6",
+        "bytes": 2989
+      },
+      {
+        "path": "src/dormouse_train/data/sft.py",
+        "sha256": "d098f6c7b944a68c34ab78245b029c973d9e353cc40d74120622c268f5e67164",
+        "bytes": 12664
+      },
+      {
+        "path": "src/dormouse_train/data/tokenizer.py",
+        "sha256": "7aca51e10021da1fe1f407710c5d709affb50c6f73e6c27d8c25ac33180fb99a",
+        "bytes": 1133
+      },
+      {
+        "path": "src/dormouse_train/eval/__init__.py",
+        "sha256": "34f564bfe1e828f68ca4dfa19a327cb1abf2a7b7bd62982619fc0f22fac18e47",
+        "bytes": 51
+      },
+      {
+        "path": "src/dormouse_train/eval/bpb.py",
+        "sha256": "2b9970a6a14688c46b75280eb4b8351834f596be3cf0267acc9fef60a75e19f9",
+        "bytes": 4465
+      },
+      {
+        "path": "src/dormouse_train/eval/sft.py",
+        "sha256": "8f921877de9b4385acdeb11792c443125cb3bd9bbdf7def57e70ddbb7858c7e4",
+        "bytes": 1273
+      },
+      {
+        "path": "src/dormouse_train/eval/verifier.py",
+        "sha256": "7281eb337eb5f0951a6effe1df663255715e4f82a7c06511804f142ea3d53f42",
+        "bytes": 3892
+      },
+      {
+        "path": "src/dormouse_train/model/__init__.py",
+        "sha256": "4a4b6bdc4219316e24a05f1bb73ef12bf085931977b609b2d47280a43ee4717d",
+        "bytes": 526
+      },
+      {
+        "path": "src/dormouse_train/model/actstore.py",
+        "sha256": "45510e84b9b32c8b910dc991f944322d5520cc6318319a9a1f12b00c3d072338",
+        "bytes": 10665
+      },
+      {
+        "path": "src/dormouse_train/model/bits.py",
+        "sha256": "afbfd9df34de11c91bcf429526d64d1e84d4908413beaab107677d7fb0503ec6",
+        "bytes": 6193
+      },
+      {
+        "path": "src/dormouse_train/model/block.py",
+        "sha256": "b3375d9881e6823bd044df722d6d1165c93fa4fd875ab49c4106bfb491df1868",
+        "bytes": 16535
+      },
+      {
+        "path": "src/dormouse_train/model/ce_fused.py",
+        "sha256": "c9228db08cba7dfb6bd14c20f072b88e272a36b76ceb7f44295194f3ea9ade06",
+        "bytes": 12876
+      },
+      {
+        "path": "src/dormouse_train/model/clamp.py",
+        "sha256": "014d057031973d77984a1b50817f1d6d23dc582cc41bf4cfa4d798626b64c130",
+        "bytes": 1436
+      },
+      {
+        "path": "src/dormouse_train/model/decode.py",
+        "sha256": "91dd9998e37c18ea922f6d45b4a830096064e77b64ce45cb73ee01a205b26900",
+        "bytes": 28530
+      },
+      {
+        "path": "src/dormouse_train/model/delta.py",
+        "sha256": "c07d6213dd095116cd445bf5cf850b0737463f5e077a799208547e43dee5b8d6",
+        "bytes": 3157
+      },
+      {
+        "path": "src/dormouse_train/model/embed.py",
+        "sha256": "21be957aa6a04284779abb7ecbd752747b82bacaf83fe39be5bce1d0e5f10cf1",
+        "bytes": 2665
+      },
+      {
+        "path": "src/dormouse_train/model/format_head.py",
+        "sha256": "2a06efb69965d7a3777b81df2553e9c1c2355db00032a856d5ba64fb3363634e",
+        "bytes": 2990
+      },
+      {
+        "path": "src/dormouse_train/model/fp4_bwd.py",
+        "sha256": "d25e6ae22d482340a0262a0e9585b809a0988f06dad3e5f56f73cf0d81ef5178",
+        "bytes": 14323
+      },
+      {
+        "path": "src/dormouse_train/model/fused.py",
+        "sha256": "e567e3ac7fb0130d79403d5aa11a02c6f8abe54cdc1f75ea47379fa773f86cac",
+        "bytes": 12683
+      },
+      {
+        "path": "src/dormouse_train/model/generate.py",
+        "sha256": "1ed7c27bfcb04831b5a07039374d1c3f8fc8bf2d7d7975f7b1c3a552972462e7",
+        "bytes": 4032
+      },
+      {
+        "path": "src/dormouse_train/model/gqa.py",
+        "sha256": "4afe01b6c869057803f14702540395cb512fcaac54afdda0a2f249ec04778ed8",
+        "bytes": 9577
+      },
+      {
+        "path": "src/dormouse_train/model/hbit.py",
+        "sha256": "e9e91dee43e5697f76cdeca6f45766eaeb3412242897de3a2b9dfa12c8e1fabc",
+        "bytes": 5062
+      },
+      {
+        "path": "src/dormouse_train/model/kda.py",
+        "sha256": "14e25baec38b3571f8c38924d669d3ab95433067c83e257d49d32f289b3cdc64",
+        "bytes": 16041
+      },
+      {
+        "path": "src/dormouse_train/model/kda_fla.py",
+        "sha256": "4a31123e6709a3ca5ef078488319f99192b3a786bcd4638f019627e8fb92a85a",
+        "bytes": 1281
+      },
+      {
+        "path": "src/dormouse_train/model/loops.py",
+        "sha256": "0dea9187a0a62fb789d893988e5b7de46b381017c63eef86e0b25e9c6607fd97",
+        "bytes": 17526
+      },
+      {
+        "path": "src/dormouse_train/model/loss.py",
+        "sha256": "c78b29e555be452ab45348db6e11dc6c2a9e74961ff264896dd877ef7124d785",
+        "bytes": 7972
+      },
+      {
+        "path": "src/dormouse_train/model/lowbit.py",
+        "sha256": "d9d8d465b406041e56ff1d59a04d75e363d4c3a0fb684a06c6336df6bd2e6dfb",
+        "bytes": 3613
+      },
+      {
+        "path": "src/dormouse_train/model/lowbit_mm.py",
+        "sha256": "105bca627b077584b44abdb0b8b002fda897772ed7b778944030e6c0114feda7",
+        "bytes": 18654
+      },
+      {
+        "path": "src/dormouse_train/model/model.py",
+        "sha256": "54f5c9dbc27fe15f990f6a377c8e834c63fffdbdb10716ff7d9978b49a1520fb",
+        "bytes": 32037
+      },
+      {
+        "path": "src/dormouse_train/model/model_loss.py",
+        "sha256": "7d70485d31f3c241b9b396ca9e13a536236a493a4d694a17c52dfe7afb9d42e7",
+        "bytes": 4870
+      },
+      {
+        "path": "src/dormouse_train/model/moe.py",
+        "sha256": "ca075ae225adccf0aad12a12f086f67f9f583f8714bfab6f63d79eb7527946f5",
+        "bytes": 8853
+      },
+      {
+        "path": "src/dormouse_train/model/packed.py",
+        "sha256": "52e9ec1486c24a1e97f5881bec105ac3c19d4ce19a036263186e9b0007d4261c",
+        "bytes": 11383
+      },
+      {
+        "path": "src/dormouse_train/model/projections.py",
+        "sha256": "7ee887951034d5314377d92677ebd7bc1faf4c7baaad5228e3fed3818e28bb15",
+        "bytes": 5029
+      },
+      {
+        "path": "src/dormouse_train/model/quant.py",
+        "sha256": "8123f574297ad8c7f065498d4d832894593986aa1039a73c835b210fc8239dc6",
+        "bytes": 13898
+      },
+      {
+        "path": "src/dormouse_train/model/scalars.py",
+        "sha256": "ba217379c21bb9f5e5de7ef4e1aa4d6e9b9f18a26c9dd9bb61dc646a8b0ebe1b",
+        "bytes": 853
+      },
+      {
+        "path": "src/dormouse_train/model/scan.py",
+        "sha256": "4eaa5600a80d92b4c7c2edb5398517017f4489921daf57e2ef48340d21964db2",
+        "bytes": 3633
+      },
+      {
+        "path": "src/dormouse_train/model/tsct.py",
+        "sha256": "b90fcf4461219c9b7e872d1b9f032ec9d5e09cce1c51dd756fd450f5adb480ac",
+        "bytes": 6519
+      },
+      {
+        "path": "src/dormouse_train/optim/__init__.py",
+        "sha256": "62c8fec8e70dc1387053195f0e2be56645bdb0fa9b5e7db355cf0764fb8670f0",
+        "bytes": 434
+      },
+      {
+        "path": "src/dormouse_train/optim/adana.py",
+        "sha256": "1b054e9e65dd8d483056c8447a642a9a80849f6ac79c0d8c8c95647821389e9e",
+        "bytes": 2525
+      },
+      {
+        "path": "src/dormouse_train/optim/eightbit.py",
+        "sha256": "6eda54c3944e29ae56cba1df1190899de66b0e4c7412cc59ed088b70e4e0d878",
+        "bytes": 32974
+      },
+      {
+        "path": "src/dormouse_train/optim/eightbit_triton.py",
+        "sha256": "6e97d533901735557f683d9b6e974dbdacf4cb6b31cf73274668cd27e9925024",
+        "bytes": 5052
+      },
+      {
+        "path": "src/dormouse_train/optim/muon.py",
+        "sha256": "c0f79845d035a81599909e90b23a579076392d05025a79eff2acd02c75cbb16c",
+        "bytes": 8324
+      },
+      {
+        "path": "src/dormouse_train/optim/rowlr.py",
+        "sha256": "9075b7d6b9719b201d923be39341a3e343dad53048902d720bb39bfdb1d5a5eb",
+        "bytes": 4458
+      },
+      {
+        "path": "src/dormouse_train/posttrain/__init__.py",
+        "sha256": "88c2096fd79ed6667a864c6e345661d2fe05ec991b0b7ab228e294d46d174b32",
+        "bytes": 60
+      },
+      {
+        "path": "src/dormouse_train/posttrain/es.py",
+        "sha256": "309d5681ef004fdd9b1979f865fb8c6dcee2bf1441acae68e7867815459fefd2",
+        "bytes": 7718
+      },
+      {
+        "path": "src/dormouse_train/posttrain/reward.py",
+        "sha256": "bbe47cccf73233445205e3e75b505205878c65982d1502d6998c2a937b87b831",
+        "bytes": 2700
+      },
+      {
+        "path": "src/dormouse_train/preflight.py",
+        "sha256": "031b33b50a48104a50aeaf6f096d3e6b22be6786e38224125746054566074070",
+        "bytes": 13416
+      },
+      {
+        "path": "src/dormouse_train/tools/__init__.py",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/dormouse_train/tools/pass_sweep.py",
+        "sha256": "3d202e1e19bad6eecb54d1996f2a47caaf74866597065e973e9e0053faed4260",
+        "bytes": 2585
+      },
+      {
+        "path": "src/dormouse_train/tools/serve_openai.py",
+        "sha256": "13a250b583b56209f50c045aa6c9f43f86ebee3a925547372c1f0c8f52c3f440",
+        "bytes": 4747
+      },
+      {
+        "path": "src/dormouse_train/train/__init__.py",
+        "sha256": "aafca797838bd526bfc5e8a221c4fd9dd841a91857a803ff931e513001172b2c",
+        "bytes": 59
+      },
+      {
+        "path": "src/dormouse_train/train/checkpoint.py",
+        "sha256": "bfe78006a03af3dd15023350a291fe711381ee5a51e066328530d8efd5b7ae47",
+        "bytes": 33516
+      },
+      {
+        "path": "src/dormouse_train/train/code_identity.py",
+        "sha256": "d88c682554eb84a309104bd4ec7d28d93d0237f355497f269160b33ef8764a97",
+        "bytes": 9201
+      },
+      {
+        "path": "src/dormouse_train/train/dist.py",
+        "sha256": "083072758826263b30d32f0835a68a5a3cde3575abbbfdb6150149c41609440b",
+        "bytes": 11054
+      },
+      {
+        "path": "src/dormouse_train/train/ema.py",
+        "sha256": "b8adaaeefdda9a01e8d653b3355d2c74d84443d3cb8025d369198a59a0f198a5",
+        "bytes": 6943
+      },
+      {
+        "path": "src/dormouse_train/train/freeze.py",
+        "sha256": "1228733cb3f31ef722fa755c1133f5941ea875d0515d19cc33caab00ef209e39",
+        "bytes": 3569
+      },
+      {
+        "path": "src/dormouse_train/train/gate.py",
+        "sha256": "ce8d365bdf26d9c501fdb5f02bc6ce3fe0e5a97a683c06ee9982eb23391ff766",
+        "bytes": 6434
+      },
+      {
+        "path": "src/dormouse_train/train/gpulock.py",
+        "sha256": "08258c5005fa1937f1251d06c445317fafd34555806d3d479cca205d6c7c4a07",
+        "bytes": 6890
+      },
+      {
+        "path": "src/dormouse_train/train/gradclip.py",
+        "sha256": "30d75a3e69939661bb7215e14153ca6468c2cbaa71f7426d4c6a149a279e3995",
+        "bytes": 5193
+      },
+      {
+        "path": "src/dormouse_train/train/graph.py",
+        "sha256": "a54ebdd1fa39137712f8275f1673c21db08744e336df213b3a64d9e363b915b3",
+        "bytes": 24473
+      },
+      {
+        "path": "src/dormouse_train/train/health.py",
+        "sha256": "3c298c274778c3979fb5e3d251bc830a3dc947d7312410c87f681b0e8fd35ef7",
+        "bytes": 2752
+      },
+      {
+        "path": "src/dormouse_train/train/rate.py",
+        "sha256": "b929c2c941c4461bbdf99c98af155ff0dfff8b4bba560d990c32b4f8b922f007",
+        "bytes": 1247
+      },
+      {
+        "path": "src/dormouse_train/train/resume.py",
+        "sha256": "6414c25b24060ea333e1ea87024610cc254df82f3d1f60ef0a5a7184e8304c46",
+        "bytes": 11188
+      },
+      {
+        "path": "src/dormouse_train/train/schedule.py",
+        "sha256": "62ee642178dbeef6fb643a0707a6139b0d601ca367482d59bb7bef9ef7185abc",
+        "bytes": 6282
+      },
+      {
+        "path": "src/dormouse_train/train/step.py",
+        "sha256": "e434e1ff6500153f1dd5a825fd079d87d677ec9547bb983e5a232f9cc7089aa9",
+        "bytes": 8984
+      },
+      {
+        "path": "src/dormouse_train/train/stopflag.py",
+        "sha256": "c9ce100e922abd8777056902dc4a739aedf82a684c52510799aa49ce36245ace",
+        "bytes": 1874
+      },
+      {
+        "path": "src/dormouse_train/train/trainer.py",
+        "sha256": "999e68706531780fa2903530c3c3ea61c733edaf004ec80acca4d7fa8ad628a6",
+        "bytes": 40828
+      },
+      {
+        "path": "src/dormouse_train/train/wiring.py",
+        "sha256": "383fd615b65dfc5bc1f702163e8d428a0a40e15e9f20cea54f78055a4c1b906d",
+        "bytes": 4942
+      }
+    ]
+  },
+  "uv_lock_sha256": "3f31a4e65652a8ace4cd67b9e9363a4a6738339c8cd2c0b2ae7a5d83e0072f5c",
+  "tokenizer32k_special_json_sha256": "0eaa43c92f155dde98041a768be28beab0c689e8509f5886e78293e295c9ba77",
+  "tokenizer32k_special_expected_prefix": "0eaa43c9",
+  "tokenizer32k_special_matches_expected": true,
+  "configs": {
+    "configs/production.toml": {
+      "raw_sha256": "2c885c728882699faecef2c66e00e9540c8153edb8ae9432cd11b1c713eafdd1",
+      "canonical_sha256": "89721cb27773de9c40c5cff93ddf59485dfd12801b10dcbeb104648ed0fd28a7",
+      "checkpoint_config_sha256": "89721cb27773de9c40c5cff93ddf59485dfd12801b10dcbeb104648ed0fd28a7",
+      "load_mode": "missing_data_paths_faked"
+    },
+    "configs/train600m_run.toml": {
+      "raw_sha256": "787ce36d2ff008cf5dd353c3916392dde7fa86e5b77debbbb1931ed2722db705",
+      "canonical_sha256": "63c48232aed8710ff09e59c4ea499999ac9100c5354472c981555c1ce5dbae94",
+      "checkpoint_config_sha256": "63c48232aed8710ff09e59c4ea499999ac9100c5354472c981555c1ce5dbae94",
+      "load_mode": "normal"
+    },
+    "configs/loop_ab/a.toml": {
+      "raw_sha256": "97b0b74a2613f03b5a199258fdcbe97c2a7b9415c6e854b19fbcda41d888591c",
+      "canonical_sha256": "02a3b837eb919d54a2b1af7742efadf0e7758c29a0e3a9c6a2cde9eb5b165d2a",
+      "checkpoint_config_sha256": "02a3b837eb919d54a2b1af7742efadf0e7758c29a0e3a9c6a2cde9eb5b165d2a",
+      "load_mode": "normal"
+    },
+    "configs/loop_ab/a2.toml": {
+      "raw_sha256": "8b9214d1ecd10d7a4f3e0b0a14bc66f800cf99fa72cb5451988ec852c6d62f8d",
+      "canonical_sha256": "3f6e0da8f41acbd5d037b481fae92b239fb447250a2cb839ca1768eefc7961f1",
+      "checkpoint_config_sha256": "3f6e0da8f41acbd5d037b481fae92b239fb447250a2cb839ca1768eefc7961f1",
+      "load_mode": "normal"
+    },
+    "configs/train138m.toml": {
+      "raw_sha256": "a617bf7e6f3cd557b6daf123de364427b4579d998992e4971312d9f4e1555475",
+      "canonical_sha256": "100d3275cea66277afe703db44ae9573aa9f92585f74a99fba68e87738726189",
+      "checkpoint_config_sha256": "100d3275cea66277afe703db44ae9573aa9f92585f74a99fba68e87738726189",
+      "load_mode": "missing_data_paths_faked"
+    },
+    "configs/sft_agent.toml": {
+      "raw_sha256": "4c97abf12314f93dade3728b6bc4c999e87f48c5b0dbf8fc5d1888e11ac6c65a",
+      "canonical_sha256": "3e7c4900210042beb6d2f67461a27fbff630119fc6a675c5118afe2e9d1b8b4b",
+      "checkpoint_config_sha256": "3e7c4900210042beb6d2f67461a27fbff630119fc6a675c5118afe2e9d1b8b4b",
+      "load_mode": "missing_data_paths_faked"
+    }
+  },
+  "dataclass_schema_sha256": {
+    "Config": "6a5c6f0fe935b2d8b0976ecd40b3d8c36d3aec40a6ced6374f2d3207f08351d2",
+    "ModelConfig": "21e486dcc7ee81ade1ca0a360878eacb883ca2b67f7fdf26feb3748298e2aaab",
+    "DataConfig": "caecfa750f20e3e2bb43bfb51608830a981203bef383f2cda6cc731c556dbadf",
+    "TrainConfig": "7048c8cfb4d6b51f56c99cdb488123557a2b9f4c834860d96240bb677063ad11"
+  },
+  "oracle_cpu_tests": {
+    "command": "cd /home/sehaxe/dormouse2/wt-v4-oracle && CUDA_VISIBLE_DEVICES=\"\" PYTHONPATH=src:../core/src:../dormouse-kernels/src /home/sehaxe/dormouse2/wt-v3/.venv/bin/python -m pytest tests -q -m \"not gpu\" -p no:cacheprovider",
+    "exit_code": 1,
+    "log_file": "/home/sehaxe/dormouse2/train/v4/oracle/pytest_oracle.txt",
+    "log_sha256": "b6da37d7501e472f8a837efd5d25bc603d6bad3d5bc3f7f2d5c977459631be7a",
+    "summary": "57 failed, 1263 passed, 37 skipped, 30 deselected, 2 warnings in 158.81s (0:02:38)",
+    "counts": {
+      "failed": 57,
+      "passed": 1263,
+      "skipped": 37,
+      "deselected": 30,
+      "warnings": 2
+    },
+    "total": 1387,
+    "failed_nodeids": [
+      "tests/test_checkpoint.py::test_a_vocabulary_mismatch_is_refused",
+      "tests/test_cli_doctor.py::test_the_old_sft_corpus_is_known_bad",
+      "tests/test_cli_eval.py::test_a_pretrain_config_reads_the_token_bin",
+      "tests/test_cli_eval.py::test_an_sft_config_reads_the_mask_aware_bin",
+      "tests/test_config_budget.py::test_every_unbudgeted_config_is_refused_for_the_recorded_reason",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[chat_v3.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[cont_v1.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[keystore_k0.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[keystore_k1.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[masterpiece.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[production.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_agent.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_agent_clean.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_agent_v2.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_agent_v2_full.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_agent_v2_lastblock.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[sft_chat.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[train138m.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[train_100m_gqa.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[train_100m_loop2.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[train_100m_sft_v2.toml]",
+      "tests/test_config_budget.py::test_a_shipped_config_points_at_data_that_exists[train_fp4_rank256.toml]",
+      "tests/test_declared_params.py::test_train138m_builds_the_measured_parameter_count",
+      "tests/test_declared_params.py::test_metrics_fixture_quotes_the_same_parameter_count",
+      "tests/test_declared_params.py::test_metrics_json_quotes_the_same_parameter_count",
+      "tests/test_delta.py::test_delta_experts_parse_from_the_config",
+      "tests/test_eightbit.py::test_the_8bit_arm_matches_the_adamw_recipe",
+      "tests/test_freeze.py::test_every_pattern_matches_something",
+      "tests/test_freeze.py::test_the_format_slice_trains_the_tied_head_and_the_final_norm",
+      "tests/test_freeze.py::test_the_optimizer_owns_no_frozen_parameter[adamw-head]",
+      "tests/test_freeze.py::test_the_optimizer_owns_no_frozen_parameter[adamw8bit-head]",
+      "tests/test_freeze.py::test_the_optimizer_owns_no_frozen_parameter[muon-last_block]",
+      "tests/test_freeze.py::test_frozen_weights_do_not_move_after_a_step",
+      "tests/test_freeze.py::test_a_format_step_moves_the_tied_head_and_not_the_frozen_body",
+      "tests/test_freeze.py::test_a_frozen_run_reports_both_counts",
+      "tests/test_invariants.py::test_no_hand_written_parameter_count",
+      "tests/test_lowbit_scale_floor.py::test_construction_chooses_the_configured_arithmetic",
+      "tests/test_moe_split.py::test_config_refuses_negative_and_orphan_expert_ffn",
+      "tests/test_moe_split.py::test_shipped_moe_config_regression_total",
+      "tests/test_production_defaults.py::test_the_production_config_names_every_measured_mechanism",
+      "tests/test_production_defaults.py::test_the_built_model_has_ternary_weights_and_the_pure_norm",
+      "tests/test_production_defaults.py::test_the_built_model_requests_the_full_loop_four_bit_store",
+      "tests/test_production_defaults.py::test_the_trainer_built_a_cap_and_an_average",
+      "tests/test_production_defaults.py::test_the_ternary_code_is_built_once_and_then_reused",
+      "tests/test_production_defaults.py::test_the_four_bit_segment_reports_its_counter",
+      "tests/test_production_defaults.py::test_the_gradient_cap_clips_a_spike",
+      "tests/test_production_defaults.py::test_the_weight_average_takes_a_step_and_moves",
+      "tests/test_production_defaults.py::test_packing_changes_the_step_budget",
+      "tests/test_v3_m4_stack.py::test_production_param_count_meta",
+      "tests/test_wave1b_m1.py::test_both_eightbit_arms_receive_adamw_betas",
+      "tests/test_wave1b_m1.py::test_body_only_refuses_a_tensor_lr_at_load",
+      "tests/test_wave1b_m1.py::test_body_only_refuses_a_tensor_lr_in_any_group",
+      "tests/test_wave1b_m8.py::test_handler_missing_optional_becomes_loud[torch-torch]",
+      "tests/test_wave1b_m8.py::test_handler_missing_optional_becomes_loud[torch.cuda-torch]",
+      "tests/test_wave1b_m8.py::test_handler_missing_optional_becomes_loud[fla-fla]",
+      "tests/test_wave1b_m8.py::test_handler_missing_optional_becomes_loud[triton-triton]",
+      "tests/test_wave1b_m8.py::test_handler_missing_non_optional_passes_through"
+    ],
+    "error_nodeids": [],
+    "top_failing_files": [
+      {
+        "file": "tests/test_config_budget.py",
+        "count": 18
+      },
+      {
+        "file": "tests/test_production_defaults.py",
+        "count": 9
+      },
+      {
+        "file": "tests/test_freeze.py",
+        "count": 8
+      },
+      {
+        "file": "tests/test_wave1b_m8.py",
+        "count": 5
+      },
+      {
+        "file": "tests/test_declared_params.py",
+        "count": 3
+      },
+      {
+        "file": "tests/test_wave1b_m1.py",
+        "count": 3
+      },
+      {
+        "file": "tests/test_cli_eval.py",
+        "count": 2
+      },
+      {
+        "file": "tests/test_moe_split.py",
+        "count": 2
+      },
+      {
+        "file": "tests/test_checkpoint.py",
+        "count": 1
+      },
+      {
+        "file": "tests/test_cli_doctor.py",
+        "count": 1
+      },
+      {
+        "file": "tests/test_delta.py",
+        "count": 1
+      },
+      {
+        "file": "tests/test_eightbit.py",
+        "count": 1
+      },
+      {
+        "file": "tests/test_invariants.py",
+        "count": 1
+      },
+      {
+        "file": "tests/test_lowbit_scale_floor.py",
+        "count": 1
+      },
+      {
+        "file": "tests/test_v3_m4_stack.py",
+        "count": 1
+      }
+    ],
+    "note": "pre-existing environment failures: data paths under /mnt and the wt-v3 untracked corpora are absent from the clean worktree"
+  },
+  "probe_digests": {
+    "PROBES.json_sha256": "35bec814e18a6884ec2d53b0de64c61ac5da7d9c4878f5384229afe15e8cdb31",
+    "P1": {
+      "step_count": 20,
+      "per_step_loss_fp64_sha256": "50c3f819b4f6d847621e0af3fe4b5470fa0243c87f229bbbb08481792198dfe6",
+      "final_logits_sha256": "dd35bebd963fccb1272f97c29acfb05f9741525dc247b0668f951da185639e19",
+      "final_state_dict_sha256": "110afbd41869bedb48ed2771a780f508f6e9df36c75a1ec567d20bc1d932cef8",
+      "counters_snapshot_sha256": "4146f3f6d08979daffc88f4291eaeaec83014a04f45c0e9ee722b8698238f5ec",
+      "journal_kinds_sha256": "74334c78dcee5265a5809150d50b1b012de37e8593766a72ecc24ac6923805f4"
+    },
+    "P2": "BLOCKED",
+    "P4": {
+      "losses_bitwise_equal": true,
+      "final_state_dict_equal": true,
+      "payload_version": 2,
+      "payload_keys": [
+        "code",
+        "config",
+        "corpus",
+        "model",
+        "optimizer",
+        "param_clip",
+        "param_names",
+        "rng",
+        "step",
+        "version"
+      ],
+      "config_sha256": "d3e16b12c12f9abd5a4d0bbeab7d42e7df4ef9916435516a979bccdc2c7656a6",
+      "refusals_sha256": "4acb7a2abe346614bea5c94cff151bc0236bc99622938396617bc8f0323e0be9"
+    },
+    "P5": {
+      "modes_summary_sha256": "e6f92d8e43b47a62340352ec1cfd859c6390e3615322a394f166798faca45217"
+    },
+    "P6": {
+      "configs_canonical_sha256": {
+        "configs/production.toml": "89721cb27773de9c40c5cff93ddf59485dfd12801b10dcbeb104648ed0fd28a7",
+        "configs/train600m_run.toml": "63c48232aed8710ff09e59c4ea499999ac9100c5354472c981555c1ce5dbae94",
+        "configs/loop_ab/a.toml": "02a3b837eb919d54a2b1af7742efadf0e7758c29a0e3a9c6a2cde9eb5b165d2a",
+        "configs/loop_ab/a2.toml": "3f6e0da8f41acbd5d037b481fae92b239fb447250a2cb839ca1768eefc7961f1",
+        "configs/train138m.toml": "100d3275cea66277afe703db44ae9573aa9f92585f74a99fba68e87738726189",
+        "configs/sft_agent.toml": "3e7c4900210042beb6d2f67461a27fbff630119fc6a675c5118afe2e9d1b8b4b"
+      },
+      "dataclass_schema_sha256": {
+        "Config": "6a5c6f0fe935b2d8b0976ecd40b3d8c36d3aec40a6ced6374f2d3207f08351d2",
+        "ModelConfig": "21e486dcc7ee81ade1ca0a360878eacb883ca2b67f7fdf26feb3748298e2aaab",
+        "DataConfig": "caecfa750f20e3e2bb43bfb51608830a981203bef383f2cda6cc731c556dbadf",
+        "TrainConfig": "7048c8cfb4d6b51f56c99cdb488123557a2b9f4c834860d96240bb677063ad11"
+      },
+      "tree_sha256": "eae2634295686a5245a3c784bfe6d1d618bbb5c18900644bc076155d2085ad32"
+    },
+    "P7": {
+      "count": 205,
+      "counts_by_kind": {
+        "LoudError": 168,
+        "refuse_moved -> LoudError": 1,
+        "_Refusal": 25,
+        "_refuse -> LoudError": 11
+      },
+      "items_sha256": "70cd656b2cbc0e5325ede794d9068f4494947b235e2ae372df73e6047257c141"
+    },
+    "P8": {
+      "status": "ok_small",
+      "scored_tokens": 16384,
+      "bpt_fp64": "5.6598867401480675",
+      "bpb_sha_formula_fp64": "2.0413726330012048",
+      "per_window_loss_sha256": "a4fd6b37e9d137849c14fedfeb3fea80d58b637cc290b9053bedc6eeabde980f",
+      "production_status": "BLOCKED"
+    },
+    "P_patch": {
+      "ternary_codes_value_sha256": "9ba664005f9fcd3b90474063d645a5da0f0eee620493e645fd550ae24eab6433",
+      "weight_codes_fp4_mismatches": 0,
+      "tiny_ternary_sha256": "8b0c30fe8397f9101eadd9d1458b3c6d2f1cab1aabf7851f85ef601900e82db8"
+    }
+  },
+  "blocked": {
+    "P2": {
+      "status": "BLOCKED",
+      "reason": "GPU0 is occupied by the LR ladder; S0 is CPU-only and must not run CUDA/GPU tests"
+    },
+    "P8_production": {
+      "status": "BLOCKED",
+      "reason": "production P8 needs the 650M P1 checkpoint and 64x2048 eval-contract windows; P2 (GPU 650M 20-step run) is GPU-blocked while GPU0 runs the LR ladder",
+      "expected_scored_tokens": 131072,
+      "expected_bpt": 4.589630127,
+      "agentic_bytes_per_token": 2.911783,
+      "denominator_rule": "agentic 2.911783 denominator is never mixed with pretrain"
+    }
+  }
+}

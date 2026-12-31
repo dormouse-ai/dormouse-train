@@ -1,0 +1,12 @@
+--- results/evo/src_base/movepick.cpp	2026-12-24 19:08:05.887392828 +0300
++++ vendor/Stockfish/src/movepick.cpp	2026-12-24 19:12:43.926714281 +0300
+@@ -224,7 +224,8 @@
+ 
+         if constexpr (Type == CAPTURES)
+             m.value = (*captureHistory)[pc][to][type_of(capturedPiece)]
+-                    + Evo::MOVE_CAPT_HIST * int(PieceValue[capturedPiece]);
++                    + Evo::MOVE_CAPT_HIST * int(PieceValue[capturedPiece])
++                    + (pos.see_ge(m, 0) ? 1024 : -1024);
+ 
+         else if constexpr (Type == QUIETS)
+         {

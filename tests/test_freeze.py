@@ -73,6 +73,34 @@ def test_the_format_slice_trains_the_tied_head_and_the_final_norm() -> None:
     )
 
 
+def test_the_format_frozen_slice_trains_the_keystore() -> None:
+    """The base holds no store tensors, so freezing them leaves the store untrained."""
+    config = _small("format_frozen")
+    config = dataclasses.replace(config, model=dataclasses.replace(config.model, keystore_bits=4))
+    model, *_ = Trainer(config, steps=1, device="cpu").build(1)
+    params = dict(model.named_parameters())
+    assert params["keystore.key_proj.weight"].requires_grad, "the store starts random"
+    assert params["keystore.temperature"].requires_grad
+    assert params["keystore.out_proj.weight"].requires_grad
+
+
+def test_the_format_frozen_slice_trains_the_loop_gates() -> None:
+    """A one-pass base builds no gates, so freezing them leaves the loop untrained."""
+    config = _small("format_frozen")
+    config = dataclasses.replace(
+        config,
+        model=dataclasses.replace(
+            config.model, loop_passes=2, loop_bias_start=2.2, loop_bias_end=2.2
+        ),
+    )
+    model, *_ = Trainer(config, steps=1, device="cpu").build(1)
+    params = dict(model.named_parameters())
+    assert params["loop_gates.gates.0.weight"].requires_grad, "the gate starts zeroed"
+    assert params["loop_gates.gates.0.bias"].requires_grad
+    assert model.loop_gates is not None
+    assert float(model.loop_gates.exposure) == pytest.approx(2.2)
+
+
 def test_a_pattern_that_matches_nothing_refuses() -> None:
     model = torch.nn.Linear(2, 2)
     with pytest.raises(ValueError, match="not one of"):
@@ -152,3 +180,25 @@ def test_the_config_key_reaches_the_dataclass() -> None:
     assert config.train.trainable == "format", (
         "configs/sft_format.toml names a frozen slice but it did not reach the config"
     )
+
+
+@pytest.mark.parametrize("slice_name", ["format", "format_frozen"])
+def test_the_format_slices_train_step_jepa_and_tape(slice_name: str) -> None:
+    """Heads built on top of the base must not be frozen by a format slice.
+
+    A StepJEPA arm or a tape arm frozen under `format_frozen` would train the
+    slice and leave the new head at random init, the same defect the keystore
+    and loop-gates patterns were added for.
+    """
+    config = _small(slice_name)
+    config = dataclasses.replace(
+        config,
+        model=dataclasses.replace(config.model, step_jepa_weight=1.0, tape_cells=32, loop_passes=2),
+    )
+    model, *_ = Trainer(config, steps=1, device="cpu").build(1)
+    params = dict(model.named_parameters())
+    assert params["step_jepa.to_slots.weight"].requires_grad, "JEPA encoder frozen"
+    assert params["step_jepa.predictor.2.weight"].requires_grad, "JEPA predictor frozen"
+    assert params["step_jepa.slot_bias"].requires_grad, "JEPA slot bias frozen"
+    assert params["tape.key.weight"].requires_grad, "tape key projection frozen"
+    assert params["tape.add.weight"].requires_grad, "tape add projection frozen"

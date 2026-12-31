@@ -123,6 +123,8 @@ def factor_kernel(
     worst,
     multiple,
     alpha,
+    clip_count,
+    clip_min_bits,
     BLOCK: tl.constexpr,
     CODE: tl.constexpr,
 ):
@@ -177,6 +179,10 @@ def factor_kernel(
 
     if factor < 1.0:
         tl.atomic_add(scaled, 1)
+        #: No atomic: Triton atomics reject int16, and this grid is one program
+        #: per row, so no other program can touch this row's count concurrently.
+        tl.store(clip_count + pid, (tl.load(clip_count + pid) + 1).to(tl.int16))
+    tl.atomic_min(clip_min_bits + pid, tl.cast(factor, tl.int32, bitcast=True))
     tl.atomic_min(worst, tl.cast(factor, tl.int32, bitcast=True))
 
 

@@ -103,7 +103,7 @@ def test_replay_text_reaches_the_loss_and_the_gradient(tmp_path) -> None:
         optimizer = torch.optim.SGD(model.parameters(), lr=0.0)
         result = train_step(model, optimizer, x, y, clip=1.0, mask=mask)
         grads = [p.grad.detach().clone() for p in model.parameters() if p.grad is not None]
-        return result.loss, grads
+        return float(result.loss), grads
 
     loss_low, grads_low = one(low)
     loss_high, grads_high = one(high)

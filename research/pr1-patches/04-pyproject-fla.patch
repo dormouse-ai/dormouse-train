@@ -1,0 +1,12 @@
+diff --git a/pyproject.toml b/pyproject.toml
+index 0095bcb..c684c4d 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -13,6 +13,7 @@ classifiers = [
+ requires-python = ">=3.13"
+ dependencies = [
+   "dormouse-core",
++  "flash-linear-attention>=0.6.1",
+   "numpy>=2.0",
+   "tokenizers>=0.23",
+   "torch>=2.9",

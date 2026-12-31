@@ -62,8 +62,10 @@ from .mtp import build_mtp
 from .passsignals import PassSignals
 from .selfcost import SelfCost
 from .slots import SlotMemory
+from .step_jepa import StepJepaHead
 from .token_merge import MergeState, TokenMerge
 from .vision import Projector
+from .vision_encoder import VisionEncoder
 
 __all__ = ["DormouseModel", "Projector"]
 
@@ -130,8 +132,13 @@ class DormouseModel(LossMixin, nn.Module):
             self.loop_anchor = nn.Parameter(
                 torch.full((self.loop_passes - 1,), theta), requires_grad=True
             )
-        self.tape = tape.Tape(config.tape_cells, config.d_model) if config.tape_cells else None
+        self.tape = (
+            tape.Tape(config.tape_cells, config.d_model, address_mode=config.tape_address_mode)
+            if config.tape_cells
+            else None
+        )
         self.tape_read_mode = config.tape_read_mode
+        self.tape_address_mode = config.tape_address_mode
         #: One scale per extra pass. It exists only for the learned arm, so the additive
         #: and fixed arms keep their old state dicts and optimizer parameter counts.
         self.tape_alpha: nn.Parameter | None = None
@@ -216,7 +223,14 @@ class DormouseModel(LossMixin, nn.Module):
             self.pass_shift = nn.Parameter(torch.zeros(config.loop_passes, config.d_model))
             self.pass_scale = nn.Parameter(torch.zeros(config.loop_passes))
         self.experts = (
-            DeltaExperts(config.d_model, config.delta_experts, config.delta_rank, config.delta_topk)
+            DeltaExperts(
+                config.d_model,
+                config.delta_experts,
+                config.delta_rank,
+                config.delta_topk,
+                weight_qat=config.weight_qat,
+                factor_bits=config.factor_bits,
+            )
             if config.delta_experts
             else None
         )
@@ -224,7 +238,30 @@ class DormouseModel(LossMixin, nn.Module):
         self.last_recursion_count: torch.Tensor | None = None
         self.vision_tokens = int(config.vision_tokens)
         self.projector: Projector | None = None
-        if config.vision:
+        self.vision_encoder: VisionEncoder | None = None
+        if config.vision_encoder:
+            if config.vision or config.vision_tokens:
+                raise LoudError(
+                    "the native vision encoder and the placeholder projector do not combine",
+                    "run one vision interface: vision_encoder, or vision + vision_tokens",
+                )
+            if not 0 <= config.vision_marker < config.vocab:
+                raise LoudError(
+                    f"vision_encoder needs a <|image|> marker id in [0, vocab), "
+                    f"got vision_marker={config.vision_marker} with vocab={config.vocab}",
+                    "set model.vision_marker (production 64k plan: 65526)",
+                )
+            try:
+                self.vision_encoder = VisionEncoder(
+                    config.d_model,
+                    image_size=config.vision_image_size,
+                    patch=config.vision_patch,
+                    encoder_dim=config.vision_encoder_dim,
+                    layers=config.vision_encoder_layers,
+                )
+            except ValueError as error:
+                raise LoudError(str(error), "fix the model.vision_* geometry") from error
+        elif config.vision:
             if not 0 < self.vision_tokens < config.seq_len:
                 raise LoudError(
                     f"vision needs 1..seq_len-1 placeholders, got {self.vision_tokens}",
@@ -235,6 +272,11 @@ class DormouseModel(LossMixin, nn.Module):
             raise LoudError(
                 f"vision_tokens={self.vision_tokens} with vision off",
                 "set vision=true to build the projector, or vision_tokens=0",
+            )
+        elif config.vision_marker != -1:
+            raise LoudError(
+                f"vision_marker={config.vision_marker} with vision_encoder off",
+                "set vision_encoder=true to use a marker, or vision_marker=-1",
             )
         kinds = switch_deepest(
             expand_pattern(config.attn_pattern, config.layers), config.attn_parallax
@@ -340,7 +382,43 @@ class DormouseModel(LossMixin, nn.Module):
                     "the store is measured on the one-pass pretrain path: no scan, no "
                     "packing of the stream, no mechanism that rewrites the token order",
                 )
-            self.keystore = KeyStore(config.d_model, bits=config.keystore_bits)
+            self.keystore = KeyStore(
+                config.d_model,
+                bits=config.keystore_bits,
+                search=config.keystore_search,
+                ivf_clusters=config.keystore_ivf_clusters,
+                ivf_probes=config.keystore_ivf_probes,
+            )
+        #: The StepJEPA head is built last, after every shared parameter (the
+        #: keystore's rule): a control and a JEPA arm with the same seed then
+        #: start with bit-identical weights everywhere they share a tensor,
+        #: and the `step_jepa_weight = 0` arm's state dict has no new keys.
+        self.step_jepa: StepJepaHead | None = None
+        self.last_step_jepa_loss: float | None = None
+        self.last_step_jepa_pairs: int = 0
+        self.last_step_jepa_parts: tuple[float, float, float, float] | None = None
+        if config.step_jepa_weight > 0.0:
+            refused = [
+                name
+                for name, on in (
+                    ("patch_size > 1", config.patch_size > 1),
+                    ("sleep_chunks > 1", config.sleep_chunks > 1),
+                )
+                if on
+            ]
+            if refused:
+                raise LoudError(
+                    f"step_jepa_weight={config.step_jepa_weight} cannot run with "
+                    f"{', '.join(refused)}; the objective needs the whole turn "
+                    "hidden stream in one forward",
+                    "run the plain single-window path, or set step_jepa_weight = 0",
+                )
+            self.step_jepa = StepJepaHead(
+                config.d_model,
+                var_weight=config.step_jepa_var_weight,
+                cov_weight=config.step_jepa_cov_weight,
+                contrast_weight=config.step_jepa_contrast_weight,
+            )
 
     def prepare_keystore(self, batch: int, tokens: int) -> None:
         """Preallocate the store's cells and diagnostics for one window.
@@ -365,9 +443,12 @@ class DormouseModel(LossMixin, nn.Module):
         x: torch.Tensor,
         counters: Counters | None = None,
         vision: torch.Tensor | None = None,
+        images: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """`x [batch, seq]` token ids → `logits [batch, seq, vocab]`."""
-        return cast(torch.Tensor, self.head(self._hidden(x, counters, vision=vision)))
+        return cast(
+            torch.Tensor, self.head(self._hidden(x, counters, vision=vision, images=images))
+        )
 
     def _hidden(
         self,
@@ -375,6 +456,7 @@ class DormouseModel(LossMixin, nn.Module):
         counters: Counters | None = None,
         on_pass: Callable[[int, torch.Tensor], None] | None = None,
         vision: torch.Tensor | None = None,
+        images: torch.Tensor | None = None,
         state: list[torch.Tensor | None] | None = None,
         state_out: list[torch.Tensor | None] | None = None,
         embedded: bool = False,
@@ -509,13 +591,20 @@ class DormouseModel(LossMixin, nn.Module):
                     counter="tape_write",
                     why="every pass with tape cells must write and read the bank",
                 )
+                if self.tape_address_mode == "content":
+                    counters.enable(
+                        "tape_content_reads",
+                        counter="tape_content_reads",
+                        why="content addressing must report its causal reads; zero "
+                        "would mean the stream silently took the per-position path",
+                    )
             if self.config.attn_parallax:
                 counters.enable(
                     "parallax",
                     counter="parallax_fwd",
                     why="every switched layer must run the Parallax kernel, not plain GQA",
                 )
-            if self.projector is not None:
+            if self.projector is not None or self.vision_encoder is not None:
                 counters.enable(
                     "vision",
                     counter="vision_tokens",
@@ -524,6 +613,18 @@ class DormouseModel(LossMixin, nn.Module):
         #: `embedded` lets a caller hand in vectors instead of token ids, which is how the
         #: byte patcher's local encoder reaches the stack.
         h = x if embedded else cast(torch.Tensor, self.embed(x))
+        if self.vision_encoder is not None:
+            if embedded:
+                raise LoudError(
+                    "the vision encoder needs token ids to find its marker",
+                    "run token-id input, or turn the byte patcher off",
+                )
+            h = loops.insert_vision_encoder(self, flat, h, images, counters)
+        elif images is not None:
+            raise LoudError(
+                "images were passed to a model with no vision encoder",
+                "set model.vision_encoder = true, or drop the images",
+            )
         if self.projector is not None:
             h = loops.project_vision(self, h, vision, counters)
         elif vision is not None:

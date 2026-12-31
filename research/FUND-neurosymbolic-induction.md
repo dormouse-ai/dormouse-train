@@ -1,0 +1,90 @@
+# FUND: Neurosymbolic induction (F04, 2026-12-18)
+
+Read-only desk study. Setting: 1x RTX 5070 Ti 16 GB, EPYC 48 threads, 125 GiB RAM; measured text point 650M model (15L d1280, KDA:GQA 2:1, ternary+nvfp4), 9146 tok/s, eval BPB 3.869 at 32.7M tokens. Tags: [MEASURED] repo evidence, [PAPER] primary source, [ESTIMATE] derived arithmetic/judgement, [DESIGN] proposed mechanism.
+
+## 1. Thesis
+
+Thesis [DESIGN]: a learned proposal/guide over a formal language, coupled to an exact symbolic interpreter plus search, can reach on reasoning tasks what needs 10^4x more pure-gradient FLOPs, because the symbolic engine supplies exact composition, exact generalisation to unseen inputs (via execution) and exact rejection of wrong candidates, while the neural part only needs to propose structure. The network does not emit answers, literal slots or full traces; it ranks typed search actions and abstraction choices. The contract is asymmetric: search may be slow, the guide may be wrong, but the checker alone accepts. This does not claim the frontier gap disappears. It applies only to covered task classes with a small exact DSL, a cheap independent checker and a guide good enough to shrink search by orders of magnitude. Elsewhere the multiplier is near 1.
+
+## 2. Arithmetic: where 10x-10^4x can come from, and its boundary
+
+Base compute anchor [ESTIMATE from MEASURED]: 6N = 3.9e9 train FLOP/token; 3.29e7 tokens per GPU-hour at 9146 tok/s; 1.28e17 train FLOP/GPU-h. The 32.7M-token point is ~3575 s ~= 1 GPU-h. A 10x-10^4x multiplier is 10-10^4 GPU-h equivalent.
+
+1. Search reduction. With grammar branching B=8-100 and program depth d=4-12, raw tree enumeration is B^d: 4e3 (B=8,d=4) up to 1e24 (B=100,d=12) [ESTIMATE]. A uniform enumerator pays ~B^d nodes. A guide with probability p1=0.3-0.7 of ranking a needed expansion first pays ~(1/p1)^d probes (plus ranking cost), so node ratio vs uniform is ~(p1*B)^d. Examples: B=20, p1=0.5, d=2 gives 100x; d=4 gives 10^4x. Beam width 8 with 0.8 recall of the needed move vs uniform 8/20=0.4 gives ~2^d (64x at d=6). Realistic guide-adjusted range on shallow programs is 10x-10^4x. Our L8 measured oracle@8 compile 0.875 / behaviour 0.000 [MEASURED] is the warning: these factors hold only if the guide ranks the correct semantic move, not just syntax.
+
+2. Exact observational pruning. For domain Y, k example inputs and type tau, merge closed subterms with equal output vectors on the examples. At most |Y|^k semantic classes per type layer, independent of syntax depth: 4-bit outputs with k=4 give <= 2^16 = 65,536 classes; booleans with k=6 give <= 64 [DESIGN/ESTIMATE]. Dedup is sound because evaluation on fixed inputs is compositional: equal values at each example stay equal in every typed context. It does not help when outputs are large strings/lists; there e-graph/library compression carries the reduction.
+
+3. Exact composition and learned library. Once abstraction A (size s) is learned, tasks using it need s fewer search levels; repeated subroutines become one library atom. DreamCoder: 128 training text-editing tasks raise held-out SyGuS solving from 3.7% to 79.6% and cut mean search 235 s -> 40 s (~21.5x solve rate, 6x speed) [PAPER]. Stitch is 3-4 orders of magnitude faster and 2 orders lighter in memory than DreamCoder's abstraction search [PAPER]. Costs are real: DreamCoder uses 20-100 CPUs for ~a day per domain [PAPER]; this is not free compute, it is a different search/sample trade.
+
+4. Sample efficiency. An exact generator labels unlimited synthetic tasks; a 2-5M guide trained on 20-100M tokens should cost <1-2 GPU-h at our throughput [ESTIMATE]. Pure-gradient failures at comparable scales [MEASURED]: decomp L5 2470 binaries (~0.25M train tokens), compile 0.958 / behaviour 0.000, constant slot accuracy 0.236; pointer L7 0.244; beam oracle@8 behaviour 0.000; logic v2 10.3k instances, train loss 0.000, comp accuracy 0.0% kk / 3.3% sat / 51.7% ent (majority 53.3%); certificates valid|correct 0% ent, 0% sat comp; Cicada S1 0.813; sudoku exact 0.000; chess mate-in-2 0.000, top1 0.343 < heuristic 0.410. The bottleneck was semantic binding/composition/search, not syntax or data volume alone.
+
+5. Why this does not generalise beyond covered classes. The multiplier needs: (a) a DSL in which the target is expressible; (b) a cheap independent exact checker; (c) a guide that finds good moves within budget; (d) a spec that identifies the intended function (finite examples underdetermine it). Where a or b fail (natural language, perception, open-ended reasoning) the thesis is silent. Where b exists but neural priors are weak, scale dominates: AlphaGeometry solves 25/30 IMO-AG-30 with symbolic DD+AR alone at 14 and LM auxiliary constructions adding 11, after 100M synthetic proofs [PAPER]; LeanDojo ReProver proves 51.2% random / 26.3% novel premises after 5 A100-days [PAPER]; AlphaProof uses a 3B model, 300B pretraining tokens, ~80M auto-formalized problems, ~80,000 TPU-days RL and multi-day inference for IMO 2024 silver 28/42 [PAPER]. Those are 10^3-10^6x our compute. Covered classes worth testing at our scale: straight-line expression/decomp templates with solver-completed constants, list/string transformations, finite logic/constraints, symbolic regression. Hard formal math and open-ended BPB are not covered.
+
+## 3. Primary literature (checked against arXiv/DOI pages; arXiv IDs where venue unverified)
+
+| Area | Primary source | Finding / limit | Tag |
+|---|---|---|---|
+| Wake-sleep library + neural guide | Ellis et al., DreamCoder, PLDI 2021 (arXiv:2006.08381); Grand et al., LILO, ICLR 2024 (arXiv:2310.19791) | Joint library learning + recognition model solves more and faster; SyGuS text 3.7%->79.6% (128 train tasks); LILO adds LLM synthesis + Stitch + AutoDoc on string/scene/graphics tasks. Fixed DSLs, heavy CPU search. | [PAPER] |
+| Library compression | Bowers et al., Stitch, POPL 2023 (arXiv:2211.16605) | Corpus-guided top-down abstraction learning 3-4 orders faster, 2 orders less memory than DreamCoder abstraction, comparable/better compression. Refactors existing corpus; does not search from scratch. | [PAPER] |
+| Neural-guided bottom-up search | Odena et al., BUSTLE (arXiv:2007.14381); Shi et al., CrossBeam, ICLR 2022 (arXiv:2203.10452); Shi et al., LambdaBeam (arXiv:2306.02049) | Neural policies rank combinations of executed subprograms / lambda functions; explore far less of search space than enumeration; LambdaBeam handles higher-order functions/lambdas. Narrow list/string/logic DSLs, per-domain training. | [PAPER] |
+| Sketches + symbolic constraints | Nye et al., Learning to Infer Program Sketches, ICML 2019 (arXiv:1902.06349); Zhang et al., Neural Guided miniKanren, NeurIPS 2018 (arXiv:1809.02840); Liang et al., Neural Symbolic Machines, ACL 2017 (arXiv:1611.00020) | Learned sketch/neural model chooses where to invoke symbolic search; neural programmer + Lisp interpreter with search pruning, weak supervision. Fixed DSL/skeletons; neural proposal still needs strong task-specific supervision. | [PAPER] |
+| ILP | Evans & Grefenstette, DeltaILP, JAIR 2018 (arXiv:1711.04574); Cropper & Morel, Popper, Machine Learning (arXiv:2005.02259) | Exact logic programs, data-efficient, noise-robust differentiable variant; Popper learns from failures to prune. Logic-only, search explosion, noisy/continuous data hard. | [PAPER] |
+| Differentiable execution | Reed & de Freitas, Neural Programmer-Interpreters, ICLR 2016 (arXiv:1511.06279); Manhaeve et al., DeepProbLog, NeurIPS 2018 (arXiv:1805.10872) | Learned execution / neural predicates + probabilistic logic; compositional reuse. Approximate semantics, no exact guarantee; discrete search scales poorly. | [PAPER] |
+| Verifier-gated formal search | Trinh et al., AlphaGeometry, Nature 625:476-482 (2024); Hubert et al., AlphaProof, Nature 651:607-613 (2026); Yang et al., LeanDojo, NeurIPS 2023 (arXiv:2306.15626) | 25/30 geometry (DD+AR 14 + LM 11); Lean RL with 3B model/80k TPU-days, IMO 2024 28/42 silver; ReProver 51.2% random/26.3% novel premises, 5 A100-days. Verifier guarantees correctness, not cheapness. | [PAPER] |
+| LLM proposal + evaluator / ARC | Butt et al., CodeIt, ICML 2024 (arXiv:2402.04858); Wang et al., Hypothesis Search, ICLR 2024 (arXiv:2309.05660); Romera-Paredes et al., FunSearch, Nature 625:468-475 (2024) | CodeIt 15% ARC eval; Hypothesis Search 30% on 100-task ARC subset vs 17% direct; FunSearch frozen LLM + ~1e6 evaluator samples finds new cap-set/bin-packing programs. Real gains, still expensive pretrained models, ARC far from solved. | [PAPER] |
+
+## 4. NEW mechanism: Semantic-Frontier Synthesis (SFS), invariants, verifier gate
+
+Mechanism [DESIGN], different from emitting answers/traces or full programs:
+1. Typed formal core. Small simply typed lambda calculus over Int/List/String/Bool with conditionals, recursion through fold/map, no side effects. Tasks are I/O pairs E = {(x_i, y_i)}_{i=1..k}; an interpreter gives exact denotation for all inputs.
+2. Semantic frontier. Bottom-up type-directed search keeps one minimal representative per (type, output vector on E) equivalence class. Literals, constants and arithmetic parameters are completed by an exact constraint/SMT step from E, never by the neural head. Deep/composite programs are built from equivalence-class representatives.
+3. Neural guide only orders. A 2-10M transformer sees E, semantic signatures of frontier items, type and counterexample residuals; it scores which expansion or learned abstraction to try next. Every type-correct production stays in a fallback queue, so guide errors cost time, never completeness within a size/depth bound.
+4. Wake-sleep training. Synthetic generator emits random DSL programs and their exact I/O; guide trains on solved search trajectories selected by the exact checker (on-policy, like BUSTLE/CrossBeam), not answer-conditioned traces. Solved corpora are compressed into typed abstractions (Stitch-style) and added to the library; repeat. Failed candidates yield checked counterexamples, not gold answers.
+5. Why this attacks our failed line: decomp L6-L8 failed on pointer slot binding and oracle@8 missing correct literals; SFS never asks the model to bind literals (solver does), only ranks template/structure classes with search fallback. Logic v2 failed because certificates were answer-conditioned artefacts (0% valid|correct); SFS constructs proofs by exact search and checks each step, so validity is by construction. Sudoku/chess loops fixed-point collapsed in the weights; exact propagation/search handles constraints, neural only orders it.
+
+Invariants [DESIGN]:
+I1 Sound acceptance: accepted(p) iff independent checker passes p on E and sealed probe set T; neural score/confidence never enters acceptance.
+I2 Observational congruence: same type and equal outputs on E => interchangeable in every typed context w.r.t. E; merging cannot lose an E-correct behaviour class, and every frontier class has a representative within the size bound.
+I3 Guide-neutral completeness: for any guide weights, a solution of size <= L in G is reached in finite expansions if the fallback queue is exhausted; neural ordering only changes which node is expanded first, so a missed proposal cannot zero a class.
+I4 No leakage: guide sees E and checked counterexamples only; gold programs/traces never enter prompts; train/test tasks disjoint by program hash and semantics.
+I5 Library soundness: every added abstraction is type-correct, beta-reduces to its body, and passes exact equivalence tests on a sealed input battery; failed addition is rolled back and cannot alter denotations of solved programs.
+I6 Counterexample monotonicity: E only grows with checked counterexamples; no example deleted; sealed T used only at evaluation time, never in search.
+I7 Underdetermination honesty: exact semantics guarantees the accepted program runs correctly, not that E uniquely identifies the intended function. Report fit-to-E and sealed-probe accuracy separately; tie-break by MDL/library prior; do not call fit-to-E generalisation.
+
+External verifier gate [DESIGN]: acceptance runs an independently written checker, not the search interpreter. Cross-check semantics with a second implementation where an external anchor exists: Python arbitrary-precision integers vs compiled C probes (decomp harness already exists [MEASURED]); truth-table/closure enumeration for logic; random-program differential tests between interpreters before any synthesis run. Self-tests include gold programs accepted 100%, mutated programs rejected 100%, and zero accepted failures on sealed probes. No LLM judge, no golden hash of own output.
+
+## 5. Decisive cheap experiment (<=50 GPU-h; CPU search now, GPU training when free)
+
+Primary domain: typed list/int lambda-DSL (primitives: nil/cons/head/tail/len,+,-,*,<,=,if,map,filter,fold,append/reverse/take/drop; ~16 primitives, integer constants completed by solver). Generate 20k train / 1k val / 250 test tasks from random programs of AST depth 2-8; each task has 6 visible I/O pairs (list lengths 0-12) and 16 sealed probe inputs (lengths 0,1,13-32, edge values). Train split random; test split requires compositions of 2 depth-4-6 subprograms or depth-8-10 programs with unseen combinations, semantics-hash disjoint. Gold sanity: 250/250 checker pass.
+
+Arms (same train tasks, no test visibility):
+A. Pure neural: 2-5M transformer, I/O examples -> program tokens, CE on gold program, exact checker at output; 20-100M train tokens, 1-3 GPU-h [ESTIMATE].
+B. Symbolic-only: exact semantic-frontier bottom-up search + observational dedup + solver-completed constants, uniform order, 10^5 expanded states/task budget (extended probe up to 10^7 for B where feasible), CPU.
+C. SFS: same search + trained neural guide ordering; 10^5 states/task; fallback on.
+D. C + library wake-sleep (5 cycles, Stitch-style compression, soundness checks).
+Ablations: random guide, no-library C, no-solver-completion C.
+Cost [ESTIMATE]: CPU search 250 tasks x 3 arms x <=10 CPU-s = ~2 CPU-h plus extended probe; GPU <=10-20 GPU-h, inside 50 GPU-h cap. CPU-only pre-registration and search infrastructure can start now; Phase 0 keeps GPU0.
+
+Pre-registered gates (pass requires all G1-G4):
+G0 Soundness: independent checker/gold tests 100%; 0 accepted programs fail sealed probes; 0 checker disagreements vs second implementation.
+G1 Generalisation: arm C exact solve >= 0.80 on composition split (all 16 sealed probes correct per task; no partial credit).
+G2 Guide value: at 80% solve rate, arm C uses >= 10x fewer expanded states than uniform arm B; and at matched 10^5-state budget C beats B by >= 30 absolute points (or B cannot reach 80% at 10^5, then report B's extended-budget curve).
+G3 Multiplier check: pure-neural arm A exact solve <= 0.20 on composition split and estimated total FLOPs to reach C's solve rate >= 100x C's training+search FLOPs; if A matches C within <=10x total FLOPs the multiplier thesis is falsified here.
+G4 Library: arm D beats no-library C by >= 20 absolute points on composition split at equal state budget; all learned abstractions pass I5 checks (100%).
+
+Kill criteria (any stops the line, no gate edits after launch):
+- G0 failure: checker bug or any unverified acceptance.
+- Arm C < 0.80 on composition split under the budget, or arm B matches C within 3x states at equal solve rate. Uniform symbolic solving it alone means the line is classic synthesis, not neurosymbolic induction.
+- Guide cost ratio < 3x over uniform at equal solve rate (no meaningful learned guide).
+- Arm A reaches C's solve rate with <= 10x total FLOPs (multiplier arithmetic wrong).
+- Library transfer < 20 points (composition claim fails).
+- Success requires hand-written per-task skeletons, test leakage, or only passes IID split (then it is template memorisation, not general induction).
+- Budget exceeds 50 GPU-h or 48-thread CPU wall 7 days: stop and report negative.
+
+## 6. Falsification
+
+The thesis is falsified on covered classes if SFS fails to beat uniform exact search by >=10x states at equal solve rate, or if pure-neural training reaches the same exact solve rate within <=10x FLOPs, or if sound acceptance holds only because the spec is underdetermined/hidden probes leak. It is falsified as a broad frontier claim if the only workable domains are small fixed DSLs where symbolic-only solves the task or where per-domain hand engineering carries the result. It is already bounded by 2024-2026 formal systems: verifier-gated search plus neural guidance reaches IMO silver but only with 3B models, 300B pretraining tokens, ~80M formal problems and ~80k TPU-days [PAPER]; LeanDojo needs 5 A100-days for 51.2%/26.3% [PAPER]; AlphaGeometry uses 100M synthetic proofs [PAPER]. If our 650M/32.7M-token stack cannot train a guide that shrinks search 10x on the cheap benchmark, the mechanism does not transfer down to our compute. If it passes only on IID templates and dies on composition, the revival is a negative.
+
+## 7. Honest verdict
+
+Conditionally worth one bounded test; not a frontier-compute substitute. Prior negatives [MEASURED] killed naive neural emission of formal objects (compile 0.958 vs behaviour 0.000; certificates 0%; oracle@8 behaviour 0.000), and those numbers remain the bar: SFS only changes the division of labour by making the symbolic engine own exact semantics/constants/proof steps and making the network a small ranker over semantic search states. On covered classes the arithmetic supports 10x-10^4x compute-equivalent gains if and only if G2/G4 pass; on open-ended BPB, language and frontier reasoning the multiplier is ~1, and the 10^4-10^5x gap stays. Published evidence shows verifier-gated search is real and strong at frontier scale, while costing frontier compute. Run the pre-registered CPU+<=50 GPU-h experiment; kill on G0-G4 failure. P(gates pass) ~0.25 [ESTIMATE]; P(transfer beyond toy DSL to a general frontier lever) < 0.10 [ESTIMATE]. Revive the program line only as narrow, verifier-gated induction, not as a trick to close the compute gap.

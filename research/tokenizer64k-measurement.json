@@ -1,0 +1,99 @@
+{
+ "sample_bytes": 210129848,
+ "sample_chunks": 63,
+ "special_strings_replaced_in_sample": 22,
+ "bpe_train_s": 75.3,
+ "control32_train_s": 67.2,
+ "base_vocab_rows": 65527,
+ "final_vocab": 65536,
+ "marker_ids": {
+  "<|user|>": 65527,
+  "<|assistant|>": 65528,
+  "<|end|>": 65529,
+  "<|tool|>": 65530,
+  "<tool_call>": 65531,
+  "</tool_call>": 65532,
+  "<|system|>": 65533,
+  "<|think|>": 65534,
+  "<|/think|>": 65535
+ },
+ "tokenizer64k_file": "tokenizer64k_atomic.json",
+ "tokenizer64k_sha256": "bf7a585a9e63e4af537e9a36662a5aadc224361d8392a65fa4b0db93426d4997",
+ "heldout_bytes": 11423531,
+ "heldout_32k_token_count_on_disk": 3141973,
+ "heldout_decode_s": 1.8,
+ "heldout": {
+  "bytes": 11423531,
+  "32k": {
+   "tokens": 3141972,
+   "distinct_ids_used": 18709,
+   "tokens_per_byte": 0.27504385465404696,
+   "bytes_per_token": 3.635783832573938,
+   "encode_s": 15.89,
+   "encode_tok_per_s": 197751
+  },
+  "64k": {
+   "tokens": 2795941,
+   "distinct_ids_used": 43875,
+   "tokens_per_byte": 0.24475278265538036,
+   "bytes_per_token": 4.08575538611151,
+   "encode_s": 12.43,
+   "encode_tok_per_s": 225003
+  },
+  "32k_same_sample": {
+   "tokens": 2928426,
+   "distinct_ids_used": 25976,
+   "tokens_per_byte": 0.2563503351109215,
+   "bytes_per_token": 3.900911616001224,
+   "encode_s": 11.64,
+   "encode_tok_per_s": 251635
+  },
+  "token_reduction_pct": 11.013,
+  "token_reduction_vs_control32_pct": 4.524,
+  "bytes_per_token_gain_pct": 12.376
+ },
+ "roundtrip_32k_prefix200k": true,
+ "roundtrip_64k_prefix200k": true,
+ "encode_batch_32k": {
+  "tokens": 3139743,
+  "s": 1.7,
+  "tok_per_s": 1844404
+ },
+ "encode_batch_64k": {
+  "tokens": 2795697,
+  "s": 1.74,
+  "tok_per_s": 1602457
+ },
+ "ru_slice_bytes": 6895342,
+ "ru_slice": {
+  "bytes": 6895342,
+  "32k": {
+   "tokens": 1200000,
+   "distinct_ids_used": 27273,
+   "tokens_per_byte": 0.17403052669468752,
+   "bytes_per_token": 5.746118333333333,
+   "encode_s": 7.75,
+   "encode_tok_per_s": 154885
+  },
+  "64k": {
+   "tokens": 1301370,
+   "distinct_ids_used": 27897,
+   "tokens_per_byte": 0.18873175543722123,
+   "bytes_per_token": 5.298525400155221,
+   "encode_s": 4.89,
+   "encode_tok_per_s": 266204
+  },
+  "32k_same_sample": {
+   "tokens": 1501474,
+   "distinct_ids_used": 19929,
+   "tokens_per_byte": 0.21775192586531603,
+   "bytes_per_token": 4.592381886066625,
+   "encode_s": 4.89,
+   "encode_tok_per_s": 307235
+  },
+  "token_reduction_pct": -8.448,
+  "token_reduction_vs_control32_pct": 13.327,
+  "bytes_per_token_gain_pct": -7.789
+ },
+ "total_s": 270.9
+}

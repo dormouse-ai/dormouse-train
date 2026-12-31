@@ -21,15 +21,16 @@ from dormouse_train.preflight import preflight
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKENIZER = ROOT / "tokenizer32k.json"
+#: The real probe captured at import, before any test can leave `shutil.disk_usage` patched.
+_REAL_DISK_USAGE = preflight_module.shutil.disk_usage
 
 
 @pytest.fixture(autouse=True)
 def _roomy_disk(monkeypatch):
     """The runner's /tmp is small; only the disk test is about disk."""
-    usage = preflight_module.shutil.disk_usage
 
     def big(path: object) -> object:
-        info = usage(path)
+        info = _REAL_DISK_USAGE(path)
         return type(info)(info.total, info.used, 100_000_000_000)
 
     monkeypatch.setattr(preflight_module.shutil, "disk_usage", big)
@@ -199,14 +200,14 @@ def test_allow_dirty_proceeds_and_journals_the_list(tmp_path: Path) -> None:
 def test_less_than_twenty_gigabytes_refuses(tmp_path: Path, monkeypatch) -> None:
     repo = tmp_path / "train"
     config = _config(repo)
-    usage = preflight_module.shutil.disk_usage
 
     def small(path: object) -> object:
-        info = usage(path)
+        info = _REAL_DISK_USAGE(path)
         return type(info)(info.total, info.used, 1)
 
     monkeypatch.setattr(preflight_module.shutil, "disk_usage", small)
     out = io.StringIO()
     code = preflight(config, yes=True, root=repo, stream=out)
     assert code == 2, out.getvalue()
-    assert "20" in out.getvalue()
+    assert preflight_module.MIN_FREE_GB == 20.0
+    assert "under 20 GB" in out.getvalue()

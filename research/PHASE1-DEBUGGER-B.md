@@ -1,0 +1,18 @@
+# Phase1 Debugger B — scope/regression/attribution (train@f9c22f5 dirty, core@8237d4d dirty; read-only, CPU threads=2, no GPU)
+Scope stat vs HEAD: train `optim/eightbit.py` 391, `train/graph.py` 60, `train/step.py` 58, `train/trainer.py` 1351 changed lines; core `journal.py` 68, `api.txt` 2 (1 line).
+[MEDIUM scope] trainer.py Phase1 by content: `train/trainer.py:57,335,529-533,539,706-731,757-758,1021,1107-1108`; but one giant hunk (963->1108 lines) mixes all agents, hunk-level attribution impossible.
+[PASS collision] Clip-agent lines disjoint: `train/trainer.py:528,955,980-993,1094-1100`; single `boundary_values` call `train/trainer.py:715`, `counters.check` only `:731`, `nan_guard` `:717` xor `:728`, no duplicated boundary call.
+[HIGH scope] eightbit.py Phase1 only `optim/eightbit.py:348,719-734,739-770`; unrelated offload `:54-60,612-716,880-920`, bucket launch `:773-819`, load recast `:388-408` dominate the 391-line diff: file not committable as Phase1-only.
+[MEDIUM scope] graph.py Phase1 `train/graph.py:291-292,333-335,431-433,456-470,554-557`; unrelated `train/graph.py:164-173` lowbit_backward dx/both refusal, cleanly separable hunk.
+step.py mostly Phase1 `train/step.py:67-73,180-189,205-206`; note `param_clip` moved after scrub `train/step.py:190-193` (finite-identity; bad-step semantics change documented `train/step.py:42`).
+Core Phase1 `core/journal.py:66-68,102,115,121`; [LOW scope] unrelated KINDS `core/journal.py:41,43` in same file, separable by content.
+Parity verdict: TRACE-SUPPORTED (CPU finite path): no reassociation, `clip_grad_norm_` order/args unchanged `train/step.py:194-195`, graph scrub order pre-existing `train/graph.py:340-344`, added bad counters read-only `train/graph.py:333-335`, eightbit `_update_chunk` untouched.
+Parity caveats: coeff identity rests on torch float64 pow == CPython pow bitwise `optim/eightbit.py:767-768`, backend-dependent and source-unprovable; CUDA ulp diff admitted `optim/eightbit.py:754-756`. Empirical 50-step pre/post claim UNVERIFIABLE (dirty tree, cannot rerun pre-state).
+`tests/test_reproducibility.py:149-182` covers intra-tree run-vs-resume bitwise only, not pre/post Phase1; `tests/test_step_syncs.py:100` covers sync_checks-vs-default loss equality post-change only.
+Tests I ran (CPU, threads=2): test_step_syncs (2) + test_step.py scrub test (1) = 3 passed; test_reproducibility selected (2) = 2 passed; core test_journal (PYTHONPATH=core/src) = 9 passed.
+GPU claim: 28 passed not rerun (no GPU); 2 failures have no test names/tracebacks in research/ (only `research/ENGINE-PRO.md:409-412` assertion): attribution UNVERIFIED (FLA-import plausible-env, fp4-stats plausible, bucket/offload dirty hunks also in eightbit.py).
+Bench gate PASS: `tools/phase1_bench.py:29` limit 2048 MiB, `:71-75` return 2 when exceeded, sums target-GPU compute apps `:32-58`. [LOW] `:57` crashes on "[N/A]" MiB, `:69` device "1" misparses to 0.
+Bench honesty PASS: no measured Phase1 tok/s claim in research/; `research/ENGINE-PRO.md:423-428` "NOT MEASURED, no speedup claimed"; `:100-103` numbers are labelled ESTIMATE design projections, not Phase1 results.
+Core api.txt PASS signature-only: `git -C core diff api.txt` = 1 line, `journal.Journal` signature at `core/api.txt:11`; dirty LICENSE/README.md/pyproject.toml are out-of-scope, not audited.
+Lint PASS: ruff check clean on `train/step.py`, `train/graph.py`, `optim/eightbit.py`, `train/trainer.py`, `tools/phase1_bench.py`, `core/journal.py`.
+Verdict: ISSUES (scope angle): parity mechanism, bench honesty, api.txt and lint pass, but dirty files mix Phase1 with offload/bucket/lowbit-refusal/clip/KINDS work and trainer attribution is content-only, so Phase1 cannot be committed or reverted as-is from this tree.

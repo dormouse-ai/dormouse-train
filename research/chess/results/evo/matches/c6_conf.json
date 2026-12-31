@@ -1,0 +1,101 @@
+{
+  "id": "c6_conf",
+  "binary": "bin/evo/c6_check_ext",
+  "batches": [
+    {
+      "batch": 0,
+      "seed": 20270101,
+      "w": 28,
+      "d": 141,
+      "l": 31,
+      "games": 200,
+      "wall_s": 294.8,
+      "concurrency": 4,
+      "rc": 0
+    },
+    {
+      "batch": 1,
+      "seed": 20271110,
+      "w": 34,
+      "d": 129,
+      "l": 37,
+      "games": 200,
+      "wall_s": 295.8,
+      "concurrency": 4,
+      "rc": 0
+    },
+    {
+      "batch": 2,
+      "seed": 20272119,
+      "w": 29,
+      "d": 145,
+      "l": 26,
+      "games": 200,
+      "wall_s": 299.8,
+      "concurrency": 4,
+      "rc": 0
+    },
+    {
+      "batch": 3,
+      "seed": 20273128,
+      "w": 34,
+      "d": 129,
+      "l": 37,
+      "games": 200,
+      "wall_s": 296.8,
+      "concurrency": 4,
+      "rc": 0
+    },
+    {
+      "batch": 4,
+      "seed": 20274137,
+      "w": 42,
+      "d": 120,
+      "l": 38,
+      "games": 200,
+      "wall_s": 293.8,
+      "concurrency": 4,
+      "rc": 0
+    },
+    {
+      "batch": 5,
+      "seed": 20275146,
+      "w": 37,
+      "d": 131,
+      "l": 32,
+      "games": 200,
+      "wall_s": 292.8,
+      "concurrency": 4,
+      "rc": 0
+    },
+    {
+      "batch": 6,
+      "seed": 20276155,
+      "w": 37,
+      "d": 128,
+      "l": 35,
+      "games": 200,
+      "wall_s": 294.8,
+      "concurrency": 4,
+      "rc": 0
+    },
+    {
+      "batch": 7,
+      "seed": 20277164,
+      "w": 30,
+      "d": 137,
+      "l": 33,
+      "games": 200,
+      "wall_s": 300.8,
+      "concurrency": 4,
+      "rc": 0
+    }
+  ],
+  "W": 271,
+  "D": 1060,
+  "L": 269,
+  "games": 1600,
+  "elo": 0.4342947080984845,
+  "ci95": 9.890242498455434,
+  "llr": -0.4054754317376355
+}

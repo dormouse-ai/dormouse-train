@@ -1,0 +1,77 @@
+{
+ "config": "configs/passsig_p1.toml",
+ "ckpt": "runs/passsig/p1/ckpt_step500.pt",
+ "weights": "live",
+ "passes": 8,
+ "rows": [
+  {
+   "pass": 1,
+   "ce": 7.007803,
+   "move": null,
+   "cos": null
+  },
+  {
+   "pass": 2,
+   "ce": 6.997226,
+   "move": 0.045844420791,
+   "cos": 0.999724
+  },
+  {
+   "pass": 3,
+   "ce": 6.989297,
+   "move": 0.042348209769,
+   "cos": 0.999809
+  },
+  {
+   "pass": 4,
+   "ce": 6.982733,
+   "move": 0.040789291263,
+   "cos": 0.999835
+  },
+  {
+   "pass": 5,
+   "ce": 6.97733,
+   "move": 0.039297536016,
+   "cos": 0.999857
+  },
+  {
+   "pass": 6,
+   "ce": 6.972934,
+   "move": 0.037833563983,
+   "cos": 0.999877
+  },
+  {
+   "pass": 7,
+   "ce": 6.969335,
+   "move": 0.036530800164,
+   "cos": 0.999893
+  },
+  {
+   "pass": 8,
+   "ce": 6.966414,
+   "move": 0.035345662385,
+   "cos": 0.999905
+  }
+ ],
+ "ablation": {
+  "intact_ce": 6.965924,
+  "zeroed_ce": 6.978757,
+  "delta_bpb": 0.005092
+ },
+ "signal": {
+  "mode": "embed",
+  "index_norm": [
+   0.047448,
+   0.027049,
+   0.026391,
+   0.026123,
+   0.025909,
+   0.0258,
+   0.025819,
+   0.025965
+  ],
+  "index_pair_cosine_min": -0.438132,
+  "index_pair_cosine_max": 0.9992
+ },
+ "first_fixed_pass": null
+}

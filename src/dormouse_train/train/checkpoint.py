@@ -448,16 +448,25 @@ def warm_start(model: nn.Module, state: dict[str, Any]) -> None:
 
     A format run adds `head.*` on top of the base shape, so those keys are legitimately
     absent from the base checkpoint and keep their construction values (`up` is zero,
-    which makes the correction exactly zero at step 0). Any other absence would train a
-    parameter from its random init, and an unexpected key means the checkpoint holds a
-    different model; both are refused instead of loaded silently.
+    which makes the correction exactly zero at step 0). A causal n-gram store adds
+    `keystore.*`, which is likewise absent from a base trained without one; it starts
+    from its construction values and this run is its first training. A StepJEPA arm
+    (`step_jepa.*`) is the same case: the head is new, its first training is this run.
+    Any other absence
+    would train a parameter from its random init, and an unexpected key means the
+    checkpoint holds a different model; both are refused instead of loaded silently.
     """
     result = model.load_state_dict(state, strict=False)
-    missing = [key for key in result.missing_keys if not key.startswith("head.")]
+    missing = [
+        key
+        for key in result.missing_keys
+        if not key.startswith(("head.", "keystore.", "step_jepa."))
+    ]
     if missing:
         raise LoudError(
             f"warm start is missing {len(missing)} parameter(s): {', '.join(missing[:5])}",
-            "the checkpoint is for a different shape; only a new `head.*` may be absent",
+            "the checkpoint is for a different shape; only a new `head.*`, "
+            "`keystore.*` or `step_jepa.*` may be absent",
         )
     if result.unexpected_keys:
         raise LoudError(

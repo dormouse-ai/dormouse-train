@@ -42,17 +42,23 @@ SWAP GATE (owner delivery model 2026-12-13: old frozen oracle, main swapped
 in one go only when new beats old on EVERY required row):
   required rows must ALL pass or the decision is NOT-READY (never ready on
   structural rows alone; any bench NOT_RUN/ABSENT blocks it):
-    pair present (both sides), per-pair sync new<=old, paired-total LOC new<old
-    (per-pair LOC is informational), dtype no-worse (fp32_storage and bf16
-    headline counts new<=old -- dtype_audit counts are the elems proxy),
-    tests green new>=old per paired file when counts are supplied via
-    --green-counts (harness never runs suites; otherwise NOT_RUN),
+    pair present (both sides), per-pair sync new<=old, dtype no-worse
+    (fp32_storage and bf16 headline counts new<=old -- dtype_audit counts
+    are the elems proxy), tests green new>=old per paired file when counts
+    are supplied via --green-counts (harness never runs suites; otherwise
+    NOT_RUN),
     checkpoint round-trip in new runtime (filled only by --ckpt-json:
     result PASS, side new, all evidence paths exist; otherwise NOT_RUN),
     all 4 bench rows (filled only by --bench-json, presence-only: both
     sides OK = valid numeric + existing evidence; values never compared).
     Cross-compat (old ckpt loads in new runtime) is a
     SEPARATE non-required row; see CHECKPOINT_CROSS_COMPAT_RECOMMENDATION.
+  whole-src LOC total is REPORTED, non-blocking per user directive
+  2026-12-13: sum of measure().code_loc over ALL src/dormouse_train/**/*.py
+  per side, with file counts and delta printed; paired-total and per-pair
+  LOC are informational because the registry subset is not a size measure
+  -- quant/lowbit resolves to one 32-line file while the real module is
+  ~2031 lines.
   Shared-sibling pairs (registry flag shared_sibling, e.g. journal(core)):
   core is a separate frozen-API repo shared by both engines, so comparing
   its presence/sync across train snapshots is a category error. Their
@@ -83,6 +89,7 @@ Evidence inputs (optional; defaults preserve the historical NOT_RUN rows):
 from __future__ import annotations
 
 import argparse
+import difflib
 import io
 import json
 import math
@@ -403,6 +410,18 @@ def measure(path: Path) -> dict:
     }
 
 
+def src_loc_total(root: Path) -> dict:
+    """Whole-src size measure: every src/dormouse_train/**/*.py, code_loc summed.
+
+    The registry pair subset is not a size measure: membership is hand-picked,
+    most of the engine tree is excluded, and one pair can resolve to a tiny
+    guess (quant/lowbit -> v3/kernel/ternary.py, 32 code LOC, while the real
+    module is ~2031 lines). Uses the same measure() as every LOC number here.
+    """
+    files = sorted(p for p in (root / "src" / "dormouse_train").glob("**/*.py") if p.is_file())
+    return {"code_loc": sum(measure(p)["code_loc"] for p in files), "files": len(files)}
+
+
 def resolve(root: Path, candidates: list[str]) -> tuple[str | None, Path | None]:
     for rel in candidates:
         p = root / rel
@@ -549,11 +568,17 @@ def dtype_census(root: Path) -> dict:
     except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as exc:
         return {"status": "NOT AVAILABLE", "reason": f"dtype_audit invocation failed: {exc}"}
     by = data.get("by_class", {})
+    code_hits = [
+        {"file": h["file"], "line": h["line"], "class": h["class"]}
+        for h in data.get("hits", [])
+        if h.get("code") and h.get("class") in DTYPE_GATE_CLASSES
+    ]
     scope_missing = not (root / "src" / "dormouse_train").is_dir()
     return {
         "status": "OK",
         "script": str(script),
         "by_class_code_hits": by,
+        "code_hits": code_hits,
         "fp32_storage": by.get("fp32_storage", 0),
         "bf16": by.get("bf16", 0),
         "violations_fp16_banned_outright": by.get("fp16", 0),
@@ -570,6 +595,177 @@ def dtype_census(root: Path) -> dict:
             "untracked v3/ code not covered"
         ),
     }
+
+
+#: Dtype classes the SWAP dtype row counts; the ledger must account for both.
+DTYPE_GATE_CLASSES = ("fp32_storage", "bf16")
+
+#: Classifications the amended dtype_no_worse rule understands.
+LEDGER_CLASSES = (
+    "moved",
+    "non-storage",
+    "accumulator",
+    "negligible-scalar",
+    "justified-storage",
+    "needs-fix",
+)
+#: The ledger's own class letters (its Method section): i/ii/iii.
+LEDGER_LETTERS = {"i": "moved", "ii": "justified-storage", "iii": "non-storage"}
+
+LEDGER_ROW_RE = re.compile(r"^\|\s*`?([\w./-]+\.py):(\d+)`?\s*\|(.*)\|(.*)\|(.*)\|\s*$")
+#: A justified-storage entry needs a named parity test or a numeric derivation.
+LEDGER_TEST_RE = re.compile(r"\btest_\w+\.py(?::\d+)?")
+LEDGER_NUMBER_RE = re.compile(
+    r"\d+(?:\.\d+)?[eE][-+]?\d+"  # 1.2e-7
+    r"|\d+(?:\.\d+)?\s*(?:x|X)\b"  # 29k x
+    r"|\b\d+(?:\.\d+)?\s*%"  # 0.1 %
+    r"|=\s*\d+(?:\.\d+)?"  # = 0.028
+)
+
+
+def _ledger_class(raw: str, text: str) -> str:
+    """Map one ledger row to the amended rule's vocabulary.
+
+    The ledger writes i/ii/iii (see its Method section) plus prose. Explicit
+    words win over the letter: an "accumulation dtype" row is accumulator, a
+    "negligible scalar" row is not treated as storage.
+    """
+    letter = raw.strip().strip("`*_ ").lower()
+    low = text.lower()
+    if "needs-fix" in low or "needs fix" in low:
+        return "needs-fix"
+    if letter in LEDGER_CLASSES:
+        return letter
+    base = LEDGER_LETTERS.get(letter)
+    if base is None:
+        return next((c for c in LEDGER_CLASSES if c in low), "needs-fix")
+    if base == "moved":
+        return "moved"
+    if "negligible scalar" in low:
+        return "negligible-scalar"
+    if "accumulat" in low:
+        return "accumulator"
+    return base
+
+
+def load_dtype_ledger(path: Path) -> dict:
+    """Parse DTYPE-LEDGER.md into {(engine-rel file, line): entry} + lines.
+
+    Unreadable/empty ledger returns entries={} and an error string; the SWAP
+    row then fails with that reason instead of guessing.
+    """
+    out: dict = {"path": str(path), "entries": {}, "lines": [], "error": None}
+    try:
+        text = Path(path).read_text()
+    except OSError as exc:
+        out["error"] = f"{path}: {exc}"
+        return out
+    lines = text.splitlines()
+    out["lines"] = lines
+    for line in lines:
+        m = LEDGER_ROW_RE.match(line)
+        if not m:
+            continue
+        site, raw_line, hit, raw_class, evidence = m.groups()
+        key = (site, int(raw_line))
+        row_text = f"{hit} {evidence}".strip()
+        cls = _ledger_class(raw_class, row_text)
+        entry = out["entries"].get(key)
+        if entry is None:
+            out["entries"][key] = {"classification": cls, "text": row_text}
+        else:
+            entry["text"] += " " + row_text
+            if entry["classification"] != "needs-fix" and cls == "needs-fix":
+                entry["classification"] = cls
+    if not out["entries"]:
+        out["error"] = f"{path}: no `| file.py:line | hit | class | evidence |` rows parsed"
+    return out
+
+
+def _ledger_mentions(lines: list[str], site: str, line: int) -> str:
+    """Prose about one site: its table row plus later bullets naming it again."""
+    needles = (f"{site}:{line}", f"{Path(site).name}:{line}")
+    chunks = []
+    for idx, text in enumerate(lines):
+        if not any(n in text for n in needles):
+            continue
+        chunk = [text]
+        for nxt in lines[idx + 1 :]:
+            stripped = nxt.strip()
+            if not stripped or stripped.startswith(("- ", "#", "|")):
+                break
+            chunk.append(nxt)
+        chunks.append(" ".join(chunk))
+    return " ".join(chunks)
+
+
+def dtype_extras(old_root: Path, new_root: Path, old: dict, new: dict) -> list[dict]:
+    """New-side fp32/bf16 hits not exactly mapped from an old hit line.
+
+    Same method the ledger documents: per-file difflib line mapping old->new;
+    a hit is "extra" when its line is not the image of an old hit line. Files
+    with no old counterpart are entirely extra.
+    """
+    prefix = "src/dormouse_train/"
+    extras: list[dict] = []
+    for dtype_class in DTYPE_GATE_CLASSES:
+        old_hits: dict[str, set[int]] = {}
+        new_hits: dict[str, set[int]] = {}
+        for hit in old.get("code_hits", []):
+            if hit["class"] == dtype_class:
+                old_hits.setdefault(hit["file"], set()).add(hit["line"])
+        for hit in new.get("code_hits", []):
+            if hit["class"] == dtype_class:
+                new_hits.setdefault(hit["file"], set()).add(hit["line"])
+        for rel in sorted(old_hits.keys() | new_hits.keys()):
+            old_path, new_path = old_root / rel, new_root / rel
+            old_lines = (
+                old_path.read_text(errors="ignore").splitlines() if old_path.is_file() else []
+            )
+            new_lines = (
+                new_path.read_text(errors="ignore").splitlines() if new_path.is_file() else []
+            )
+            mapping: dict[int, int] = {}
+            if old_lines and new_lines:
+                matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+                for a, b, size in matcher.get_matching_blocks():
+                    for k in range(size):
+                        mapping[a + k + 1] = b + k + 1
+            mapped = {mapping[ln] for ln in old_hits.get(rel, set()) if ln in mapping}
+            for ln in sorted(new_hits.get(rel, set()) - mapped):
+                site = rel[len(prefix) :] if rel.startswith(prefix) else rel
+                extras.append({"file": site, "line": ln, "class": dtype_class})
+    return extras
+
+
+def evaluate_dtype_ledger(ledger: dict, extras: list[dict]) -> dict:
+    """Apply the amended dtype_no_worse rule to the current extra hits."""
+    res: dict = {
+        "path": ledger["path"],
+        "status": "FAIL",
+        "entries": len(ledger["entries"]),
+        "extras": len(extras),
+        "unlisted": [],
+        "needs_fix": [],
+        "unjustified": [],
+        "reason": ledger["error"],
+    }
+    if ledger["error"]:
+        return res
+    for hit in extras:
+        label = f"{hit['file']}:{hit['line']} ({hit['class']})"
+        entry = ledger["entries"].get((hit["file"], hit["line"]))
+        if entry is None:
+            res["unlisted"].append(label)
+        elif entry["classification"] == "needs-fix":
+            res["needs_fix"].append(label)
+        elif entry["classification"] == "justified-storage":
+            text = entry["text"] + " " + _ledger_mentions(ledger["lines"], hit["file"], hit["line"])
+            if not (LEDGER_TEST_RE.search(text) or LEDGER_NUMBER_RE.search(text)):
+                res["unjustified"].append(label)
+    if not (res["unlisted"] or res["needs_fix"] or res["unjustified"]):
+        res["status"] = "PASS"
+    return res
 
 
 def origin_cat(matched_rel: str | None) -> str:
@@ -633,6 +829,7 @@ def build_swap_gate(
     bench_rows: list[dict],
     green_counts: dict | None,
     ckpt: dict | None = None,
+    src_totals: dict | None = None,
 ) -> dict:
     gate: list[dict] = []
 
@@ -782,14 +979,39 @@ def build_swap_gate(
                 "NOT_RUN",
                 "no green counts supplied (--green-counts); harness does not run suites",
             )
+    src_old = (src_totals or {}).get("old") or {}
+    src_new = (src_totals or {}).get("new") or {}
+    so, sn = src_old.get("code_loc"), src_new.get("code_loc")
+    src_delta = sn - so if so is not None and sn is not None else None
+    if src_delta is None:
+        src_detail = "whole-src code LOC: measurement missing on a side"
+    else:
+        pct = src_delta / so * 100.0 if so else 0.0
+        src_detail = (
+            f"whole-src code LOC over src/dormouse_train/**/*.py: old={so} "
+            f"({src_old.get('files')} files) new={sn} ({src_new.get('files')} files) "
+            f"delta={src_delta:+d} ({pct:+.1f}%)"
+        )
+    add(
+        "loc_src_total",
+        "total",
+        False,
+        so,
+        sn,
+        "REPORTED (non-blocking per user directive 2026-12-13)",
+        src_detail,
+    )
     add(
         "loc_total_paired",
         "total",
-        True,
+        False,
         paired_loc_old,
         paired_loc_new,
         "PASS" if paired_loc_new < paired_loc_old else "FAIL",
-        f"paired code LOC (both-sides pairs only) new<old required; pairs={len(paired)}",
+        f"informational (required=false), raw numbers kept: paired code LOC "
+        f"(both-sides pairs only); pairs={len(paired)}; paired membership is not "
+        "a size measure (quant/lowbit resolves to one 32-line file while the real "
+        "module is ~2031 lines)",
     )
     add(
         "sync_total_paired",
@@ -802,15 +1024,49 @@ def build_swap_gate(
     )
     do_, dn_ = dtype.get("old"), dtype.get("new")
     if do_ and dn_ and do_.get("status") == "OK" and dn_.get("status") == "OK":
-        ok = dn_["fp32_storage"] <= do_["fp32_storage"] and dn_["bf16"] <= do_["bf16"]
+        o_fp32, o_bf16 = do_["fp32_storage"], do_["bf16"]
+        n_fp32, n_bf16 = dn_["fp32_storage"], dn_["bf16"]
+        old_ok = n_fp32 <= o_fp32 and n_bf16 <= o_bf16
+        old_rule = (
+            f"old-rule {'PASS' if old_ok else 'FAIL'} "
+            f"{n_fp32}{'<=' if n_fp32 <= o_fp32 else '>'}{o_fp32} / "
+            f"{n_bf16}{'<=' if n_bf16 <= o_bf16 else '>'}{o_bf16}"
+        )
+        detail = (
+            f"raw fp32_storage old={o_fp32} new={n_fp32}; "
+            f"bf16 old={o_bf16} new={n_bf16}; {old_rule}"
+        )
+        ledger = dtype.get("ledger") or {}
+        if old_ok:
+            status = "PASS"
+            detail += "; ledger not needed (counts already no-worse)"
+        elif ledger.get("status") == "PASS":
+            status = "PASS-LEDGERED"
+            detail += (
+                f"; ledger {ledger['path']}: {ledger['entries']} entries, "
+                f"{ledger['extras']} extras all listed, 0 needs-fix, "
+                "justified-storage justified"
+            )
+        else:
+            status = "FAIL"
+            reasons = []
+            if ledger.get("reason"):
+                reasons.append(f"ledger unparseable: {ledger['reason']}")
+            for key in ("unlisted", "needs_fix", "unjustified"):
+                found = ledger.get(key) or []
+                if found:
+                    shown = ", ".join(found[:20])
+                    more = f" (+{len(found) - 20} more)" if len(found) > 20 else ""
+                    reasons.append(f"{key.replace('_', '-')}: {shown}{more}")
+            detail += "; " + ("; ".join(reasons) if reasons else "ledger check unavailable")
         add(
             "dtype_no_worse",
             "total",
             True,
-            {"fp32_storage": do_["fp32_storage"], "bf16": do_["bf16"]},
-            {"fp32_storage": dn_["fp32_storage"], "bf16": dn_["bf16"]},
-            "PASS" if ok else "FAIL",
-            "headline code-hit counts as elems proxy; both must be new<=old",
+            {"fp32_storage": o_fp32, "bf16": o_bf16},
+            {"fp32_storage": n_fp32, "bf16": n_bf16},
+            status,
+            detail,
         )
     else:
         add(
@@ -883,17 +1139,29 @@ def build_swap_gate(
             "PASS" if b["old_status"] == "OK" and b["new_status"] == "OK" else b["new_status"],
             b.get("detail") or "NOT_RUN/ABSENT blocks swap; never ready on structural rows alone",
         )
-    failing = [g["row"] for g in gate if g["required"] and g["status"] != "PASS"]
+    passing = ("PASS", "PASS-LEDGERED")
+    failing = [g["row"] for g in gate if g["required"] and g["status"] not in passing]
     return {
         "decision": "SWAP-READY" if not failing else "NOT-READY",
         "failing_rows": failing,
         "required_row_count": sum(1 for g in gate if g["required"]),
-        "passed_required_count": sum(1 for g in gate if g["required"] and g["status"] == "PASS"),
+        "passed_required_count": sum(1 for g in gate if g["required"] and g["status"] in passing),
         "rows": gate,
         "rules": {
-            "loc_total_paired": "new<old (paired pairs only)",
+            "loc_src_total": "REPORTED, non-blocking per user directive "
+            "2026-12-13 (required=false): new<old was the Phase-4 LOC target; "
+            "the row still prints old/new code LOC, file counts and delta over "
+            "ALL src/dormouse_train/**/*.py summed per side, but does not gate "
+            "the swap",
+            "loc_total_paired": "informational only (required=false): paired pairs "
+            "only; the registry subset is not a size measure",
             "sync": "per-pair and paired-total new<=old",
-            "dtype": "fp32_storage new<=old AND bf16 new<=old (code-hit counts)",
+            "dtype": "plain PASS iff fp32_storage and bf16 code-hit counts are "
+            "new<=old; otherwise PASS-LEDGERED iff every extra fp32/bf16 new-side "
+            "hit is in DTYPE-LEDGER.md with file:line + classification, none "
+            "needs-fix, and every justified-storage entry has a named parity "
+            "test or numeric derivation (criterion amended 2026-12-13; the old "
+            "verdict is still printed in the row detail)",
             "tests": "per-pair and total green new>=old when runnable/supplied",
             "shared_sibling": "journal(core): core is a separate frozen-API repo "
             "shared by both engines; present/loc_delta/sync rows are N/A-SHARED "
@@ -968,11 +1236,18 @@ def build(
         dtype = {s: {"status": "NOT AVAILABLE", "reason": "--skip-dtype"} for s in ("old", "new")}
     else:
         dtype = {"old": dtype_census(old_root), "new": dtype_census(new_root)}
+    if dtype["old"].get("status") == "OK" and dtype["new"].get("status") == "OK":
+        extras = dtype_extras(old_root, new_root, dtype["old"], dtype["new"])
+        dtype["extras"] = extras
+        dtype["ledger"] = evaluate_dtype_ledger(
+            load_dtype_ledger(new_root / "research" / "DTYPE-LEDGER.md"), extras
+        )
     bench_data, bench_error = load_bench_json(bench_json)
     bench_rows = build_bench_rows(bench_data, bench_error, bench_json)
     ckpt_info = load_ckpt_json(ckpt_json)
     paired_rows = [r for r in rows if r["old"] and r["new"]]
-    swap_gate = build_swap_gate(rows, dtype, bench_rows, green_counts, ckpt_info)
+    src_totals = {"old": src_loc_total(old_root), "new": src_loc_total(new_root)}
+    swap_gate = build_swap_gate(rows, dtype, bench_rows, green_counts, ckpt_info, src_totals)
     if bench_json is None:
         bench_section = {
             "status": "NOT_RUN",
@@ -1110,11 +1385,21 @@ def render_md(d: dict) -> str:
         "|---|---|---|---|---|",
     ]
     for g in sg["rows"]:
+        status = g["status"]
+        if status == "PASS-LEDGERED":
+            status += " (criterion amended 2026-12-13)"
         L.append(
             f"| {g['row']} | {'yes' if g['required'] else 'no'} | "
-            f"{fmt(g['old'])} | {fmt(g['new'])} | {g['status']} |"
+            f"{fmt(g['old'])} | {fmt(g['new'])} | {status} |"
         )
     L += ["", f"Failing required rows: {', '.join(sg['failing_rows']) or 'none'}"]
+    for name in ("loc_src_total", "loc_total_paired"):
+        row = next((g for g in sg["rows"] if g["row"] == name), None)
+        if row and row.get("detail"):
+            L.append(f"{name} detail: {row['detail']}")
+    dtype_row = next((g for g in sg["rows"] if g["row"] == "dtype_no_worse"), None)
+    if dtype_row and dtype_row.get("detail"):
+        L += [f"dtype_no_worse detail: {dtype_row['detail']}"]
     shared_rows = [g for g in sg["rows"] if g["status"] == "N/A-SHARED"]
     if shared_rows:
         ev = shared_rows[0].get("evidence", {})

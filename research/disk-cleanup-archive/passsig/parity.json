@@ -1,0 +1,122 @@
+{
+ "reference": "configs/passsig_p0.toml",
+ "device": "cpu",
+ "rows": [
+  {
+   "config": "configs/passsig_p0.toml",
+   "mode": "off",
+   "parameters": 17783999,
+   "signal_parameters": 0,
+   "max_abs_logit_difference": 0.0,
+   "bit_identical": true,
+   "signal": null
+  },
+  {
+   "config": "configs/passsig_p1.toml",
+   "mode": "embed",
+   "parameters": 17790143,
+   "signal_parameters": 6144,
+   "max_abs_logit_difference": 0.0,
+   "bit_identical": true,
+   "signal": {
+    "mode": "embed",
+    "index_norm": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "index_pair_cosine_min": 0.0,
+    "index_pair_cosine_max": 0.0
+   }
+  },
+  {
+   "config": "configs/passsig_p2.toml",
+   "mode": "film",
+   "parameters": 17796287,
+   "signal_parameters": 12288,
+   "max_abs_logit_difference": 0.0,
+   "bit_identical": true,
+   "signal": {
+    "mode": "film",
+    "gamma_mean": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "beta_mean": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "gamma_norm": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "beta_norm": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "gamma_spread": 0.0,
+    "beta_spread": 0.0
+   }
+  },
+  {
+   "config": "configs/passsig_p3.toml",
+   "mode": "adapter",
+   "parameters": 17833151,
+   "signal_parameters": 49152,
+   "max_abs_logit_difference": 0.0,
+   "bit_identical": true,
+   "signal": {
+    "mode": "adapter",
+    "down_norm": [
+     1.111093,
+     1.11022,
+     1.11526,
+     1.110769,
+     1.120189,
+     1.117832,
+     1.09291,
+     1.108176
+    ],
+    "up_norm": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  }
+ ]
+}

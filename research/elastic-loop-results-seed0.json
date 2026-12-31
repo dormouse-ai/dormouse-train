@@ -1,0 +1,258 @@
+{
+  "steps": 500,
+  "batch": 64,
+  "lr": 0.003,
+  "seeds": [
+    0
+  ],
+  "eval_n": 250,
+  "eval_passes": [
+    8,
+    16,
+    32
+  ],
+  "train_pass_sampling": "elastic: P=clamp(round(exp(U(0,ln16))),1,16) per step from Random(seed*999983+step), whole-batch locked; DEEP8 fixed 8. Loss mean CE over passes 1..P (anytime).",
+  "forms": {
+    "E0": "h0=0; raw=Block(h+x); g=clamp(sigmoid(W_p h+b_p),.05,1); h=h+g*(raw-h); gate idx clamp 15; no postLN; shared block",
+    "E1": "E0 + tape: cell_p=W_w pool(h_p) written after damping; pass p>=1 reads previous cells cos-attn tau=0.1, target=raw+W_o r (W_o zero-init), then damped",
+    "DEEP8": "h_l=Block_l(h_{l-1}+x), 8 distinct blocks, no postLN/gate/tape, fixed 8 applications"
+  },
+  "tape_dim": 64,
+  "tau": 0.1,
+  "gate": "clamp(sigmoid(W_p h+b_p),0.05,1), zero-init, table16 clamp idx15",
+  "threads": 4,
+  "arms": {
+    "E0": {
+      "0": {
+        "params": 335120,
+        "accuracy_by_depth_pass": {
+          "2": {
+            "8": 0.048,
+            "16": 0.048,
+            "32": 0.06
+          },
+          "3": {
+            "8": 0.02,
+            "16": 0.02,
+            "32": 0.02
+          },
+          "6": {
+            "8": 0.024,
+            "16": 0.028,
+            "32": 0.028
+          },
+          "8": {
+            "8": 0.028,
+            "16": 0.04,
+            "32": 0.04
+          }
+        },
+        "probes": {
+          "state_norm_by_pass": [
+            6.063913822174072,
+            9.838338851928711,
+            13.915338516235352,
+            18.370807647705078,
+            23.014198303222656,
+            27.819849014282227,
+            32.34185028076172,
+            35.59991455078125,
+            37.91147994995117,
+            40.257530212402344,
+            42.55290603637695,
+            44.935813903808594,
+            47.191734313964844,
+            49.4041633605957,
+            51.9425048828125,
+            55.80964279174805,
+            59.784969329833984,
+            63.83505630493164,
+            67.93854522705078,
+            72.08151245117188,
+            76.25601959228516,
+            80.45602416992188,
+            84.67753601074219,
+            88.91842651367188,
+            93.17747497558594,
+            97.45391845703125,
+            101.74756622314453,
+            106.05857849121094,
+            110.38739013671875,
+            114.73450469970703,
+            119.10052490234375,
+            123.4859848022461
+          ],
+          "two_input_dist_final": 124.18021392822266,
+          "max_passes": 32,
+          "passes_to_converge": {
+            "2": {
+              "median_passes_to_converge": 33.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 33
+            },
+            "3": {
+              "median_passes_to_converge": 33.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 33
+            },
+            "6": {
+              "median_passes_to_converge": 33.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 33
+            },
+            "8": {
+              "median_passes_to_converge": 33.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 33
+            }
+          }
+        },
+        "seconds": 733.0
+      }
+    },
+    "E1": {
+      "0": {
+        "params": 366128,
+        "accuracy_by_depth_pass": {
+          "2": {
+            "8": 0.064,
+            "16": 0.036,
+            "32": 0.028
+          },
+          "3": {
+            "8": 0.032,
+            "16": 0.02,
+            "32": 0.02
+          },
+          "6": {
+            "8": 0.032,
+            "16": 0.016,
+            "32": 0.0
+          },
+          "8": {
+            "8": 0.016,
+            "16": 0.012,
+            "32": 0.036
+          }
+        },
+        "probes": {
+          "state_norm_by_pass": [
+            7.019154071807861,
+            9.12257194519043,
+            9.985182762145996,
+            11.176989555358887,
+            12.7138032913208,
+            14.349102020263672,
+            16.043867111206055,
+            17.718936920166016,
+            19.394025802612305,
+            21.032501220703125,
+            22.756696701049805,
+            24.54065704345703,
+            26.329448699951172,
+            28.148765563964844,
+            30.596820831298828,
+            35.08940887451172,
+            39.5703239440918,
+            44.07233810424805,
+            48.65610122680664,
+            53.25632095336914,
+            57.850257873535156,
+            62.43681716918945,
+            67.01133728027344,
+            71.57157897949219,
+            76.11548614501953,
+            80.6402359008789,
+            85.14376068115234,
+            89.6253662109375,
+            94.08528137207031,
+            98.52379608154297,
+            102.94111633300781,
+            107.33720397949219
+          ],
+          "two_input_dist_final": 104.75476837158203,
+          "max_passes": 32,
+          "passes_to_converge": {
+            "2": {
+              "median_passes_to_converge": 33.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 33
+            },
+            "3": {
+              "median_passes_to_converge": 33.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 33
+            },
+            "6": {
+              "median_passes_to_converge": 33.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 33
+            },
+            "8": {
+              "median_passes_to_converge": 33.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 33
+            }
+          }
+        },
+        "seconds": 333.8
+      }
+    },
+    "DEEP8": {
+      "0": {
+        "params": 2493024,
+        "accuracy_by_depth_pass": {
+          "2": {
+            "8": 0.108
+          },
+          "3": {
+            "8": 0.064
+          },
+          "6": {
+            "8": 0.036
+          },
+          "8": {
+            "8": 0.028
+          }
+        },
+        "probes": {
+          "state_norm_by_pass": [
+            8.174433708190918,
+            13.055459976196289,
+            16.841156005859375,
+            20.211748123168945,
+            23.588510513305664,
+            26.661569595336914,
+            30.59596824645996,
+            34.955406188964844
+          ],
+          "two_input_dist_final": 36.71369171142578,
+          "max_passes": 8,
+          "passes_to_converge": {
+            "2": {
+              "median_passes_to_converge": 9.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 9
+            },
+            "3": {
+              "median_passes_to_converge": 9.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 9
+            },
+            "6": {
+              "median_passes_to_converge": 9.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 9
+            },
+            "8": {
+              "median_passes_to_converge": 9.0,
+              "frac_converged_le_max": 0.0,
+              "censor_pass": 9
+            }
+          }
+        },
+        "seconds": 249.5
+      }
+    }
+  }
+}

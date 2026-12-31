@@ -1,0 +1,172 @@
+{
+ "steps": 100,
+ "batch": 64,
+ "lr": 0.003,
+ "seeds": [
+  0
+ ],
+ "eval_n": 128,
+ "beta": 1.0,
+ "gamma": 1.0,
+ "threads": 4,
+ "device": "cpu",
+ "spec": "RESEARCH50-latent-reasoning.md Z_64 d160 c=2",
+ "arms": {
+  "A": {
+   "0": {
+    "arm": "A",
+    "seed": 0,
+    "steps": 100,
+    "wall_s": 42.73,
+    "s_per_step": 0.4272757625579834,
+    "params": 333344,
+    "param_checksum": 313.5415246337652,
+    "counters": {
+     "latent_forward_passes": 100,
+     "teacher_loss_first50": 4.08670970916748,
+     "teacher_loss_final50": 3.6802350282669067,
+     "student_loss_first50": 4.08670970916748,
+     "student_loss_final50": 3.6802350282669067,
+     "kd_loss_first50": 0.0,
+     "kd_loss_final50": 0.0,
+     "total_loss_first50": 4.08670970916748,
+     "total_loss_final50": 3.6802350282669067
+    },
+    "final_loss": 3.745774269104004,
+    "accuracy": {
+     "2": 0.0546875,
+     "3": 0.0390625,
+     "6": 0.03125,
+     "8": 0.0078125
+    }
+   }
+  },
+  "B": {
+   "0": {
+    "arm": "B",
+    "seed": 0,
+    "steps": 100,
+    "wall_s": 44.2,
+    "s_per_step": 0.44202810049057006,
+    "params": 333344,
+    "param_checksum": 289.00862760841846,
+    "counters": {
+     "latent_forward_passes": 400,
+     "teacher_loss_first50": 4.210495762825012,
+     "teacher_loss_final50": 4.257558856010437,
+     "student_loss_first50": 4.216233396530152,
+     "student_loss_final50": 4.11724705696106,
+     "kd_loss_first50": 0.0,
+     "kd_loss_final50": 0.0,
+     "total_loss_first50": 4.203302054405213,
+     "total_loss_final50": 4.187402987480164
+    },
+    "final_loss": 4.117752552032471,
+    "accuracy": {
+     "2": 0.03125,
+     "3": 0.0234375,
+     "6": 0.046875,
+     "8": 0.0078125
+    }
+   }
+  },
+  "C": {
+   "0": {
+    "arm": "C",
+    "seed": 0,
+    "steps": 100,
+    "wall_s": 38.74,
+    "s_per_step": 0.3873758840560913,
+    "params": 333344,
+    "param_checksum": 311.6167925745249,
+    "counters": {
+     "latent_forward_passes": 800,
+     "teacher_loss_first50": 4.112876296043396,
+     "teacher_loss_final50": 3.8003141832351686,
+     "student_loss_first50": 4.186039972305298,
+     "student_loss_final50": 4.057426099777222,
+     "kd_loss_first50": 0.04142032064497471,
+     "kd_loss_final50": 0.06422617353498936,
+     "total_loss_first50": 8.340336589813232,
+     "total_loss_final50": 7.921966485977173
+    },
+    "final_loss": 7.900596618652344,
+    "accuracy": {
+     "2": 0.0234375,
+     "3": 0.0390625,
+     "6": 0.046875,
+     "8": 0.015625
+    }
+   }
+  },
+  "D": {
+   "0": {
+    "arm": "D",
+    "seed": 0,
+    "steps": 100,
+    "wall_s": 27.97,
+    "s_per_step": 0.27967286348342896,
+    "params": 333344,
+    "param_checksum": 338.8080984503031,
+    "counters": {
+     "latent_forward_passes": 600,
+     "teacher_loss_first50": 4.231691436767578,
+     "teacher_loss_final50": 4.102048034667969,
+     "student_loss_first50": 4.231691436767578,
+     "student_loss_final50": 4.102048034667969,
+     "kd_loss_first50": 0.0,
+     "kd_loss_final50": 0.0,
+     "total_loss_first50": 4.231691436767578,
+     "total_loss_final50": 4.102048034667969
+    },
+    "final_loss": 4.074873924255371,
+    "accuracy": {
+     "2": 0.0390625,
+     "3": 0.0078125,
+     "6": 0.0390625,
+     "8": 0.015625
+    },
+    "pass_curve_d6": [
+     0.0546875,
+     0.046875,
+     0.046875,
+     0.03125,
+     0.0390625,
+     0.0390625,
+     0.0390625,
+     0.0390625,
+     0.0390625
+    ]
+   }
+  },
+  "E": {
+   "0": {
+    "arm": "E",
+    "seed": 0,
+    "steps": 100,
+    "wall_s": 18.82,
+    "s_per_step": 0.18824269771575927,
+    "params": 333344,
+    "param_checksum": 300.75824604928493,
+    "counters": {
+     "latent_forward_passes": 100,
+     "teacher_loss_first50": 4.209861011505127,
+     "teacher_loss_final50": 4.261220812797546,
+     "student_loss_first50": 4.177648277282715,
+     "student_loss_final50": 4.09759211063385,
+     "kd_loss_first50": 0.0,
+     "kd_loss_final50": 0.0,
+     "total_loss_first50": 4.183692111968994,
+     "total_loss_final50": 4.179406461715698
+    },
+    "final_loss": 4.1293535232543945,
+    "accuracy": {
+     "2": 0.0390625,
+     "3": 0.03125,
+     "6": 0.015625,
+     "8": 0.03125
+    }
+   }
+  }
+ }
+}

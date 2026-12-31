@@ -23,12 +23,19 @@ import torch
 from dormouse_core.counters import Counters
 from torch import nn
 
+from .ivf import TwoLevelIndex
+
 __all__ = ["KeyStore", "causal_ngram"]
 
 #: Symmetric keys and values. A key is cosine-addressed and a value is decoded by the
 #: pseudo-inverse of its projection, so both need a zero-centred code: the affine zero
 #: point would become a direction the inverse cannot undo.
 _ZERO_BITS = 16
+
+#: Positions per block in the block-causal IVF `read_all`: the index a block
+#: probes is built from cells before the block, never from its own or later
+#: blocks, so a future key cannot change an earlier position's candidates.
+_IVF_READ_ALL_BLOCK = 256
 
 
 def causal_ngram(e: torch.Tensor, window: int = 4) -> torch.Tensor:
@@ -69,8 +76,17 @@ class KeyStore(nn.Module):
         bits: int = 4,
         top_k: int = 8,
         query_margin: int = 8,
+        search: str = "exact",
+        ivf_clusters: int = 1024,
+        ivf_probes: int = 16,
     ) -> None:
-        """Build the four projections and the query gate."""
+        """Build the four projections and the query gate.
+
+        `search="ivf"` reads through a lazily built k-means index over the written
+        keys: probe the `ivf_probes` nearest of `ivf_clusters` centroids (euclidean),
+        then rescore those leaves exactly, so a returned score is what the exact scan
+        would give that leaf. `exact` (the default) is the pre-IVF full scan.
+        """
         super().__init__()
         if bits not in (2, 4, 8):
             raise ValueError(f"bits={bits}: the store is measured at 2, 4 or 8")
@@ -78,12 +94,26 @@ class KeyStore(nn.Module):
             raise ValueError("every store dimension must be positive")
         if top_k < 1:
             raise ValueError(f"top_k={top_k}: a read selects at least one cell")
+        if search not in ("exact", "ivf"):
+            raise ValueError(f"search={search!r}: the store reads exactly or by ivf")
+        if ivf_clusters < 1:
+            raise ValueError(f"ivf_clusters={ivf_clusters}: at least one cluster")
+        if ivf_probes < 1:
+            raise ValueError(f"ivf_probes={ivf_probes}: at least one probe")
+        if ivf_probes > ivf_clusters:
+            raise ValueError(
+                f"ivf_probes={ivf_probes} exceeds ivf_clusters={ivf_clusters}: "
+                "probing more cells than exist is the exact scan at IVF cost"
+            )
         self.width = width
         self.key_dim = key_dim
         self.value_dim = value_dim
         self.bits = bits
         self.top_k = top_k
         self.query_margin = query_margin
+        self.search = search
+        self.ivf_clusters = ivf_clusters
+        self.ivf_probes = ivf_probes
         #: An n-gram key is matched against its own quantised code, so the query must
         #: travel through the same quantiser; a learned hidden query leaves this off.
         self.quantize_query = False
@@ -135,6 +165,11 @@ class KeyStore(nn.Module):
         self._cursor = 0
         self._last_key: torch.Tensor | None = None
         self._last_value: torch.Tensor | None = None
+        #: The IVF index is derived state: built lazily from the written keys, keyed by
+        #: a version bumped on every reset/write/load, and never a buffer, so it cannot
+        #: enter `state_dict` and a checkpoint reload rebuilds it from the cells.
+        self._ivf_cache: dict[tuple[int, int, int], TwoLevelIndex] = {}
+        self._ivf_version = 0
         #: What one capture body reported. A replay runs the kernels but not the
         #: Python that calls `counters.count`; `GraphStep.step` reports these instead.
         self.replayed_reads = 0
@@ -367,6 +402,8 @@ class KeyStore(nn.Module):
         self._last_key = None
         self._last_value = None
         self.written.zero_()
+        self._ivf_cache.clear()
+        self._ivf_version += 1
 
     @property
     def tokens(self) -> int:
@@ -424,6 +461,8 @@ class KeyStore(nn.Module):
         self._last_value = values
         self._cursor = end
         self.written.fill_(self._cursor)
+        self._ivf_cache.clear()
+        self._ivf_version += 1
         self.replayed_writes = n
         if counters is not None:
             counters.count("keystore_write", n)
@@ -459,6 +498,110 @@ class KeyStore(nn.Module):
         self.last_gate[:, :queries].copy_(gate.detach())
         self.last_read[:, :queries].copy_(out.detach())
 
+    def _ivf_index(self, row: int, keys: torch.Tensor) -> TwoLevelIndex:
+        """The cached k-means index for one batch row's detached normalised keys.
+
+        Fixed seed, so a rebuild after a reload probes the same cells the build before
+        the save did. Building allocates and synchronises, so it refuses inside a
+        capture: `prepare` cannot pre-build it because the keys arrive with the write.
+        """
+        cache_key = (self._ivf_version, row, int(keys.shape[0]))
+        index = self._ivf_cache.get(cache_key)
+        if index is not None:
+            return index
+        if self._capturing():
+            raise RuntimeError(
+                "keystore ivf index would be built inside a graph capture; "
+                "ivf search does not run under cuda_graph"
+            )
+        index = TwoLevelIndex.build(keys.detach(), cells=self.ivf_clusters, seed=0)
+        self._ivf_cache[cache_key] = index
+        return index
+
+    def _ivf_block_index(
+        self, row: int, kn_row: torch.Tensor, chunk_start: int, chunk_end: int
+    ) -> TwoLevelIndex:
+        """Block-causal index for one `read_all` chunk of one row.
+
+        Centroids come only from cells before `chunk_start`; cells inside the
+        chunk join the nearest of those centroids by their own key alone, so
+        neither the probing nor a past cell's placement can depend on any key
+        at or after the current query position.
+        """
+        base = self._ivf_index(row, kn_row[:chunk_start].detach())
+        if chunk_end <= chunk_start:
+            return base
+        chunk_keys = kn_row[chunk_start:chunk_end].detach()
+        own = torch.cdist(chunk_keys, base._centroids).argmin(dim=-1)
+        assign = torch.cat([base._assign, own])
+        return TwoLevelIndex(kn_row[:chunk_end].detach(), base._centroids, assign)
+
+    def _ivf_topk(
+        self,
+        q: torch.Tensor,
+        kn: torch.Tensor,
+        *,
+        exclude_last: int = 0,
+        causal: bool = False,
+        pos_offset: int = 0,
+        index_by_row: list[TwoLevelIndex] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, int, int]:
+        """Exact top-k scores/indices `[batch, queries, k]` through the IVF candidate lists.
+
+        `q` is `[batch, queries, dim]` and `kn` `[batch, cells, dim]`, both already
+        normalised. Probing ranks centroids euclidean; rescoring runs on the live
+        `kn`/`q`, so the selected scores carry the same gradient the exact scan does.
+        `exclude_last` drops the trailing cells and `causal` drops cells at or after
+        the query's own position (`pos_offset` + row) before rescoring; `index_by_row`
+        supplies prebuilt block indices instead of the whole-window cache. Returns
+        `(values, indices, leaves rescored, probes used)`. A query left with no
+        candidate gets the finite floor
+        the exact causal mask uses, so the softmax tail matches the exact path.
+        """
+        batch, queries, _ = q.shape
+        cells_total = kn.shape[1]
+        picked = min(self.top_k, cells_total)
+        keep = min(self.ivf_probes, cells_total)
+        out_values: list[torch.Tensor] = []
+        out_indices: list[torch.Tensor] = []
+        scanned = 0
+        probes_used = 0
+        for row in range(batch):
+            index = (
+                index_by_row[row]
+                if index_by_row is not None
+                else self._ivf_index(row, kn[row].detach())
+            )
+            probes_used += queries * min(self.ivf_probes, index.n_cells)
+            candidates = index.probe(q[row].detach(), keep, euclidean=True)
+            row_values: list[torch.Tensor] = []
+            row_indices: list[torch.Tensor] = []
+            for position, cand in enumerate(candidates):
+                if exclude_last:
+                    cand = cand[cand < cells_total - exclude_last]
+                if causal:
+                    cand = cand[cand < position + pos_offset]
+                scanned += int(cand.numel())
+                if cand.numel() == 0:
+                    row_values.append(torch.full((picked,), -1e9, dtype=q.dtype, device=q.device))
+                    row_indices.append(torch.zeros(picked, dtype=torch.long, device=q.device))
+                    continue
+                scores = (kn[row][cand] @ q[row, position]) * self.temperature
+                count = min(picked, int(scores.shape[0]))
+                top = scores.topk(count)
+                values, chosen = top.values, cand[top.indices]
+                if count < picked:
+                    pad = picked - count
+                    values = torch.cat(
+                        [values, torch.full((pad,), -1e9, dtype=q.dtype, device=q.device)]
+                    )
+                    chosen = torch.cat([chosen, chosen[0].expand(pad)])
+                row_values.append(values)
+                row_indices.append(chosen)
+            out_values.append(torch.stack(row_values))
+            out_indices.append(torch.stack(row_indices))
+        return torch.stack(out_values), torch.stack(out_indices), scanned, probes_used
+
     def read(
         self,
         query: torch.Tensor,
@@ -478,16 +621,26 @@ class KeyStore(nn.Module):
             q_in = self._symmetric(q_in, self.bits)
         q = nn.functional.normalize(q_in, dim=-1)
         kn = nn.functional.normalize(keys, dim=-1)
-        scores = torch.einsum("bod,btd->bot", q, kn) * self.temperature
-        if exclude_last:
-            scores = scores.clone()
-            scores[:, :, -min(exclude_last, scores.shape[-1]) :] = -torch.inf
-        self.last_scores = scores
-        cells = min(self.top_k, scores.shape[-1])
-        top = scores.topk(cells, dim=-1)
-        weights = torch.softmax(top.values, dim=-1)
-        batch, queries, picked_cells = top.indices.shape
-        index = top.indices.reshape(batch, queries * picked_cells, 1).expand(-1, -1, self.value_dim)
+        if self.search == "ivf":
+            top_values, top_indices, scanned, probes = self._ivf_topk(
+                q, kn, exclude_last=exclude_last
+            )
+            self.last_scores = None
+            if counters is not None:
+                counters.count("keystore_ivf_scanned", scanned)
+                counters.count("keystore_ivf_probes", probes)
+        else:
+            scores = torch.einsum("bod,btd->bot", q, kn) * self.temperature
+            if exclude_last:
+                scores = scores.clone()
+                scores[:, :, -min(exclude_last, scores.shape[-1]) :] = -torch.inf
+            self.last_scores = scores
+            cells = min(self.top_k, scores.shape[-1])
+            top = scores.topk(cells, dim=-1)
+            top_values, top_indices = top.values, top.indices
+        weights = torch.softmax(top_values, dim=-1)
+        batch, queries, picked_cells = top_indices.shape
+        index = top_indices.reshape(batch, queries * picked_cells, 1).expand(-1, -1, self.value_dim)
         picked: torch.Tensor = torch.gather(values, 1, index).reshape(
             batch, queries, picked_cells, self.value_dim
         )
@@ -570,22 +723,88 @@ class KeyStore(nn.Module):
             )
         q = nn.functional.normalize(self.query_proj(hidden), dim=-1)
         kn = nn.functional.normalize(keys[:, :n], dim=-1)
-        scores = torch.einsum("bnd,bmd->bnm", q, kn) * self.temperature
         index = torch.arange(n, device=hidden.device)
-        #: Key j is readable at query i only when j < i: the current token is not memory.
-        #: A finite mask keeps softmax away from -inf: the forward was already zeroed
-        #: at position 0 by nan_to_num, but softmax's backward is NaN times zero.
-        readable = index[None, :] < index[:, None]
-        scores = scores.masked_fill(~readable, -1e9)
-        self.last_scores = scores
-        kk = min(self.top_k, n)
-        top = scores.topk(kk, dim=-1)
-        weights = torch.softmax(top.values, dim=-1)
+        if self.search == "ivf":
+            #: Block-causal probing, for train/gen consistency: positions are read
+            #: in fixed blocks of `_IVF_READ_ALL_BLOCK`; a block's centroids are
+            #: built only from cells before the block (cells inside it join the
+            #: nearest such centroid by their own key) and candidates are
+            #: restricted to cells before the query, so no key at or after a
+            #: position can change that position's read. The first block has no
+            #: prior cells to cluster, so it is an exact scan. Generation reads
+            #: at a query whose probed cells are all already written; training
+            #: on whole-window clusters made `read_all` a different, future-
+            #: shaped function from the one generation can compute.
+            kk = min(self.top_k, n)
+            chunk_values: list[torch.Tensor] = []
+            chunk_indices: list[torch.Tensor] = []
+            scanned = probes = 0
+            for start in range(0, n, _IVF_READ_ALL_BLOCK):
+                end = min(start + _IVF_READ_ALL_BLOCK, n)
+                if start == 0:
+                    scores = torch.einsum("bnd,bmd->bnm", q[:, :end], kn[:, :end])
+                    scores = scores * self.temperature
+                    readable = index[:end][None, :] < index[start:end][:, None]
+                    scores = scores.masked_fill(~readable, -1e9)
+                    top = scores.topk(min(kk, end), dim=-1)
+                    values_c, indices_c = top.values, top.indices
+                else:
+                    kn_chunk = kn[:, :end]
+                    block_indices = [
+                        self._ivf_block_index(row, kn[row], start, end) for row in range(q.shape[0])
+                    ]
+                    values_c, indices_c, scanned_c, probes_c = self._ivf_topk(
+                        q[:, start:end],
+                        kn_chunk,
+                        causal=True,
+                        pos_offset=start,
+                        index_by_row=block_indices,
+                    )
+                    scanned += scanned_c
+                    probes += probes_c
+                if values_c.shape[-1] < kk:
+                    pad = kk - int(values_c.shape[-1])
+                    values_c = torch.cat(
+                        [
+                            values_c,
+                            torch.full(
+                                (*values_c.shape[:-1], pad),
+                                -1e9,
+                                dtype=values_c.dtype,
+                                device=values_c.device,
+                            ),
+                        ],
+                        dim=-1,
+                    )
+                    indices_c = torch.cat(
+                        [indices_c, indices_c[..., :1].expand(*indices_c.shape[:-1], pad)],
+                        dim=-1,
+                    )
+                chunk_values.append(values_c)
+                chunk_indices.append(indices_c)
+            top_values = torch.cat(chunk_values, dim=1)
+            top_indices = torch.cat(chunk_indices, dim=1)
+            self.last_scores = None
+            if counters is not None:
+                counters.count("keystore_ivf_scanned", scanned)
+                counters.count("keystore_ivf_probes", probes)
+        else:
+            scores = torch.einsum("bnd,bmd->bnm", q, kn) * self.temperature
+            #: Key j is readable at query i only when j < i: the current token is not memory.
+            #: A finite mask keeps softmax away from -inf: the forward was already zeroed
+            #: at position 0 by nan_to_num, but softmax's backward is NaN times zero.
+            readable = index[None, :] < index[:, None]
+            scores = scores.masked_fill(~readable, -1e9)
+            self.last_scores = scores
+            kk = min(self.top_k, n)
+            top = scores.topk(kk, dim=-1)
+            top_values, top_indices = top.values, top.indices
+        weights = torch.softmax(top_values, dim=-1)
         #: Position 0 has no prior cell; the finite row above is uniform, so zero it.
         has_history = (index > 0).to(weights.dtype)[None, :, None]
         weights = weights * has_history
-        batch, queries, picked_cells = top.indices.shape
-        index = top.indices.reshape(batch, queries * picked_cells, 1).expand(-1, -1, self.value_dim)
+        batch, queries, picked_cells = top_indices.shape
+        index = top_indices.reshape(batch, queries * picked_cells, 1).expand(-1, -1, self.value_dim)
         picked: torch.Tensor = torch.gather(values[:, :n], 1, index).reshape(
             batch, queries, picked_cells, self.value_dim
         )
@@ -631,6 +850,8 @@ class KeyStore(nn.Module):
         if isinstance(saved, torch.Tensor):
             #: Host-side and outside any capture: a checkpoint load may synchronise.
             self._cursor = int(self.written)
+            self._ivf_cache.clear()
+            self._ivf_version += 1
         else:
             for name in store_names:
                 full = prefix + name
@@ -647,8 +868,15 @@ class KeyStore(nn.Module):
         value_bits = self.value_dim * self.bits + _ZERO_BITS
         key_bytes = tokens * key_bits / 8.0
         value_bytes = tokens * value_bits / 8.0
-        flops = 2.0 * tokens * self.key_dim
-        flops += tokens  # top-k comparison
+        if self.search == "ivf":
+            #: Centroid scoring over every cluster plus an exact rescore of the probed
+            #: share of the leaves (cells are capped near-uniform by the build's
+            #: bisection, so `probes / clusters` is the scanned share).
+            share = min(1.0, self.ivf_probes / max(1, self.ivf_clusters))
+            flops = 2.0 * self.key_dim * (self.ivf_clusters + share * tokens + tokens)
+        else:
+            flops = 2.0 * tokens * self.key_dim
+            flops += tokens  # top-k comparison
         flops += 2.0 * self.top_k * self.value_dim
         return {
             "tokens": float(tokens),
