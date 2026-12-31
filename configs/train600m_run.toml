@@ -4,10 +4,10 @@
 #   meta-count DormouseModel(...).parameters() = 649,638,543
 #   (d_model 1280, layers 15, n_heads 20, d_ffn 5120, vocab 32773)
 # Data manifest (runprep 2026-12-16, sha256 streaming):
-#   train   /home/sehaxe/dormouse2/train/data-pretrain-bound/train.bin
+#   train   ../train/data-pretrain-bound/train.bin
 #           639,551,356 B = 319,775,678 uint16 tokens,
 #           sha256 0d0037a6b0022153c3f9fec3e550479a363bf50ec89ead75c0c6f65b8edabc4b
-#   heldout /home/sehaxe/dormouse2/train/data-agentic-special/heldout.bin
+#   heldout ../train/data-agentic-special/heldout.bin
 #           460,390 B = 230,195 uint16 tokens,
 #           sha256 0bcc6f537abcae0ec1cfeb6f13a4ca55783eb09a085ddbcf91f049c45b801cef
 #           (heldout manifest tokens=230195 agrees; bytes_per_token=2.911783
@@ -56,8 +56,8 @@ loop_end_frac = 1.0
 activation_store = "bf16"
 
 [data]
-train = "/home/sehaxe/dormouse2/train/data-pretrain-bound/train.bin"
-heldout = "/home/sehaxe/dormouse2/train/data-agentic-special/heldout.bin"
+train = "../train/data-pretrain-bound/train.bin"
+heldout = "../train/data-agentic-special/heldout.bin"
 tokenizer = "tokenizer32k_special.json"
 dtype = "uint16"
 

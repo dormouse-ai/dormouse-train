@@ -15,8 +15,8 @@
 #include <parallel/algorithm>
 #include <omp.h>
 
-static const char *TRAIN_PATH = "/home/sehaxe/dormouse2/train/data-pretrain-bound/train.bin";
-static const char *HELDOUT_PATH = "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin";
+static const char *TRAIN_PATH = "../train/data-pretrain-bound/train.bin";
+static const char *HELDOUT_PATH = "../train/data-eval-contract/heldout.bin";
 static const char *TOKBYTES_PATH = "/tmp/opencode/tok_bytes.bin";
 static const uint64_t POLY_B = 11400714819323198485ull; // odd golden-ratio constant
 

@@ -38,9 +38,9 @@ loop_end_frac = 1.0
 activation_store = "bf16"
 
 [data]
-train = "/home/sehaxe/dormouse2/train/data-corpus-v3/train.interleaved.bin"
-heldout = "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin"
-tokenizer = "/home/sehaxe/dormouse2/train/tokenizer32k_special.json"
+train = "../train/data-corpus-v3/train.interleaved.bin"
+heldout = "../train/data-eval-contract/heldout.bin"
+tokenizer = "../train/tokenizer32k_special.json"
 dtype = "uint16"
 
 [train]
@@ -53,7 +53,7 @@ schedule = "wsd"
 min_lr_ratio = 0.1
 seed = 7
 paired_init = true
-out = "/home/sehaxe/dormouse2/wt-v3/research/speed/runs/650m_moe_latent_gqa_pair"
+out = "../wt-v3/research/speed/runs/650m_moe_latent_gqa_pair"
 eval_batches = 16
 eval_every = 500
 ckpt_every = 1000

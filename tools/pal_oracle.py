@@ -21,12 +21,12 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-sys.path.insert(0, "/home/sehaxe/dormouse2/wt-phase0-snap/src")
-sys.path.insert(0, "/home/sehaxe/dormouse2/core/src")
+sys.path.insert(0, "../wt-phase0-snap/src")
+sys.path.insert(0, "../core/src")
 
-CKPT = "/home/sehaxe/dormouse2/wt-phase0-snap/runs/lr2e5/attnres_2e5n/ckpt.pt"
-CONFIG = "/home/sehaxe/dormouse2/wt-phase0-snap/configs/lr2e5/attnres_2e5n.toml"
-HELDOUT = "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin"
+CKPT = "../wt-phase0-snap/runs/lr2e5/attnres_2e5n/ckpt.pt"
+CONFIG = "../wt-phase0-snap/configs/lr2e5/attnres_2e5n.toml"
+HELDOUT = "../train/data-eval-contract/heldout.bin"
 BPT_SCORED = 4.589630127
 LN2 = math.log(2)
 E2M1_LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
@@ -199,7 +199,7 @@ def main():
     ap.add_argument("--steps", type=int, default=60)
     ap.add_argument("--lr", type=float, default=2e-5)
     ap.add_argument(
-        "--out", default="/home/sehaxe/dormouse2/wt-v3/research/EXP-SSB-PAL-pal-oracle.json"
+        "--out", default="../wt-v3/research/EXP-SSB-PAL-pal-oracle.json"
     )
     args = ap.parse_args()
 

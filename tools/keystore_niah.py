@@ -27,9 +27,9 @@ import torch
 import torch.nn.functional as F
 from tokenizers import Tokenizer
 
-sys.path.insert(0, "/home/sehaxe/dormouse2/train/src")
-sys.path.insert(0, "/home/sehaxe/dormouse2/core/src")
-sys.path.insert(0, "/home/sehaxe/dormouse2/dormouse-kernels/src")
+sys.path.insert(0, "../train/src")
+sys.path.insert(0, "../core/src")
+sys.path.insert(0, "../dormouse-kernels/src")
 
 from dormouse_train.model.keystore import KeyStore
 

@@ -199,7 +199,7 @@ def heldout_docs(kind: str, size: int) -> list[tuple[str, str]]:
     return rows
 
 
-TOKENIZER = Path("/home/sehaxe/dormouse2/app/data-prep-2h/tokenizer32k.json")
+TOKENIZER = Path("../app/data-prep-2h/tokenizer32k.json")
 
 
 @torch.no_grad()

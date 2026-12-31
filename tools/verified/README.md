@@ -5,7 +5,7 @@ target; the target is the trace of the rule, never a copy of the prompt.
 
 ```bash
 cd train
-PYTHONPATH=tools /home/sehaxe/dormouse2/app/.venv/bin/python -m verified.build \
+PYTHONPATH=tools ../app/.venv/bin/python -m verified.build \
   --out /mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/verified
 ```
 

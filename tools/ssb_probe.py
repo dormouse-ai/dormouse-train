@@ -22,13 +22,13 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-sys.path.insert(0, "/home/sehaxe/dormouse2/wt-phase0-snap/src")
-sys.path.insert(0, "/home/sehaxe/dormouse2/core/src")
+sys.path.insert(0, "../wt-phase0-snap/src")
+sys.path.insert(0, "../core/src")
 
-CKPT = "/home/sehaxe/dormouse2/wt-phase0-snap/runs/lr2e5/attnres_2e5n/ckpt.pt"
-CONFIG = "/home/sehaxe/dormouse2/wt-phase0-snap/configs/lr2e5/attnres_2e5n.toml"
-HELDOUT = "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin"
-TOKENIZER = "/home/sehaxe/dormouse2/wt-v3/tokenizer32k_special.json"
+CKPT = "../wt-phase0-snap/runs/lr2e5/attnres_2e5n/ckpt.pt"
+CONFIG = "../wt-phase0-snap/configs/lr2e5/attnres_2e5n.toml"
+HELDOUT = "../train/data-eval-contract/heldout.bin"
+TOKENIZER = "../wt-v3/tokenizer32k_special.json"
 
 # opener -> closer; quote entries use explicit open/close or symmetric toggle
 OPEN_TO_CLOSE = {
@@ -191,7 +191,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--device", default="cuda")
     ap.add_argument(
-        "--out", default="/home/sehaxe/dormouse2/wt-v3/research/EXP-SSB-PAL-ssb-probe.json"
+        "--out", default="../wt-v3/research/EXP-SSB-PAL-ssb-probe.json"
     )
     ap.add_argument("--windows", type=int, default=64)
     args = ap.parse_args()

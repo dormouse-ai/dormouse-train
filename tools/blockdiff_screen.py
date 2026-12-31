@@ -536,10 +536,10 @@ def main():
     p.add_argument("--selftest", action="store_true")
     p.add_argument("--bench", action="store_true")
     p.add_argument("--mode", choices=["ar", "bd"], default="ar")
-    p.add_argument("--data", default="/home/sehaxe/dormouse2/train/data-bytes-v3/train.bytes")
+    p.add_argument("--data", default="../train/data-bytes-v3/train.bytes")
     p.add_argument(
         "--heldout",
-        default="/home/sehaxe/dormouse2/train/data-bytes-v3/eval-contract-heldout.bytes",
+        default="../train/data-bytes-v3/eval-contract-heldout.bytes",
     )
     p.add_argument("--K", type=int, default=16)
     p.add_argument("--T", type=int, default=4)

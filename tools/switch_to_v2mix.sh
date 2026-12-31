@@ -2,7 +2,7 @@
 # Wait for the rebalanced corpus to finish, then restart pretraining on it.
 # The old run keeps the GPU busy until the new bins pass the doctor.
 set -uo pipefail
-cd /home/sehaxe/dormouse2/train
+cd ../train
 export PYTHONPATH=src:../core/src:../dormouse-kernels/src
 PY=../app/.venv-cuda/bin/python
 BIG=/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e

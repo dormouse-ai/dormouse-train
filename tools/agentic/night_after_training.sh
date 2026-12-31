@@ -7,7 +7,7 @@
 # on 8092. The training process is only observed, never signalled.
 set -uo pipefail
 
-TRAIN=/home/sehaxe/dormouse2/train
+TRAIN=../train
 LOG=/tmp/opencode/lo-logs/night.log
 TRAIN_PID="${TRAIN_PID:-485983}"
 DATA="$TRAIN/data-agentic"
@@ -60,7 +60,7 @@ fi
 
 # 4. Start the full-GPU teacher with four slots (the pilot ran one slot, which caps
 # throughput at ~160 trajectories/hour regardless of client workers).
-cd /home/sehaxe/llm/bonsai || exit 1
+cd "$HOME/llm/bonsai" || exit 1
 LD_LIBRARY_PATH="$PWD/bin" setsid nohup bin/llama-server \
   -m models/Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0-mtp.gguf \
   -ngl 99 -fa on -c 32768 -np 4 \

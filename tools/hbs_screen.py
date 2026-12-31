@@ -399,10 +399,10 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--selftest", action="store_true")
     p.add_argument("--arms", default="dense")
-    p.add_argument("--data", default="/home/sehaxe/dormouse2/train/data-bytes-v3/train.bytes")
+    p.add_argument("--data", default="../train/data-bytes-v3/train.bytes")
     p.add_argument(
         "--heldout",
-        default="/home/sehaxe/dormouse2/train/data-bytes-v3/eval-contract-heldout.bytes",
+        default="../train/data-bytes-v3/eval-contract-heldout.bytes",
     )
     p.add_argument("--steps", type=int, default=None)
     p.add_argument("--base_steps", type=int, default=4000)

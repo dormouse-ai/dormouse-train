@@ -35,7 +35,7 @@
 #
 # Card guard: the claim is the same flock file gpulock uses (~/.dormouse-gpu-holder).
 # A busy claim is waited on, never deleted or forced. All writing goes under
-# /home/sehaxe/night-2026-12-10/; nothing here writes to /tmp.
+# $HOME/night-2026-12-10/; nothing here writes to /tmp.
 #
 #   bash tools/night_supervisor.sh --dry-run          # print the plan, exit 0
 #   bash tools/night_supervisor.sh                    # the real night
@@ -49,13 +49,13 @@ set -uo pipefail
 TRAIN=$(cd "$(dirname "$0")/.." && pwd)
 cd "$TRAIN" || { echo "cannot cd to $TRAIN" >&2; exit 1; }
 
-ROOT=/home/sehaxe/night-2026-12-10
+ROOT="$HOME/night-2026-12-10"
 DEADLINE_SPEC=11:00
 PRETRAIN_PID=1905152
 CKPT=../train-frozen/runs/cont_v2/ckpt.pt
 STEP=../train-frozen/runs/cont_v2/ckpt.step
 STABLE_SECONDS=60
-CAPTURE=/home/sehaxe/dormouse2/wt/demo-fix/demo-tui/capture.sh
+CAPTURE=../wt/demo-fix/demo-tui/capture.sh
 BATCH_PREF=07:45
 TARGET=3870
 CLAIM=${DORMOUSE_GPU_CLAIM:-$HOME/.dormouse-gpu-holder}

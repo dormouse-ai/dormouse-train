@@ -22,16 +22,16 @@ from pathlib import Path
 import numpy as np
 import torch
 
-sys.path.insert(0, "/home/sehaxe/dormouse2/train/src")
-sys.path.insert(0, "/home/sehaxe/dormouse2/core/src")
-sys.path.insert(0, "/home/sehaxe/dormouse2/dormouse-kernels/src")
+sys.path.insert(0, "../train/src")
+sys.path.insert(0, "../core/src")
+sys.path.insert(0, "../dormouse-kernels/src")
 
 from dormouse_train.config_load import load_config
 from dormouse_train.data.bin import TokenBin
 from dormouse_train.model import scan as scan_mod
 from dormouse_train.model.model import DormouseModel
 
-ROOT = Path("/home/sehaxe/dormouse2/train")
+ROOT = Path("../train")
 DATA = Path("/mnt/e43497ab-0ff2-45b4-b45f-28de3339a53e/data-token-hard15/heldout.bin")
 
 

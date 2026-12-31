@@ -11,7 +11,7 @@ Two matched arms, equal parameters and equal analytic training FLOPs per token:
              (D//2 + 1 complex = D real degrees of freedom).
 
 Tasks:
-  lm   : byte LM on /home/sehaxe/dormouse2/train/data-bytes-v3, heldout BPB on
+  lm   : byte LM on ../train/data-bytes-v3, heldout BPB on
          eval-contract-heldout.bytes (601,884 bytes).
   role : synthetic one-shot role->value association. Each episode has n_pairs
          distinct role tokens paired with distinct value tokens, then SEP, then
@@ -36,7 +36,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 WT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = Path("/home/sehaxe/dormouse2/train/data-bytes-v3")
+DATA_DIR = Path("../train/data-bytes-v3")
 TRAIN_BYTES = DATA_DIR / "train.bytes"
 HELDOUT_BYTES = DATA_DIR / "eval-contract-heldout.bytes"
 DEFAULT_OUT = WT_ROOT / "research"

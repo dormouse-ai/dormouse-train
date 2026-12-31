@@ -845,7 +845,7 @@
    "bytes_per_token": 2.912054
   }
  ],
- "tokenizer": "/home/sehaxe/dormouse2/train/tokenizer32k_special.json",
+ "tokenizer": "../train/tokenizer32k_special.json",
  "tokenizer_sha": "d0bbee57289c8d5e7b30e50ddae7cb945f6ac30b4e40debbdd56984e126583fe",
  "seed": 2026,
  "skipped": {

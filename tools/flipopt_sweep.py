@@ -40,7 +40,7 @@ def arm_config(base: Config, arm: str, *, steps: int, tag: str) -> Config:
     train = dataclasses.replace(
         base.train,
         **ARMS[arm],
-        out=Path("/home/sehaxe/dormouse2/train/runs/flipopt") / name,
+        out=Path("../train/runs/flipopt") / name,
         ckpt_every=min(500, steps),
         eval_every=min(100, steps),
     )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-ROOT = Path("/home/sehaxe/dormouse2/train/runs/depth_reason")
+ROOT = Path("../train/runs/depth_reason")
 ARMS = (("P1", 1, 0), ("P2", 2, 0), ("P4", 4, 0), ("P8", 8, 0), ("T8", 8, 64))
 TASKS = ("copy", "reverse", "add", "sort", "brackets", "palindrome")
 

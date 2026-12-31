@@ -36,8 +36,8 @@ TIMEOUT=240
 GUARD_PID=1905152
 DRY_RUN=0
 DATA="$TRAIN/data-agentic"
-LOGDIR="${LOGDIR:-/home/sehaxe/lo-logs}"
-TEACHER_DIR="${TEACHER_DIR:-/home/sehaxe/llm/bonsai}"
+LOGDIR="${LOGDIR:-$HOME/lo-logs}"
+TEACHER_DIR="${TEACHER_DIR:-$HOME/llm/bonsai}"
 TEACHER_MODEL="${TEACHER_MODEL:-models/Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0-mtp.gguf}"
 TEACHER_PORT="${TEACHER_PORT:-8092}"
 

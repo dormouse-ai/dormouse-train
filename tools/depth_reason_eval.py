@@ -9,7 +9,7 @@ from pathlib import Path
 
 import torch
 
-sys.path.insert(0, "/home/sehaxe/dormouse2/train/tools")
+sys.path.insert(0, "../train/tools")
 import depth_reason as d
 
 

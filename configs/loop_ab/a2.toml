@@ -44,8 +44,8 @@ loop_end_frac = 1.0
 activation_store = "bf16"
 
 [data]
-train = "/home/sehaxe/dormouse2/train/data-pretrain-bound/train.bin"
-heldout = "/home/sehaxe/dormouse2/train/data-agentic-special/heldout.bin"
+train = "../train/data-pretrain-bound/train.bin"
+heldout = "../train/data-agentic-special/heldout.bin"
 tokenizer = "tokenizer32k.json"
 dtype = "uint16"
 

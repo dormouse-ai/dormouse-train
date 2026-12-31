@@ -20,7 +20,7 @@ from dormouse_train.config_load import load_config
 from dormouse_train.model.decode import DecodeSession
 from dormouse_train.model.model import DormouseModel
 
-ROOT = Path("/home/sehaxe/dormouse2")
+ROOT = Path("..")
 CFG650 = str(ROOT / "train/configs/pretrain_v6_moe_latent.toml")
 CKPT650 = str(ROOT / "train/runs/pretrain_v6_moe_latent/ckpt.pt")
 CFG2B = str(ROOT / "train/configs/pretrain_v6_2b.toml")

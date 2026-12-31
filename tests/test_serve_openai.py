@@ -70,7 +70,7 @@ class RaisingEngine(StubEngine):
         self, messages: list[dict[str, Any]], limit: int | None = None, stop: Any = ()
     ) -> dict[str, Any]:
         self.calls.append((messages, limit, stop))
-        raise PermissionError("cannot open /home/sehaxe/.ssh/id_ed25519: permission denied")
+        raise PermissionError("cannot open /home/user/.ssh/id_ed25519: permission denied")
 
 
 @contextlib.contextmanager

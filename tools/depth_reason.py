@@ -25,11 +25,11 @@ from pathlib import Path
 
 import torch
 
-ROOT = Path("/home/sehaxe/dormouse2/train")
+ROOT = Path("../train")
 for extra in (
     ROOT / "src",
-    Path("/home/sehaxe/dormouse2/core/src"),
-    Path("/home/sehaxe/dormouse2/dormouse-kernels/src"),
+    Path("../core/src"),
+    Path("../dormouse-kernels/src"),
 ):
     if str(extra) not in sys.path:
         sys.path.insert(0, str(extra))

@@ -2,7 +2,7 @@
 # Night run: wait for the pretrain checkpoint, fine-tune on the SFT mix, score the result,
 # then give the GPU back to pretraining. Writes one markdown report.
 set -euo pipefail
-cd /home/sehaxe/dormouse2/train
+cd ../train
 export PYTHONPATH=src:../core/src:../dormouse-kernels/src
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 PY=../app/.venv-cuda/bin/python

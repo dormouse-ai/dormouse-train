@@ -3,7 +3,7 @@
 # (42.6M tokens), evaluated on the same held-out split as the loop2 flagship.
 # The GPU is single-tenant, so the arms run one after another, not in parallel.
 set -euo pipefail
-cd /home/sehaxe/dormouse2/train
+cd ../train
 export PYTHONPATH=src:../core/src:../dormouse-kernels/src
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 PY=../app/.venv-cuda/bin/python

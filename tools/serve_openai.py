@@ -660,7 +660,7 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             #: The traceback goes to the server's stderr; the client gets a stable name.
             #: Echoing the exception leaked absolute paths, and one probe read
-            #: `/home/sehaxe/.ssh/id_ed25519` out of a permission error.
+            #: `/home/user/.ssh/id_ed25519` out of a permission error.
             traceback.print_exc()
             print(f"reply failed: {type(exc).__name__}: {exc}", file=sys.stderr)
             self._error(500, "the model failed to answer", type_="server_error")

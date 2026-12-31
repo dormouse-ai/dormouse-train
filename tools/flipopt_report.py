@@ -12,7 +12,7 @@ import json
 import statistics
 from pathlib import Path
 
-ROOT = Path("/home/sehaxe/dormouse2/train/runs/flipopt")
+ROOT = Path("../train/runs/flipopt")
 
 
 def records(path: Path) -> list[dict[str, object]]:

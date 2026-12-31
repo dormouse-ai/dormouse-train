@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run SFT, score it, then hand the GPU back to pretraining. Detached with setsid.
 set -uo pipefail
-cd /home/sehaxe/dormouse2/train
+cd ../train
 export PYTHONPATH=src:../core/src:../dormouse-kernels/src
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 PY=../app/.venv-cuda/bin/python

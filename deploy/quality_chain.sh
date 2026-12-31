@@ -7,7 +7,7 @@
 # The GPU is used by one stage at a time; a failed stage stops the chain instead of
 # leaving a half-trained adapter that the next stage would score.
 set -uo pipefail
-cd /home/sehaxe/dormouse2/train || exit 1
+cd ../train || exit 1
 
 RUN=${1:-runs/tsct_scratch}
 SFT_CONFIG=${2:-configs/train_100m_sft_v2.toml}
@@ -16,7 +16,7 @@ PY=../app/.venv-cuda/bin/python
 SFT_OUT=$(grep -E '^out = ' "$SFT_CONFIG" | head -1 | cut -d'"' -f2)
 export PYTHONPATH=src:../core/src:../dormouse-kernels/src
 
-LOG=/home/sehaxe/dormouse2/train/runs/quality_chain.log
+LOG=../train/runs/quality_chain.log
 say() { printf '%s %s\n' "$(date -Is)" "$*" | tee -a "$LOG"; }
 
 say "chain start: pretrain=$RUN"
