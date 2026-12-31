@@ -9,6 +9,9 @@ different routing, inside one graph.
 
 from __future__ import annotations
 
+import dataclasses
+from pathlib import Path
+
 import pytest
 import torch
 
@@ -52,6 +55,60 @@ def _batch(seed: int) -> tuple[torch.Tensor, torch.Tensor]:
     return x.cuda(), ((x + seed) % CONFIG.vocab).cuda()
 
 
+STACKED = dataclasses.replace(CONFIG, moe_dispatch="stacked")
+
+
+def test_stacked_dispatch_matches_capacity_eager_and_in_graph() -> None:
+    """Stacked storage and batched GEMMs read the same function, under capture too."""
+    torch.manual_seed(11)
+    capacity = DormouseModel(CONFIG).cuda().to(torch.bfloat16)
+    torch.manual_seed(11)
+    stacked = DormouseModel(STACKED).cuda().to(torch.bfloat16)
+    stacked.load_state_dict(capacity.state_dict(), strict=True)
+    a, b = _batch(3), _batch(19)
+    with torch.autocast(device_type="cuda", dtype=torch.bfloat16), torch.no_grad():
+        cap_a = float(capacity.loss(*a))
+        eager_a = float(stacked.loss(*a))
+        eager_a2 = float(stacked.loss(*a))
+    assert abs(cap_a - eager_a) < 5e-3, f"stacked {eager_a:.6f} vs capacity {cap_a:.6f}"
+    assert eager_a == eager_a2
+
+    xb = torch.zeros_like(a[0])
+    yb = torch.zeros_like(a[1])
+    xb.copy_(a[0])
+    yb.copy_(a[1])
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with (
+        torch.cuda.stream(stream),
+        torch.autocast(device_type="cuda", dtype=torch.bfloat16),
+        torch.no_grad(),
+    ):
+        for _ in range(3):
+            stacked.loss(xb, yb)
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with (
+        torch.cuda.graph(graph),
+        torch.autocast(device_type="cuda", dtype=torch.bfloat16),
+        torch.no_grad(),
+    ):
+        loss = stacked.loss(xb, yb)
+
+    def replay(batch: tuple[torch.Tensor, torch.Tensor]) -> float:
+        xb.copy_(batch[0])
+        yb.copy_(batch[1])
+        graph.replay()
+        return float(loss)
+
+    with torch.autocast(device_type="cuda", dtype=torch.bfloat16), torch.no_grad():
+        eager_b = float(stacked.loss(*b))
+    graph_a = replay(a)
+    graph_b = replay(b)
+    assert abs(graph_a - eager_a) < 1e-3
+    assert abs(graph_b - eager_b) < 1e-3
+
+
 def test_captured_capacity_dispatch_scores_the_replays_routing() -> None:
     """Two different batches, one graph: each replay matches its own eager loss."""
     torch.manual_seed(11)
@@ -93,7 +150,35 @@ def test_captured_capacity_dispatch_scores_the_replays_routing() -> None:
     )
 
 
-def test_captured_capacity_dispatch_scores_the_replays_routing_at_the_real_shape() -> None:
+def _load_train3b(tmp_path: Path) -> ModelConfig:
+    """Load the archived train3b config with local dummy data files.
+
+    The archive names the external /mnt corpus; this test only needs the model
+    geometry, and a machine without that mount must still run the real shape.
+    """
+    source = Path(__file__).resolve().parents[1] / "configs" / "archive" / "train3b.toml"
+    data = tmp_path / "data"
+    data.mkdir()
+    paths = {
+        "train": data / "train.bin",
+        "heldout": data / "heldout.bin",
+        "tokenizer": data / "tokenizer.json",
+    }
+    for path in paths.values():
+        path.write_bytes(b"")
+    lines = source.read_text(encoding="utf-8").splitlines()
+    for index, line in enumerate(lines):
+        for key, path in paths.items():
+            if line.startswith(f"{key} = "):
+                lines[index] = f'{key} = "{path}"'
+    target = tmp_path / "train3b.toml"
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return load_config(target).model
+
+
+def test_captured_capacity_dispatch_scores_the_replays_routing_at_the_real_shape(
+    tmp_path: Path,
+) -> None:
     """E=8, 24 layers, 8,192 tokens: the shipped window, not a miniature.
 
     The small config above proves the dispatch reads the replay's sort. This one
@@ -101,13 +186,9 @@ def test_captured_capacity_dispatch_scores_the_replays_routing_at_the_real_shape
     `mean + 6 sigma` rows each, and the replay's loss must match the eager loss for
     two batches with different routing.
     """
-    from pathlib import Path
-
     from dormouse_train.model import quant
 
-    config = load_config(
-        Path(__file__).resolve().parents[1] / "configs" / "archive" / "train3b.toml"
-    ).model
+    config = _load_train3b(tmp_path)
     previous = quant._code_cache
     quant.set_code_cache(False)
     try:

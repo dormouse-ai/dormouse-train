@@ -81,6 +81,33 @@ def test_unpacked_codes_are_the_dequantised_weights() -> None:
 
 
 @needs_cuda
+@pytest.mark.parametrize(("in_features", "out_features"), [(256, 64), (64, 128), (1280, 64)])
+def test_fused_fp4_ternary_gemv_matches_scaled_mm(in_features: int, out_features: int) -> None:
+    """The fused one-row fp4-quant + 2-bit GEMV matches cutlass `_scaled_mm`."""
+    from dormouse_train.model import lowbit_mm
+
+    old_mode = lowbit_mm.mode()
+    lowbit_mm.set_mode("fp4")
+    packed.set_packed(False)
+    try:
+        torch.manual_seed(0)
+        layer = quant.NativeTernaryLinear(in_features, out_features).to(
+            device="cuda", dtype=torch.bfloat16
+        )
+        x = torch.randn(1, in_features, device="cuda", dtype=torch.bfloat16)
+        with torch.no_grad():
+            fast = layer(x)
+        with torch.enable_grad():
+            ref = layer(x).detach()
+    finally:
+        lowbit_mm.set_mode(old_mode)
+        packed.set_packed(True)
+    d = (fast.float() - ref.float()).abs()
+    assert float(d.norm() / ref.float().norm().clamp_min(1e-6)) < 1e-2
+    assert int(fast.argmax()) == int(ref.argmax()) or float(d.max()) < 0.05
+
+
+@needs_cuda
 def test_module_forward_matches_dense_arm() -> None:
     """A `NativeTernaryLinear` reads packed codes without changing its output."""
     torch.manual_seed(0)

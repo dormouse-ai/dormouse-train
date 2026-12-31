@@ -66,17 +66,23 @@ def test_swap_without_checkpoint_change_needs_explicit_invalidate() -> None:
     session = DecodeSession(model, max_seq=256)
     cache = PrefixCache(max_bytes=10**9, block=64)
     prompt = _prompt()
+    base = prompt[:, :128]  # two 64-token blocks: the cached prefix before the swap
     with torch.no_grad():
-        _, hit = session.prefill_cached(prompt, cache)
+        _, hit = session.prefill_cached(base, cache)
         assert hit == 0
-        _, hit = session.prefill_cached(prompt, cache)
-        assert hit == 128  # cache is live before the swap
+        _, hit = session.prefill_cached(base, cache)
+        assert hit == 128  # exact prefix hit, cache is live before the swap
         for param in model.parameters():
             param.mul_(0.37)  # in-place swap, checkpoint_id unchanged
+        stale_exact, hit = session.prefill_cached(base, cache)
+        assert hit == 128  # the hole: cached logits still served
+        cold_base = DecodeSession(model, max_seq=256).prefill(base)
+        assert _maxdiff(cold_base[:, -1:], stale_exact) > 1e-3
         stale, hit = session.prefill_cached(prompt, cache)
-        assert hit == 128  # the hole: stale KV still served
+        assert hit == 128  # stale KV restored, 2-token suffix recomputed
+        assert stale.shape[1] == 2
         cold = DecodeSession(model, max_seq=256).prefill(prompt)
-        assert _maxdiff(cold[:, hit:], stale) > 1e-3  # stale really diverges
+        assert _maxdiff(cold[:, -2:], stale) > 1e-3  # stale really diverges on both
         hits, misses = cache.hits, cache.misses
         session.invalidate_cache(cache)
         assert (cache.hits, cache.misses) == (hits, misses)  # counters preserved
@@ -96,7 +102,7 @@ def test_swap_with_checkpoint_change_after_session_init_is_detected() -> None:
     with torch.no_grad():
         session.prefill_cached(prompt, cache)
         _, hit = session.prefill_cached(prompt, cache)
-        assert hit == 128
+        assert hit == 130
         for param in model.parameters():
             param.mul_(0.37)
         model.checkpoint_id = "ckpt-b"  # loader ran after session construction
@@ -124,8 +130,12 @@ def _poisoned_token_cache(
     cache = PrefixCache(max_bytes=10**9, block=64)
     with torch.no_grad():
         session.prefill_cached(prompt, cache)
-    key = prompt.cpu().numpy().tobytes()[: 128 * 8]
-    snap = cache._entries[key]
+    length = int(prompt.shape[1])
+    key = (
+        prompt.detach().to(device="cpu", dtype=torch.int64).contiguous().view(-1).numpy().tobytes()
+    )
+    found, snap = cache.lookup(key, length)
+    assert found == length and snap is not None
     rows = [[(a.clone(), b.clone()) for (a, b) in row] for row in snap.states]
     cache.store(key, _PrefixSnapshot(rows, bad_token))
     return session, cache, key
@@ -143,13 +153,14 @@ def test_bad_token_restore_refused_without_mutation(bad_token: torch.Tensor) -> 
     model = _gqa()
     prompt = _prompt()
     session, cache, key = _poisoned_token_cache(model, prompt, bad_token)
-    snap = cache._entries[key]
+    found, snap = cache.lookup(key, int(prompt.shape[1]))
+    assert found == int(prompt.shape[1]) and snap is not None
     before = (
         [(st.k.clone(), st.v.clone()) for row in session.states for st in row],
         int(session.pos),
         session.token.clone(),
     )
-    assert session._restore(snap, 128) is False
+    assert session._restore(snap, int(prompt.shape[1])) is False
     flat = [st for row in session.states for st in row]
     assert all(
         torch.equal(a, st.k) and torch.equal(b, st.v)

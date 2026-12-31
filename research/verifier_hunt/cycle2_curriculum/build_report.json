@@ -1,0 +1,11 @@
+{
+ "tasks": 100,
+ "families": {
+  "shell": 60,
+  "fix_test": 40
+ },
+ "untouched_all_fail": true,
+ "oracle_all_pass": true,
+ "heldout_identity_collisions": 0,
+ "task_identity_collisions_with_existing": 0
+}

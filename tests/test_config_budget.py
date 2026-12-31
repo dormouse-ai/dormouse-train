@@ -41,11 +41,14 @@ BUDGETED = [
 #: A config that refuses at load cannot be sized, so its budget is a recorded gap, never a
 #: silent skip. Every entry names the refusal; a new one without an entry fails the suite.
 UNBUDGETED: dict[str, str] = {
-    "archive/model19b.toml": "the int4 block arm was moved to sandbox",
+    "keystore_k0.toml": "train.shadow_dtype='fp32' is not a product mode",
+    "keystore_k1.toml": "train.shadow_dtype='fp32' is not a product mode",
 }
 
-#: Only these mean "an external artifact is absent from this checkout".
-SKIPPABLE = (OSError, ValueError, LoudError)
+#: Only these mean "an external artifact is absent from this checkout" (FileNotFoundError
+#: or `validate` refusing a data path that is not on this machine). `LoudError` is a
+#: config refusal, not an environment gap, so it must fail the suite rather than skip.
+SKIPPABLE = (OSError, ValueError)
 BUDGETED = [
     path for path in BUDGETED if path.relative_to(ROOT / "configs").as_posix() not in UNBUDGETED
 ]
@@ -97,6 +100,15 @@ def test_only_a_missing_config_artifact_may_skip(monkeypatch) -> None:
         _budget(Path("absent.toml"))
 
 
+def test_a_config_refusal_is_not_a_skip(monkeypatch) -> None:
+    def refused(_path: Path) -> None:
+        raise LoudError("train.shadow_dtype='fp32' is not a product mode", "use bf16")
+
+    monkeypatch.setattr(sys.modules[__name__], "load_config", refused)
+    with pytest.raises(LoudError, match="shadow_dtype"):
+        _budget(Path("refused.toml"))
+
+
 def _stub_config(monkeypatch) -> None:
     """The skip policy is the subject here, not a real config's artifacts."""
     monkeypatch.setattr(
@@ -129,6 +141,8 @@ def test_a_named_size_refusal_is_not_a_skip(monkeypatch) -> None:
 
 
 def test_every_unbudgeted_config_is_refused_for_the_recorded_reason() -> None:
+    scanned = {path.relative_to(ROOT / "configs").as_posix() for path in CONFIGS}
+    assert set(UNBUDGETED) <= scanned, set(UNBUDGETED) - scanned
     for name, reason in UNBUDGETED.items():
         path = ROOT / "configs" / name
         assert path.exists(), name
@@ -146,16 +160,12 @@ def test_the_archive_is_not_scanned() -> None:
 PATH_KEYS = ("train", "heldout", "tokenizer", "replay", "base_heldout")
 
 
-def _mount_absent(target: Path) -> bool:
-    """An absolute path under a top-level mount that this machine does not have."""
-    if not target.is_absolute() or len(target.parts) < 3:
-        return False
-    return not (Path(target.anchor) / target.parts[1]).exists()
-
-
 @pytest.mark.parametrize("path", CONFIGS, ids=[path.name for path in CONFIGS])
 def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
-    """A shipped config may name a `/mnt` shard; it may not name a file that is gone."""
+    """A shipped config may name external corpora; an absent corpus skips.
+
+    A missing file inside a directory that exists is drift and still fails.
+    """
     data = tomllib.loads(path.read_text())["data"]
     absent = []
     for key in PATH_KEYS:
@@ -168,6 +178,8 @@ def test_a_shipped_config_points_at_data_that_exists(path: Path) -> None:
             absent.append((f"{key}={value}", target))
     if not absent:
         return
-    drift = [f"{name} -> {target}" for name, target in absent if not _mount_absent(target)]
+    external = [name for name, target in absent if not target.parent.exists()]
+    if external:
+        pytest.skip(f"{path.name}: external data directory absent: " + "; ".join(external))
+    drift = [f"{name} -> {target}" for name, target in absent]
     assert not drift, f"{path.name} names data that is not on this machine: " + "; ".join(drift)
-    pytest.skip(f"{path.name}: external mount absent: " + "; ".join(n for n, _ in absent))

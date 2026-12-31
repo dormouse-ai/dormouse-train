@@ -36,6 +36,8 @@ __all__ = ["preflight", "restore"]
 _RESUME_KEYS = (
     ("train", "lr"),
     ("train", "optimizer"),
+    ("train", "adamw_state_bits"),
+    ("train", "adamw_v_factored"),
     ("train", "tokens"),
     ("train", "batch"),
     ("train", "accum"),
@@ -90,6 +92,8 @@ _RESUME_KEYS = (
     ("model", "loop_scan"),
     ("model", "loop_passes"),
     ("model", "weight_qat"),
+    ("model", "hi_precision_blocks"),
+    ("model", "hi_precision_qat"),
     #: The arithmetic and the activation store change the function and the memory, not
     #: only the speed; resuming across them would mix two runs under one journal.
     ("model", "lowbit_mode"),
@@ -104,6 +108,48 @@ _RESUME_KEYS = (
     ("model", "moe_experts"),
     ("model", "moe_topk"),
     ("model", "moe_shared"),
+    ("model", "moe_sg_top1"),
+    ("model", "moe_aux_alpha"),
+    ("model", "moe_hbs"),
+    ("model", "moe_latent"),
+    #: SG-Top1/QB controller settings formerly read from the environment: a resume
+    #: with different controller behaviour must not continue under the same journal.
+    ("model", "moe_router_mean_beta"),
+    ("model", "moe_sg_controller"),
+    ("model", "moe_sinkhorn_t"),
+    ("model", "moe_sinkhorn_iters"),
+    ("model", "moe_sg_cosine"),
+    ("model", "moe_sg_no_ln"),
+    ("model", "moe_sg_temp"),
+    ("model", "moe_qb_ema"),
+    ("model", "moe_qb_every"),
+    ("model", "moe_sign_eta"),
+    ("model", "moe_sign_eta_min"),
+    ("model", "moe_eta_decay_steps"),
+    ("model", "moe_eta_sqrt_scale"),
+    ("model", "moe_bias_soft"),
+    ("model", "moe_bias_decay"),
+    ("model", "moe_floor_alpha"),
+    ("model", "moe_floor_kick"),
+    ("model", "moe_floor_ema"),
+    ("train", "freeze_router"),
+    #: The collapsed wide FFN changes the FFN's shape and state-dict keys.
+    ("model", "ffn_wide_swiglu"),
+    #: PLE adds per-layer table/gate parameters and changes the hidden stream.
+    ("model", "ngram_ple"),
+    ("model", "ngram_ple_rows"),
+    ("model", "ngram_ple_dim"),
+    ("model", "ngram_ple_n"),
+    ("model", "ngram_ple_layers"),
+    ("model", "ngram_ple_frozen"),
+    ("model", "ngram_ple_init_std"),
+    #: The vision encoder adds a state-dict prefix and changes the sequence length;
+    #: resuming across a change would load a differently shaped or silent text-only run.
+    ("model", "vision"),
+    ("model", "vision_dim"),
+    ("model", "vision_patch"),
+    ("model", "vision_image_size"),
+    ("model", "vision_layers"),
 )
 
 

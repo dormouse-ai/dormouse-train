@@ -39,7 +39,7 @@ def first_pass(model: DormouseModel, x: torch.Tensor, passes: int) -> torch.Tens
     """
     if model.loop_start != 0 or model.loop_end != len(model.blocks):
         raise SystemExit("this probe assumes the whole stack is the loop window")
-    if model.config.loop_scan or model.mor or model.mod or model.config.loop_streams > 1:
+    if model.config.loop_scan or model.config.loop_streams > 1:
         raise SystemExit("this probe reads the plain loop path")
     if model._full_loop_requested():
         raise SystemExit("this probe reads the per-block path, not the full-loop segment")

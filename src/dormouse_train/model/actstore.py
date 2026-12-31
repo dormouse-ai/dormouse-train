@@ -1,10 +1,12 @@
 """FP4 activation store for checkpoint recompute: E2M1 codes + one bf16 scale per 32.
 
-Stored tensor IS the backward's input: `x + (decoded-x).detach()` (value = fp4
-upcast, grad = identity). The scale is bf16-rounded BEFORE dividing, so codes are
-cut with the scale the load multiplies by. CUDA store is one Triton pass, bitwise
-the torch path for finite inputs (fp32 division, RNE bf16, strict-> boundaries);
-NaN elements diverge and activations are finite by contract. CPU keeps torch.
+The checkpoint saves the packed codes and scales, not a bf16 activation, and
+replays the segment on their upcast in backward; the gradient is the identity on
+the original input (straight-through). The scale is bf16-rounded BEFORE dividing,
+so codes are cut with the scale the load multiplies by. CUDA store is one Triton
+pass, bitwise the torch path for finite inputs (fp32 division, RNE bf16, strict->
+boundaries); NaN elements diverge and activations are finite by contract. CPU
+keeps torch.
 """
 
 # Triton's decorator/kernels are untyped by construction (repo convention,
@@ -14,10 +16,10 @@ NaN elements diverge and activations are finite by contract. CPU keeps torch.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import torch
 from dormouse_core.errors import LoudError
-from torch.utils.checkpoint import checkpoint
 
 __all__ = [
     "E2M1_LEVELS",
@@ -197,12 +199,47 @@ def load_fp4(
     return (signed.reshape(-1, GROUP) * scales.reshape(-1, 1).float()).reshape(shape).to(dtype)
 
 
+def _autocast_state() -> tuple[bool, torch.dtype]:
+    """The forward's autocast state, so the replay runs under the same casting."""
+    enabled = torch.is_autocast_enabled("cuda")
+    return enabled, (torch.get_autocast_dtype("cuda") if enabled else torch.bfloat16)
+
+
+class _FP4Checkpoint(torch.autograd.Function):
+    """A checkpoint whose saved input is fp4 codes, not a bf16 activation."""
+
+    @staticmethod
+    def forward(
+        ctx: Any, fn: Callable[[torch.Tensor], torch.Tensor], x: torch.Tensor
+    ) -> torch.Tensor:
+        """Store `x` as fp4, run `fn` on the upcast, keep no graph inside it."""
+        packed, scales = store_fp4(x)
+        ctx.save_for_backward(packed, scales)
+        ctx.fn = fn
+        ctx.shape = tuple(x.shape)
+        ctx.dtype = x.dtype
+        ctx.autocast, ctx.autocast_dtype = _autocast_state()
+        with torch.no_grad():
+            out = fn(load_fp4(packed, scales, ctx.shape, ctx.dtype))
+        return out
+
+    @staticmethod
+    def backward(ctx: Any, grad: torch.Tensor) -> tuple[None, torch.Tensor | None]:
+        """Replay `fn` on the same upcast and pass its input gradient through."""
+        packed, scales = ctx.saved_tensors
+        x = load_fp4(packed, scales, ctx.shape, ctx.dtype).requires_grad_(True)
+        with (
+            torch.autocast(device_type="cuda", dtype=ctx.autocast_dtype, enabled=ctx.autocast),
+            torch.enable_grad(),
+        ):
+            out = ctx.fn(x)
+        torch.autograd.backward(out, grad)
+        return None, x.grad
+
+
 def fp4_checkpoint(fn: Callable[[torch.Tensor], torch.Tensor], x: torch.Tensor) -> torch.Tensor:
-    """Checkpoint fn on the fp4 upcast of x, gradient identity (STE input)."""
-    packed, scales = store_fp4(x)
-    decoded = load_fp4(packed, scales, tuple(x.shape), x.dtype)
-    stored = x + (decoded - x).detach()
-    return checkpoint(fn, stored, use_reentrant=False)
+    """Checkpoint fn on the fp4 upcast of x, saving packed codes (STE input)."""
+    return _FP4Checkpoint.apply(fn, x)  # type: ignore[no-any-return]
 
 
 def _group_rel(err: torch.Tensor, x: torch.Tensor, group: int) -> torch.Tensor:

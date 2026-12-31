@@ -223,9 +223,9 @@ if _triton_ok():  # pragma: no cover - kernel body runs only on CUDA
             for i in tl.static_range(4):
                 t = (((byte >> (2 * i)) & 1) - ((byte >> (2 * i + 1)) & 1)).to(tl.float32)
                 kk = 4 * cols + i
-                x = tl.load(X + kk, mask=kk < K, other=0.0)
+                x = tl.load(X + kk, mask=kk < K, other=0.0).to(tl.float32)
                 acc += tl.sum(x[None, :] * t, axis=1)
-        tl.store(OUT + rows, acc * s, mask=rmask)
+        tl.store(OUT + rows, (acc * s).to(OUT.dtype.element_ty), mask=rmask)
 
     @triton.jit
     def _int4_gemv_kernel(
@@ -256,9 +256,9 @@ if _triton_ok():  # pragma: no cover - kernel body runs only on CUDA
                     other=0.0,
                 )
                 t = tl.where(kk[None, :] < K, level * scale, 0.0)
-                x = tl.load(X + kk, mask=kk < K, other=0.0)
+                x = tl.load(X + kk, mask=kk < K, other=0.0).to(tl.float32)
                 acc += tl.sum(x[None, :] * t, axis=1)
-        tl.store(OUT + rows, acc, mask=rmask)
+        tl.store(OUT + rows, acc.to(OUT.dtype.element_ty), mask=rmask)
 
     def _launch(
         kernel: Any, x: torch.Tensor, weight: torch.Tensor, n: int, k: int, extra: tuple[Any, ...]
@@ -267,8 +267,8 @@ if _triton_ok():  # pragma: no cover - kernel body runs only on CUDA
         m, kp = flat.shape[0], weight.shape[1]
         if m != 1:
             raise ValueError(f"packed read is one row, got {m}")
-        out = torch.empty(n, dtype=torch.float32, device=x.device)
-        block_k = max(16, min(128, kp))
+        out = torch.empty(n, dtype=x.dtype, device=x.device)
+        block_k = triton.next_power_of_2(max(16, min(128, kp)))
         block_n = 32 if kp <= 64 else 16
         kernel[(triton.cdiv(n, block_n),)](
             flat.reshape(k).contiguous(),
@@ -283,13 +283,6 @@ if _triton_ok():  # pragma: no cover - kernel body runs only on CUDA
             num_stages=1,
         )
         return out.reshape(*x.shape[:-1], n)
-
-else:  # pragma: no cover - install without Triton
-
-    def _launch(
-        kernel: Any, x: torch.Tensor, weight: torch.Tensor, n: int, k: int, extra: tuple[Any, ...]
-    ) -> torch.Tensor:
-        raise RuntimeError("packed matmul needs Triton; call set_packed(False)")
 
 
 def ternary_matmul(x: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
@@ -317,8 +310,10 @@ def dense_int4(packed: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
 
 
 def _ternary_reference(x: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    return functional.linear(x, unpack_ternary(packed, packed.shape[1] * 4) * scale)
+    weight = unpack_ternary(packed, packed.shape[1] * 4) * scale
+    return functional.linear(x, weight.to(x.dtype) if weight.dtype != x.dtype else weight)
 
 
 def _int4_reference(x: torch.Tensor, packed: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
-    return functional.linear(x, dense_int4(packed, scales))
+    weight = dense_int4(packed, scales)
+    return functional.linear(x, weight.to(x.dtype) if weight.dtype != x.dtype else weight)

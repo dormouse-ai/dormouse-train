@@ -1,0 +1,69 @@
+{
+ "arm": "msar",
+ "seed": 1,
+ "steps": 4000,
+ "tokens": 32768000,
+ "attnres": true,
+ "attnres_loop_params": 5567352,
+ "params_total": 208121129,
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 64,
+ "final_eval_tokens": 131072,
+ "final_loss": 6.362026,
+ "final_bpb": 1.999766,
+ "evals_16": [
+  {
+   "step": 499,
+   "bpb": 2.533899,
+   "loss": 8.061311
+  },
+  {
+   "step": 999,
+   "bpb": 2.358743,
+   "loss": 7.50407
+  },
+  {
+   "step": 1499,
+   "bpb": 2.28443,
+   "loss": 7.267652
+  },
+  {
+   "step": 1999,
+   "bpb": 2.185162,
+   "loss": 6.951844
+  },
+  {
+   "step": 2499,
+   "bpb": 2.127495,
+   "loss": 6.768383
+  },
+  {
+   "step": 2999,
+   "bpb": 2.088321,
+   "loss": 6.643756
+  },
+  {
+   "step": 3499,
+   "bpb": 2.05752,
+   "loss": 6.545764
+  },
+  {
+   "step": 3999,
+   "bpb": 2.00671,
+   "loss": 6.384118
+  }
+ ],
+ "median_step_s_last200": 0.9655,
+ "mean_step_s_last200": 0.9656,
+ "wall_s": 4244.98,
+ "peak_gib": 3.79,
+ "cuda_graph": true,
+ "grad_checkpoint": true,
+ "counters_last": {
+  "graph_replay": 4000,
+  "kda_fla": null,
+  "moe_route": null,
+  "ckpt_blocks": 48000
+ }
+}

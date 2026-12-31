@@ -1,0 +1,122 @@
+{
+ "arm": "halt",
+ "seed": 1,
+ "steps": 4000,
+ "tokens": 32768000,
+ "ponder": 0.02,
+ "halt_eps": 0.01,
+ "x0_init": 0.05,
+ "shared_experts": 287,
+ "params_total": 202351410,
+ "params_active": 12573822,
+ "block_params": 198052011,
+ "block_active": 8274423,
+ "active_params_per_token_t4_equiv": 37397091,
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 64,
+ "final_eval_tokens": 131072,
+ "final_loss": 6.845854,
+ "final_bpb": 2.151847,
+ "evals_16": [
+  {
+   "step": 499,
+   "bpb": 2.704933,
+   "loss": 8.605435
+  },
+  {
+   "step": 999,
+   "bpb": 2.533937,
+   "loss": 8.061432
+  },
+  {
+   "step": 1499,
+   "bpb": 2.457815,
+   "loss": 7.819257
+  },
+  {
+   "step": 1999,
+   "bpb": 2.338641,
+   "loss": 7.440119
+  },
+  {
+   "step": 2499,
+   "bpb": 2.278398,
+   "loss": 7.248462
+  },
+  {
+   "step": 2999,
+   "bpb": 2.231123,
+   "loss": 7.098064
+  },
+  {
+   "step": 3499,
+   "bpb": 2.204824,
+   "loss": 7.014395
+  },
+  {
+   "step": 3999,
+   "bpb": 2.162821,
+   "loss": 6.880768
+  }
+ ],
+ "curve_T": null,
+ "mean_exit_depth": 2.0000534057617188,
+ "flop_ratio_vs_t4": 0.5000133514404297,
+ "depth_hist": {
+  "1": 0.0,
+  "2": 0.999947,
+  "3": 5.3e-05,
+  "4": 0.0
+ },
+ "depth_counts": [
+  0.0,
+  131065.0,
+  7.0,
+  0.0
+ ],
+ "halt_eps_curve": {
+  "0.01": {
+   "bpb": 2.151847,
+   "mean_depth": 2.0001,
+   "flop_ratio_vs_t4": 0.5,
+   "depth_hist": {
+    "1": 0.0,
+    "2": 0.999947,
+    "3": 5.3e-05,
+    "4": 0.0
+   }
+  },
+  "0.05": {
+   "bpb": 2.151848,
+   "mean_depth": 2.0,
+   "flop_ratio_vs_t4": 0.5,
+   "depth_hist": {
+    "1": 0.0,
+    "2": 0.999985,
+    "3": 1.5e-05,
+    "4": 0.0
+   }
+  },
+  "0.10": {
+   "bpb": 2.151847,
+   "mean_depth": 2.0,
+   "flop_ratio_vs_t4": 0.5,
+   "depth_hist": {
+    "1": 0.0,
+    "2": 1.0,
+    "3": 0.0,
+    "4": 0.0
+   }
+  }
+ },
+ "median_step_s_last200": 0.2902,
+ "mean_step_s_last200": 0.2936,
+ "wall_s": 1142.89,
+ "peak_gib": 2.372,
+ "cuda_graph": false,
+ "grad_checkpoint": true,
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

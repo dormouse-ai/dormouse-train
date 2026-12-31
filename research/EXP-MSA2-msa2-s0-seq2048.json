@@ -1,0 +1,143 @@
+{
+ "arm": "msa2",
+ "seed": 0,
+ "seq": 2048,
+ "steps": 4000,
+ "tokens": 32768000,
+ "top_k": 16,
+ "kl_coeff": 0.1,
+ "msa2_layers": [
+  2,
+  5,
+  8,
+  11
+ ],
+ "params_total": 203733685,
+ "params_blocks": 199439669,
+ "flops": {
+  "gqa_proj": 2752512.0,
+  "gqa_attn": 6291456.0,
+  "gqa_total": 9043968.0,
+  "msa_proj": 3342336.0,
+  "msa_main": 2752512.0,
+  "msa_index": 524288.0,
+  "msa_total": 6619136.0
+ },
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 64,
+ "final_eval_tokens": 131072,
+ "final_loss": 6.688914,
+ "final_bpb": 2.102516,
+ "evals_16": [
+  {
+   "step": 499,
+   "bpb": 2.584457,
+   "loss": 8.222153
+  },
+  {
+   "step": 999,
+   "bpb": 2.797255,
+   "loss": 8.899148
+  },
+  {
+   "step": 1499,
+   "bpb": 2.337614,
+   "loss": 7.436852
+  },
+  {
+   "step": 1999,
+   "bpb": 2.257561,
+   "loss": 7.182174
+  },
+  {
+   "step": 2499,
+   "bpb": 2.311999,
+   "loss": 7.35536
+  },
+  {
+   "step": 2999,
+   "bpb": 2.212974,
+   "loss": 7.040325
+  },
+  {
+   "step": 3499,
+   "bpb": 2.179117,
+   "loss": 6.932611
+  },
+  {
+   "step": 3999,
+   "bpb": 2.114828,
+   "loss": 6.728083
+  }
+ ],
+ "niah": {
+  "seq_len": 2048,
+  "trials": 20,
+  "exact": 0,
+  "accuracy": 0.0,
+  "mean_nll": 9.9076,
+  "mean_rank": 4037.7,
+  "depths": [
+   0.1,
+   0.3,
+   0.5,
+   0.75,
+   0.9
+  ],
+  "sample": [
+   {
+    "depth": 0.1,
+    "word": "cons",
+    "ok": false,
+    "rank": 4114,
+    "logprob": -10.8352
+   },
+   {
+    "depth": 0.1,
+    "word": "need",
+    "ok": false,
+    "rank": 948,
+    "logprob": -8.889
+   },
+   {
+    "depth": 0.1,
+    "word": "should",
+    "ok": false,
+    "rank": 308,
+    "logprob": -7.7381
+   },
+   {
+    "depth": 0.1,
+    "word": "high",
+    "ok": false,
+    "rank": 457,
+    "logprob": -8.223
+   },
+   {
+    "depth": 0.3,
+    "word": "only",
+    "ok": false,
+    "rank": 24,
+    "logprob": -5.6646
+   },
+   {
+    "depth": 0.3,
+    "word": "develop",
+    "ok": false,
+    "rank": 2077,
+    "logprob": -9.8121
+   }
+  ]
+ },
+ "median_step_s_last200": 0.1754,
+ "mean_step_s_last200": 0.1755,
+ "wall_s": 718.32,
+ "peak_gib": 4.424,
+ "cuda_graph": true,
+ "grad_checkpoint": true,
+ "counter_msa2_last_eval": null,
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

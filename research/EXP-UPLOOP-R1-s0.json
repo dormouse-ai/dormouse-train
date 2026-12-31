@@ -1,0 +1,57 @@
+{
+ "kind": "uploop_screen",
+ "r": 1,
+ "seed": 0,
+ "layers": "middle",
+ "selected_layers": [],
+ "gate_init": 0.3,
+ "checkpoint": "/home/sehaxe/dormouse2/train/runs/pretrain_v6_moe_latent/ckpt.pt",
+ "steps": 1000,
+ "tokens": 8192000,
+ "lr": 1e-05,
+ "schedule": "constant",
+ "warmup": 0.02,
+ "data_seed": 100,
+ "train_bin": "/home/sehaxe/dormouse2/train/data-corpus-v3/train.interleaved.bin",
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 64,
+ "final_eval_tokens": 131072,
+ "final_loss": 5.97423,
+ "final_bpb": 1.87787,
+ "evals_16": [
+  {
+   "step": 249,
+   "bpb": 2.00636,
+   "loss": 6.383006
+  },
+  {
+   "step": 499,
+   "bpb": 1.947594,
+   "loss": 6.196047
+  },
+  {
+   "step": 749,
+   "bpb": 1.913167,
+   "loss": 6.086522
+  },
+  {
+   "step": 999,
+   "bpb": 1.888995,
+   "loss": 6.009623
+  }
+ ],
+ "median_step_ms_last200": 344.6,
+ "mean_step_ms_last200": 349.86,
+ "wall_s": 388.02,
+ "peak_gib": 7.349,
+ "cuda_graph": false,
+ "grad_checkpoint": true,
+ "params_total": 651914817,
+ "params_uploop": 0,
+ "block_compute_ratio": 1.0,
+ "gate_stats": null,
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

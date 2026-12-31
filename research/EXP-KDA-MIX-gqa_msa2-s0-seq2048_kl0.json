@@ -1,0 +1,112 @@
+{
+ "arm": "gqa_msa2",
+ "seed": 0,
+ "seq": 2048,
+ "steps": 4000,
+ "tokens": 32768000,
+ "top_k": 16,
+ "kl_coeff": 0.0,
+ "msa2_layers": [
+  2,
+  5,
+  8,
+  11
+ ],
+ "layers_kda": 8,
+ "layers_gqa": 0,
+ "layers_msa2": 4,
+ "params_total": 203733685,
+ "params_blocks": 199439669,
+ "params_attention": 18340787,
+ "flops": {
+  "kda_total_layer": 3106816.0,
+  "gqa_total_layer": 9043968.0,
+  "msa_total_layer": 6619136.0,
+  "gqa_proj": 2752512.0,
+  "gqa_attn": 6291456.0,
+  "msa_proj": 3342336.0,
+  "msa_main": 2752512.0,
+  "msa_index": 524288.0,
+  "arm_kda": 24854528.0,
+  "arm_gqa": 0.0,
+  "arm_msa2": 26476544.0,
+  "arm_total": 51331072.0
+ },
+ "state": {
+  "counts": {
+   "kda": 8,
+   "gqa": 0,
+   "msa2": 4
+  },
+  "kda_state_bytes_per_layer": 202752.0,
+  "kda_state_bytes_total": 1622016.0,
+  "kv_bytes_per_token_seq": 2176.0,
+  "kv_state_bytes_at_seq": 6078464.0,
+  "kv_state_mib_at_seq": 5.797
+ },
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 64,
+ "final_eval_tokens": 131072,
+ "final_loss": 6.59065,
+ "final_bpb": 2.071629,
+ "evals_16": [
+  {
+   "step": 499,
+   "bpb": 2.586615,
+   "loss": 8.22902
+  },
+  {
+   "step": 999,
+   "bpb": 2.466013,
+   "loss": 7.845338
+  },
+  {
+   "step": 1499,
+   "bpb": 2.331615,
+   "loss": 7.417767
+  },
+  {
+   "step": 1999,
+   "bpb": 2.334902,
+   "loss": 7.428223
+  },
+  {
+   "step": 2499,
+   "bpb": 2.447159,
+   "loss": 7.785357
+  },
+  {
+   "step": 2999,
+   "bpb": 2.197128,
+   "loss": 6.989912
+  },
+  {
+   "step": 3499,
+   "bpb": 2.165482,
+   "loss": 6.889233
+  },
+  {
+   "step": 3999,
+   "bpb": 2.084183,
+   "loss": 6.630589
+  }
+ ],
+ "median_step_s_last200": 0.0878,
+ "mean_step_s_last200": 0.0879,
+ "ms_per_step_last200": 87.8,
+ "wall_s": 381.97,
+ "peak_gib": 2.325,
+ "cuda_graph": true,
+ "grad_checkpoint": true,
+ "counter_msa2_last_eval": 131072000,
+ "counters_last_eval_mix": {
+  "bwd": 32768000,
+  "fwd": 32768000,
+  "graph_replay": 4000,
+  "msa2_fwd": 131072000
+ },
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

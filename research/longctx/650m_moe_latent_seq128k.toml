@@ -1,0 +1,77 @@
+# 650M-class latent SG-Top1 MoE (K3 Stable LatentMoE routed path), 128k context.
+# 10 KDA + 5 MSA2 slots (attn_pattern kda,kda,msa2); MSA2 carries a global rotated
+# shared-KV cache + pooled index keys so its block-sparse top-k selects across all
+# previous 2048-token chunks (16 blocks x 64 tokens per query block, 2048 blocks
+# total at 128k). KDA also carries S+conv. 64 sleep chunks of 2048 tokens.
+# E64 / ell192 / Fe1024 / Fs128 / top-1; capacity 64 (mean 32/chunk, 2x).
+# truncBPTT across chunks (sleep_detach=true) because the MSA2 KV cache is a
+# detached buffer; cuda_graph is refused by the sleep arm, so eager.
+[model]
+layers = 15
+d_model = 1280
+n_heads = 20
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 128
+vocab = 32773
+seq_len = 131072
+attn_pattern = ["kda", "kda", "msa2"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+# Selective fp4 backward (n*n >= 1.5M): 200-step heldout BPB gate passed
+# (bpb 2.812997 vs off 2.813466), 50-step bench 201.7 vs 205.4 ms.
+lowbit_backward = "both"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 64
+moe_topk = 1
+moe_shared = 1
+moe_expert_ffn = 1024
+moe_latent = 192
+moe_sg_top1 = true
+moe_dispatch = "stacked"
+moe_capacity = 64
+msa2_top_k = 16
+msa2_kl_coeff = 0.0
+loop_passes = 1
+attnres = true
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+gqa_window = 0
+sleep_chunks = 64
+sleep_detach = true
+activation_store = "bf16"
+
+[data]
+train = "/home/sehaxe/dormouse2/train/data-corpus-v3/train.interleaved.bin"
+heldout = "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin"
+tokenizer = "/home/sehaxe/dormouse2/train/tokenizer32k_special.json"
+dtype = "uint16"
+
+[train]
+tokens = 550027264
+batch = 1
+pack_docs = 1
+lr = 2e-5
+warmup = 0.02
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "/dev/shm/longctx/650m_moe_latent_seq128k"
+eval_batches = 1
+eval_every = 50
+ckpt_every = 1000
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.0
+bytes_per_token = 3.750708939038025
+grad_checkpoint = true
+cuda_graph = false
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 220

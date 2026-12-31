@@ -1,0 +1,36 @@
+{
+  "bytes_per_token": 2.911783,
+  "config": "research/latentmoe/dense_e64_l192.toml",
+  "d_ffn": 523,
+  "eval_bytes_fallback": 2.911783,
+  "eval_windows_s": 0.0,
+  "hash": {
+    "all": "66263a7ec6407691724d0c3f1f75503445977142877ad08b8d2b689459319635",
+    "selected": {
+      "blocks.0.mlp.down.weight": "6119d9e1d3589a51",
+      "blocks.0.mlp.gate.weight": "be5722fef7e377bb",
+      "blocks.0.mlp.up.weight": "21a6a6bc6dcf20bc",
+      "blocks.11.mlp.gate.weight": "13279882cef26161",
+      "embed.a": "22fc966f4ccc78e0",
+      "embed.b": "07c2c3506fa3e47e"
+    }
+  },
+  "journal_eval": {
+    "bpb": 4.323732,
+    "loss": 8.726562,
+    "step": 999,
+    "steps": 1000
+  },
+  "journal_matches_16": null,
+  "max_windows": 112,
+  "mean_bpb_by_n": {},
+  "out": "research/noise/runs/pfx523_s1",
+  "paired_init": true,
+  "sd_window_loss": null,
+  "seed": 1,
+  "steps": 1000,
+  "wall_s": 191.25,
+  "window_bpb_16": null,
+  "window_losses": [],
+  "windows": 0
+}

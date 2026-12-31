@@ -14,6 +14,7 @@ unclamped probability; `forward()` is the clamped value the residual uses.
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Any, cast
 
@@ -21,11 +22,23 @@ import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 from torch import nn
+from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from . import fused
+from . import attnres_mix, fused
 
-__all__ = ["ANCHOR_RANK", "GATE_CEIL", "GATE_FLOOR", "GATE_RANK", "AttnResLoop", "LoopGates"]
+__all__ = [
+    "ANCHOR_RANK",
+    "GATE_CEIL",
+    "GATE_FLOOR",
+    "GATE_RANK",
+    "UPLOOP_GATE_INIT",
+    "UPLOOP_LOGIT_SCALE",
+    "AttnResLoop",
+    "LoopGates",
+    "UpLoop",
+    "parse_uploop_layers",
+]
 
 __concepts__ = ("LoopGates", "AttnResLoop")
 
@@ -96,29 +109,73 @@ ANCHOR_RANK = 64
 
 def _rms(x: torch.Tensor) -> torch.Tensor:
     """Per-token RMS in fp32, `[..., 1]`; the shared eps of every norm here."""
-    return torch.sqrt(x.float().pow(2).mean(dim=-1, keepdim=True) + 1e-6)
-
-
-def _vhat(v: torch.Tensor) -> torch.Tensor:
-    """`v / RMS(v)` in fp32 (the depth-mix normalisation, PAPER)."""
-    return v.float() / _rms(v)
+    xf = x.float()
+    return torch.sqrt(xf.square().mean(dim=-1, keepdim=True) + 1e-6)
 
 
 def _plain_rmsnorm(x: torch.Tensor) -> torch.Tensor:
     """Gain-free RMSNorm in fp32: the gate reads `RMSNorm(x)`, not a learned norm."""
-    return x.float() / _rms(x)
+    xf = x.float()
+    return F.rms_norm(xf, (xf.shape[-1],), None, 1e-6)
+
+
+def _vhat(v: torch.Tensor) -> torch.Tensor:
+    """`v / RMS(v)` in fp32 (the depth-mix normalisation, PAPER)."""
+    return _plain_rmsnorm(v)
+
+
+class _MixNorm(torch.autograd.Function):
+    """Gain-free fp32 RMSNorm over the candidate stack, one fp32 buffer inplace.
+
+    Forward normalises the stacked candidates in place, so the peak is one
+    C x [...] x D fp32 tensor instead of two; backward uses the closed-form
+    RMSNorm gradient and returns one gradient per candidate at its own dtype.
+    """
+
+    @staticmethod
+    def forward(ctx: Any, *candidates: torch.Tensor) -> torch.Tensor:
+        first = candidates[0]
+        width = first.shape[-1]
+        stacked = torch.empty(
+            (*first.shape[:-1], len(candidates), width), dtype=torch.float32, device=first.device
+        )
+        for index, candidate in enumerate(candidates):
+            stacked[..., index, :].copy_(candidate)
+        length = torch.linalg.vector_norm(stacked, dim=-1, keepdim=True)
+        inv = torch.rsqrt(length.square() / width + 1e-6)
+        stacked.mul_(inv)
+        ctx.save_for_backward(stacked, inv)
+        ctx.dtypes = tuple(candidate.dtype for candidate in candidates)
+        return stacked
+
+    @staticmethod
+    def backward(ctx: Any, grad_out: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        stacked, inv = ctx.saved_tensors
+        width = stacked.shape[-1]
+        with torch.autocast(device_type=stacked.device.type, enabled=False):
+            grad = grad_out.contiguous()
+            dot = torch.bmm(stacked.reshape(-1, 1, width), grad.reshape(-1, width, 1))
+            dot = dot.reshape(*stacked.shape[:-1], 1)
+            grad_x = grad.mul(inv)
+            grad_x.addcmul_(stacked, dot * (-inv / width))
+        return tuple(grad_x[..., index, :].to(dtype) for index, dtype in enumerate(ctx.dtypes))
 
 
 def _mix(q: torch.Tensor, candidates: list[torch.Tensor]) -> torch.Tensor:
     """`sum_j alpha_j vhat_j`, `alpha = softmax(q^T vhat_j / sqrt(d))` per token."""
-    hats = [_vhat(v) for v in candidates]
-    qf = q.float()
-    scores = torch.stack([(hat * qf).sum(dim=-1) for hat in hats], dim=-1)
-    alpha = torch.softmax(scores / qf.numel() ** 0.5, dim=-1)
-    out = hats[0] * alpha[..., 0:1]
-    for index, hat in enumerate(hats[1:], start=1):
-        out = out + hat * alpha[..., index : index + 1]
-    return out.to(candidates[0].dtype)
+    # The whole mix is fp32 on purpose: outer autocast must not cast the fp32
+    # matmuls to bf16, or the depth mix loses precision inside an autocast step.
+    first = attnres_mix.unwrap(candidates[:1])[0]
+    with torch.autocast(device_type=first.device.type, enabled=False):
+        if attnres_mix.eligible(q, candidates):
+            return attnres_mix.mix(q, candidates)
+        raw = attnres_mix.unwrap(candidates)
+        normed = _MixNorm.apply(*raw)
+        qf = q.float()
+        scores = torch.matmul(normed, qf)  # [..., C]
+        alpha = torch.softmax(scores / qf.numel() ** 0.5, dim=-1)
+        out = torch.matmul(alpha.unsqueeze(-2), normed).squeeze(-2)
+    return out.to(raw[0].dtype)
 
 
 class AttnResLoop(nn.Module):
@@ -405,3 +462,122 @@ def run_loop(
         if on_pass is not None:
             on_pass(pass_index, h, None)
     return h
+
+
+#: UpLoop fixed logit scale and initial effective gate (paper: s=8.0, gate=0.3).
+UPLOOP_LOGIT_SCALE = 8.0
+UPLOOP_GATE_INIT = 0.3
+
+
+def parse_uploop_layers(layers: int, spec: str) -> tuple[int, ...]:
+    """Select the physical layers UpLoop repeats locally.
+
+    `middle` (default, the paper's recipe) keeps the first and last three layers
+    non-looped and loops the rest; `all` loops every layer; `lastN` loops the
+    last N layers; a comma list names indices explicitly.
+    """
+    text = spec.strip().lower()
+    if text in ("", "middle"):
+        return tuple(index for index in range(layers) if 3 <= index < layers - 3)
+    if text == "all":
+        return tuple(range(layers))
+    if text.startswith("last") and text[4:].isdigit():
+        count = min(int(text[4:]), layers)
+        return tuple(range(layers - count, layers))
+    selected: list[int] = []
+    for part in text.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        if not item.isdigit():
+            raise LoudError(
+                f"uploop layer selection {spec!r} has non-integer entry {item!r}",
+                "use middle, all, lastN or a comma list of layer indices",
+            )
+        index = int(item)
+        if not 0 <= index < layers:
+            raise LoudError(
+                f"uploop layer {index} is outside [0, {layers})",
+                "select layers inside the stack",
+            )
+        selected.append(index)
+    return tuple(sorted(set(selected)))
+
+
+class UpLoop(nn.Module):
+    """Hidden-wise residual gates for UpLoop layer-wise local repeats.
+
+    The first local loop of a selected layer is the pretrained layer unchanged
+    (identity gate `D_1 = I`). Each extra loop `r = 2..R` applies a static
+    hidden-channel gate vector per residual branch and per loop:
+
+        g^b_{i,r} = sigmoid(s * theta^b_{i,r}) in (0, 1)^d, b in {attn, mlp}
+
+    with fixed logit scale `s = 8` and raw vectors `theta` initialised by
+    inverse sigmoid so the effective gate is 0.3 at initialisation. The raw
+    vectors are the only new parameters; no pretrained weight is touched.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        layers: int,
+        repeats: int,
+        selected: tuple[int, ...],
+        *,
+        gate_init: float = UPLOOP_GATE_INIT,
+        logit_scale: float = UPLOOP_LOGIT_SCALE,
+    ) -> None:
+        super().__init__()
+        if d_model < 1:
+            raise LoudError(f"UpLoop(d_model={d_model})", "hidden width must be positive")
+        if repeats < 2:
+            raise LoudError(
+                f"UpLoop(repeats={repeats})",
+                "R=1 is the flat stack; UpLoop builds gates only for R>=2",
+            )
+        if not 0.0 < gate_init < 1.0:
+            raise LoudError(
+                f"UpLoop(gate_init={gate_init}) is outside (0, 1)",
+                "initialise the effective sigmoid gate strictly between 0 and 1",
+            )
+        chosen = tuple(sorted(set(selected)))
+        for index in chosen:
+            if not 0 <= index < layers:
+                raise LoudError(
+                    f"UpLoop selected layer {index} is outside [0, {layers})",
+                    "select layers inside the stack",
+                )
+        self.d_model = int(d_model)
+        self.repeats = int(repeats)
+        self.logit_scale = float(logit_scale)
+        self.selected = chosen
+        self._slot = {layer: slot for slot, layer in enumerate(chosen)}
+        theta_init = math.log(gate_init / (1.0 - gate_init)) / self.logit_scale
+        #: [selected layer, extra loop r-2, branch (0 attn, 1 mlp), hidden]
+        self.theta = nn.Parameter(
+            torch.full((len(chosen), self.repeats - 1, 2, self.d_model), theta_init)
+        )
+
+    def repeats_for(self, layer: int) -> int:
+        """Local loop count for physical layer `layer` (R when selected, else 1)."""
+        return self.repeats if layer in self._slot else 1
+
+    def gates_for(self, layer: int, extra: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Effective `(attn, mlp)` gate vectors `[d]` in fp32 for extra loop `extra`."""
+        slot = self._slot.get(layer)
+        if slot is None:
+            raise LoudError(f"layer {layer} is not an UpLoop layer", "select the layer first")
+        if not 0 <= extra < self.repeats - 1:
+            raise LoudError(
+                f"UpLoop extra loop {extra} outside {self.repeats - 1}",
+                "index extra loops from 0 (local loop r = extra + 2)",
+            )
+        gates = torch.sigmoid(self.theta[slot, extra].float() * self.logit_scale)
+        return gates[0], gates[1]
+
+    def extra_repr(self) -> str:
+        return (
+            f"repeats={self.repeats}, layers={list(self.selected)}, "
+            f"scale={self.logit_scale}, gate_init=0.3"
+        )

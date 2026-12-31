@@ -191,10 +191,7 @@ def test_decode_step_matches_full_forward_argmax(model: DormouseModel) -> None:
 
 
 def test_decode_cache_cold_miss_then_warm_hit(model: DormouseModel) -> None:
-    """Cold prefill misses and stores; the warm one hits at 64 and agrees on argmax.
-
-    A hit returns only the recomputed suffix (tokens after the restored prefix).
-    """
+    """Cold prefill misses and stores; an exact repeat returns cached last logits."""
     cache = PrefixCache(max_bytes=BIG_BUDGET)
     prompt = _ids(128)
 
@@ -208,11 +205,12 @@ def test_decode_cache_cold_miss_then_warm_hit(model: DormouseModel) -> None:
 
     warm_session = DecodeSession(model, max_seq=SEQ)
     warm, warm_hit = warm_session.prefill_cached(prompt, cache)
-    assert warm_hit == TILE
+    assert warm_hit == 128
     assert (cache.hits, cache.misses) == (1, 1)
-    assert warm.shape == (1, 128 - TILE, VOCAB)
+    assert warm.shape == (1, 1, VOCAB)
     assert torch.isfinite(warm).all()
     assert int(warm_session.pos) == 128
+    assert torch.equal(warm[0, -1], cold[0, -1])
     assert int(warm[0, -1].argmax()) == int(cold[0, -1].argmax())
     assert int(warm_session.token) == int(cold_session.token)
 
@@ -247,7 +245,7 @@ def test_decode_cache_isolation_different_prefix_misses(model: DormouseModel) ->
     _, hit_other = DecodeSession(model, max_seq=SEQ).prefill_cached(other, cache)
     _, hit_again = DecodeSession(model, max_seq=SEQ).prefill_cached(first, cache)
 
-    assert (hit_first, hit_other, hit_again) == (0, 0, TILE)
+    assert (hit_first, hit_other, hit_again) == (0, 0, 128)
     assert (cache.hits, cache.misses) == (1, 2)
 
 
@@ -257,7 +255,7 @@ def test_decode_cache_isolation_different_model_object_misses(model: DormouseMod
     prompt = _ids(128)
     _, warm = DecodeSession(model, max_seq=SEQ, checkpoint_id="A").prefill_cached(prompt, cache)
     _, warm2 = DecodeSession(model, max_seq=SEQ, checkpoint_id="A").prefill_cached(prompt, cache)
-    assert (warm, warm2) == (0, TILE)
+    assert (warm, warm2) == (0, 128)
 
     other_model = _make_model(7)
     _, hit_other = DecodeSession(other_model, max_seq=SEQ, checkpoint_id="A").prefill_cached(
@@ -290,7 +288,7 @@ def test_decode_checkpoint_id_swap_misses_then_warms(model: DormouseModel) -> No
     _, hit_a_cold = sess_a.prefill_cached(prompt, cache)
     sess_a2 = DecodeSession(model, max_seq=SEQ, checkpoint_id="A")
     _, hit_a_warm = sess_a2.prefill_cached(prompt, cache)
-    assert (hit_a_cold, hit_a_warm) == (0, TILE)
+    assert (hit_a_cold, hit_a_warm) == (0, 128)
     assert (cache.hits, cache.misses) == (1, 1)
 
     sess_b = DecodeSession(model, max_seq=SEQ, checkpoint_id="B")
@@ -302,7 +300,7 @@ def test_decode_checkpoint_id_swap_misses_then_warms(model: DormouseModel) -> No
 
     sess_b2 = DecodeSession(model, max_seq=SEQ, checkpoint_id="B")
     _, hit_b_warm = sess_b2.prefill_cached(prompt, cache)
-    assert hit_b_warm == TILE
+    assert hit_b_warm == 128
     assert (cache.hits, cache.misses) == (2, 2)
 
 
@@ -382,7 +380,7 @@ def test_decode_freed_owner_rebind_misses_on_new_model() -> None:
     _, hit_warm = DecodeSession(first_model, max_seq=SEQ, checkpoint_id="A").prefill_cached(
         prompt, cache
     )
-    assert (hit_first, hit_warm) == (0, TILE)
+    assert (hit_first, hit_warm) == (0, 128)
 
     del first_model
     gc.collect()
@@ -421,13 +419,16 @@ def _decode_tail(session: DecodeSession, steps: int) -> torch.Tensor:
     return torch.cat([session.step() for _ in range(steps)], dim=1)
 
 
-@pytest.mark.parametrize(("mode", "bound"), [("int8", 1e-4), ("fp4", 2e-3)])
+@pytest.mark.parametrize(
+    ("mode", "bound"),
+    [("int8", 1e-4), ("fp4", 2e-3), ("iso3", 5e-3), ("iso3k", 5e-4)],
+)
 def test_quantised_kv_matches_bf16_logits(mode: str, bound: float) -> None:
-    """KV at int8/fp4 is a storage change: logits stay inside the codec bound.
+    """KV at int8/fp4/iso3 is a storage change: logits stay inside the codec bound.
 
-    Measured on this fixture: int8 6.3e-5, fp4 9.7e-4 relative L2 (both far under
-    the accepted nvfp4 activation bound 0.085-0.101); the greedy continuation
-    agrees for 20 steps.
+    Measured on this fixture: int8 6.3e-5, fp4 9.7e-4, iso3 1.9e-3, iso3k 5.9e-5
+    relative L2 (both far under the accepted nvfp4 activation bound 0.085-0.101);
+    the greedy continuation agrees for 20 steps.
     """
     model = _make_kv_model()
     base = DecodeSession(model, max_seq=SEQ)
@@ -458,17 +459,119 @@ def test_quantised_kv_prefix_cache_hit_recomputes_the_same_suffix() -> None:
         cache = PrefixCache(max_bytes=BIG_BUDGET)
         cold, _ = DecodeSession(model, max_seq=SEQ, kv_mode=mode).prefill_cached(prompt, cache)
         warm, hit = DecodeSession(model, max_seq=SEQ, kv_mode=mode).prefill_cached(prompt, cache)
-        assert hit == TILE
+        assert hit == 128
         assert torch.equal(warm[0, -1], cold[0, -1])
 
 
 def test_quantised_kv_snapshot_is_smaller() -> None:
-    """The stored KV shrinks: bf16 > int8 > fp4 snapshot bytes (scales included)."""
+    """The stored KV shrinks: bf16 > int8 > fp4; iso3 < bf16, iso3k between them."""
     model = _make_kv_model()
     sizes: dict[str, int] = {}
-    for mode in ("bf16", "int8", "fp4"):
+    for mode in ("bf16", "int8", "fp4", "iso3", "iso3k"):
         session = DecodeSession(model, max_seq=SEQ, kv_mode=mode)
         session.prefill(_ids(64))
         sizes[mode] = session._snapshot(64).nbytes
     assert sizes["int8"] < sizes["bf16"]
     assert sizes["fp4"] < sizes["int8"]
+    assert sizes["iso3"] < sizes["bf16"]
+    assert sizes["iso3k"] < sizes["bf16"]
+    assert sizes["iso3k"] > sizes["iso3"]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "mode"),
+    [
+        ({"kv_bits": 3}, "iso3"),
+        ({"kv_quant": "iso3"}, "iso3"),
+        ({"kv_quant": "iso3", "k_only": True}, "iso3k"),
+        ({"kv_bits": 3, "k_only": True}, "iso3k"),
+    ],
+)
+def test_kv_quantisation_selector_aliases(kwargs: dict[str, object], mode: str) -> None:
+    session = DecodeSession(_make_kv_model(), max_seq=SEQ, **kwargs)
+    assert session.kv_mode == mode
+
+
+def test_iso3_kv_mode_refusals() -> None:
+    model = _make_kv_model()
+    with pytest.raises(LoudError, match="has no codec"):
+        DecodeSession(model, max_seq=SEQ, kv_bits=4)
+    with pytest.raises(LoudError, match="conflicts"):
+        DecodeSession(model, max_seq=SEQ, kv_mode="fp4", kv_bits=3)
+    with pytest.raises(LoudError, match="K-only"):
+        DecodeSession(model, max_seq=SEQ, kv_mode="bf16", k_only=True)
+
+
+def test_iso3_deferred_prefill_k_quantises_on_cache_write() -> None:
+    """Prefill K is held at model precision until the first cache write/flush."""
+    model = _make_kv_model()
+    session = DecodeSession(model, max_seq=SEQ, kv_mode="iso3")
+    st = next(s for s in session.states[0] if hasattr(s, "k_deferred"))
+    k = torch.randn(1, 1, 64, 32)
+    v = torch.randn(1, 1, 64, 32)
+    st.write_range(64, k, v)
+    assert st.k_deferred is not None and st.k_deferred.dtype == torch.float32
+    assert torch.equal(st.k_deferred, k)
+    st.write(torch.tensor([64]), k[:, :, :1], v[:, :, :1])
+    assert st.k_deferred is None
+    k_all, v_all = st.read()
+    assert float((k_all[0, 0, :64] - k[0, 0]).norm() / k[0, 0].norm()) < 0.3
+    assert k_all.shape == (1, 1, SEQ, 32) and v_all.shape == (1, 1, SEQ, 32)
+    # A prefill session flushes its deferred K before returning.
+    live = DecodeSession(model, max_seq=SEQ, kv_mode="iso3")
+    live.prefill(_ids(64))
+    gqa_states = [s for s in live.states[0] if hasattr(s, "k_deferred")]
+    assert gqa_states and all(s.k_deferred is None for s in gqa_states)
+
+
+def test_iso3_kv_prefix_cache_hit_recomputes_the_same_suffix() -> None:
+    """A restored iso3/iso3k snapshot is byte-identical state, so the suffix is exact."""
+    model = _make_kv_model()
+    prompt = _ids(128)
+    for mode in ("iso3", "iso3k"):
+        cache = PrefixCache(max_bytes=BIG_BUDGET)
+        cold, _ = DecodeSession(model, max_seq=SEQ, kv_mode=mode).prefill_cached(prompt, cache)
+        warm, hit = DecodeSession(model, max_seq=SEQ, kv_mode=mode).prefill_cached(prompt, cache)
+        assert hit == 128
+        assert torch.equal(warm[0, -1], cold[0, -1])
+
+
+def test_attnres_decode_prefill_and_step_match_full_forward() -> None:
+    """AttnRes prelude/loop/coda depth mixes run in decode, not the plain stack."""
+    torch.manual_seed(0)
+    config = ModelConfig(
+        layers=4,
+        d_model=16,
+        n_heads=2,
+        n_kv_heads=1,
+        head_dim=8,
+        d_ffn=32,
+        vocab=VOCAB,
+        seq_len=SEQ,
+        attn_pattern=("kda", "gqa", "kda", "gqa"),
+        kda_chunk=64,
+        loop_passes=1,
+        attnres=True,
+        loop_start_frac=0.25,
+        loop_end_frac=0.75,
+    )
+    model = DormouseModel(config)
+    model.eval()
+    prompt = _ids(TILE)
+    with torch.no_grad():
+        want = model(prompt)
+    session = DecodeSession(model, max_seq=SEQ)
+    got = session.prefill(prompt)
+    assert torch.allclose(got, want, atol=1e-4, rtol=1e-4)
+    history = prompt[0].tolist()
+    for _ in range(3):
+        token = int(session.token[0, 0])
+        history.append(token)
+        padded_len = ((len(history) + TILE - 1) // TILE) * TILE
+        padded = torch.zeros(1, padded_len, dtype=torch.long)
+        padded[0, : len(history)] = torch.tensor(history, dtype=torch.long)
+        with torch.no_grad():
+            ref = model(padded)[0, len(history) - 1]
+        step = session.step()[0, 0]
+        assert torch.allclose(step, ref, atol=1e-3, rtol=1e-3)
+        assert int(step.argmax()) == int(ref.argmax())

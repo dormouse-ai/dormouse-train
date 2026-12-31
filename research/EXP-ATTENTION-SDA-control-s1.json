@@ -1,0 +1,84 @@
+{
+ "arm": "control",
+ "seed": 1,
+ "steps": 4000,
+ "tokens": 32768000,
+ "params": 196108156,
+ "kda_decay_groups": 0,
+ "attnres": true,
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 64,
+ "final_eval_tokens": 131072,
+ "final_bpb": 2.696315,
+ "final_loss": 8.578017,
+ "evals": [
+  {
+   "step": 499,
+   "bpb": 2.550229,
+   "loss": 8.113261,
+   "alpha_clamped": null,
+   "kda_fla": null
+  },
+  {
+   "step": 999,
+   "bpb": 2.568748,
+   "loss": 8.172178,
+   "alpha_clamped": null,
+   "kda_fla": null
+  },
+  {
+   "step": 1499,
+   "bpb": 2.558167,
+   "loss": 8.138517,
+   "alpha_clamped": null,
+   "kda_fla": null
+  },
+  {
+   "step": 1999,
+   "bpb": 2.678054,
+   "loss": 8.519922,
+   "alpha_clamped": null,
+   "kda_fla": null
+  },
+  {
+   "step": 2499,
+   "bpb": 2.669506,
+   "loss": 8.492728,
+   "alpha_clamped": null,
+   "kda_fla": null
+  },
+  {
+   "step": 2999,
+   "bpb": 2.727418,
+   "loss": 8.67697,
+   "alpha_clamped": null,
+   "kda_fla": null
+  },
+  {
+   "step": 3499,
+   "bpb": 2.714197,
+   "loss": 8.634909,
+   "alpha_clamped": null,
+   "kda_fla": null
+  },
+  {
+   "step": 3999,
+   "bpb": 2.715292,
+   "loss": 8.638391,
+   "alpha_clamped": null,
+   "kda_fla": null
+  }
+ ],
+ "median_step_s_last200": 0.2407,
+ "mean_step_s_last200": 0.2421,
+ "wall_s": 993.4,
+ "peak_gib": 2.99,
+ "counters_last": {
+  "kda_fla": null,
+  "kda_fwd": null,
+  "kda_bwd": null,
+  "alpha_clamped": null,
+  "graph_replay": 4000
+ }
+}

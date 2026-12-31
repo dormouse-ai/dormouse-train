@@ -27,7 +27,7 @@ __all__ = [
 ]
 
 #: Matrix weights stored at the policy's width; a dense body is 16-bit.
-WEIGHT_BITS = {"ternary_native": 2, "int4_native": 4}
+WEIGHT_BITS = {"ternary_native": 2, "int4_native": 4, "nvfp4": 4}
 
 
 def weight_bits_for(weight_qat: str | None) -> int:
@@ -74,7 +74,11 @@ def buckets_of(model: nn.Module) -> Buckets:
             or name.endswith(".v")
         ):
             low_rank += parameter.numel()
-        elif parameter.dim() == 2:
+        elif parameter.dim() == 2 or (
+            parameter.dim() > 2 and parameter.shape[-2] > 1 and parameter.shape[-1] > 1
+        ):
+            # Stacked MoE experts are 3-D ([E, ffn, dim]) matrix stacks; they are matrix
+            # weights at the policy width. Their [E, 1, 1] scales stay in `other`.
             ternary += parameter.numel()
         else:
             other += parameter.numel()

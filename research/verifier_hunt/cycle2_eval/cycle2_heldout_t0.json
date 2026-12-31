@@ -1,0 +1,64 @@
+{
+ "label": "cycle2_heldout_t0",
+ "checkpoint": "/home/sehaxe/dormouse2/wt-v3/research/verifier_hunt/cycle2_run/ckpt.pt",
+ "config": "/home/sehaxe/dormouse2/wt-v3/research/verifier_hunt/cycle2.toml",
+ "split": "heldout",
+ "tasks": 50,
+ "samples": 1,
+ "temperature": 0.0,
+ "max_steps": 8,
+ "episodes": 50,
+ "resolved": 16,
+ "pass_at_1": 0.32,
+ "families": {
+  "create": {
+   "episodes": 5,
+   "resolved": 2,
+   "tasks": 5,
+   "tasks_resolved_any": 2
+  },
+  "csv": {
+   "episodes": 4,
+   "resolved": 4,
+   "tasks": 4,
+   "tasks_resolved_any": 4
+  },
+  "fix_test": {
+   "episodes": 4,
+   "resolved": 0,
+   "tasks": 4,
+   "tasks_resolved_any": 0
+  },
+  "json": {
+   "episodes": 2,
+   "resolved": 0,
+   "tasks": 2,
+   "tasks_resolved_any": 0
+  },
+  "regex": {
+   "episodes": 5,
+   "resolved": 2,
+   "tasks": 5,
+   "tasks_resolved_any": 2
+  },
+  "rename": {
+   "episodes": 8,
+   "resolved": 7,
+   "tasks": 8,
+   "tasks_resolved_any": 7
+  },
+  "shell": {
+   "episodes": 18,
+   "resolved": 0,
+   "tasks": 18,
+   "tasks_resolved_any": 0
+  },
+  "sort": {
+   "episodes": 4,
+   "resolved": 1,
+   "tasks": 4,
+   "tasks_resolved_any": 1
+  }
+ },
+ "seconds": 118.5
+}

@@ -32,14 +32,21 @@ def _e4m3(v: float) -> float:
     return float(min(np.rint(v / step) * step, 448.0))
 
 
-def _nvfp4_row(x: np.ndarray) -> tuple[float, np.ndarray]:
-    """Spec recompute of one row: sf=floor(e4m3(min(max(amax/6,1e-8),448))), codes."""
-    amax = float(np.abs(x).max())
-    sf = max(_e4m3(min(max(amax / 6.0, 1e-8), 448.0)), 2.0**-9)
-    q = x / sf
-    idx = np.searchsorted(BOUNDS, np.abs(q), side="right")
-    code = (idx | ((q < 0).astype(np.int64) << 3)).astype(np.uint8)
-    return sf, code
+def _nvfp4_groups(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Spec recompute: per-16-block e4m3 scale floor(e4m3(min(max(amax/6,1e-8),448))), codes."""
+    codes = np.empty(x.shape, dtype=np.uint8)
+    scales = np.empty(x.shape[0] // 16, dtype=np.float64)
+    for group in range(x.shape[0] // 16):
+        block = x[group * 16 : (group + 1) * 16]
+        amax = float(np.abs(block).max())
+        sf = max(_e4m3(min(max(amax / 6.0, 1e-8), 448.0)), 2.0**-9)
+        q = block / sf
+        idx = np.searchsorted(BOUNDS, np.abs(q), side="left")
+        codes[group * 16 : (group + 1) * 16] = (idx | ((q < 0).astype(np.int64) << 3)).astype(
+            np.uint8
+        )
+        scales[group] = sf
+    return scales, codes
 
 
 def test_ternary_codes_match_bitnet_absmean_and_bound_vs_numpy() -> None:
@@ -109,16 +116,17 @@ def test_stashed_dense_identity_consume_once_sequence() -> None:
     assert float(layer.scale.grad) == pytest.approx(0.75, rel=1e-6)  # stale identity not reused
 
 
-def test_quantise_pair_declines_wide_k_on_cpu() -> None:
-    """F1 regression: k>1024 declines with None (f9c form), never launches."""
+def test_quantise_pair_declines_misaligned_shapes_on_cpu() -> None:
+    """Shape refusal is pure Python: misaligned M or K declines before any launch."""
     from dormouse_train.model import fp4_bwd
 
-    assert fp4_bwd.quantise_pair(torch.zeros(64, 2048)) is None
-    assert fp4_bwd.quantise_pair(torch.zeros(64, 64)) is None
+    assert fp4_bwd.quantise_pair(torch.zeros(8, 2048)) is None
+    assert fp4_bwd.quantise_pair(torch.zeros(64, 96)) is None
+    assert fp4_bwd.quantise_pair(torch.zeros(64, 32)) is None
 
 
 def test_nvfp4_quantise_vs_spec_recompute_incl_zero_tiny_overflow_group128() -> None:
-    """vs-spec: per-row E4M3 scale semantics, 128-row tile layout, zero/tiny/overflow rows."""
+    """vs-spec: per-16-block E4M3 scale semantics, 128-row tile layout, zero/tiny/overflow rows."""
     torch.manual_seed(0)
     x = torch.randn(128, 64) * 0.5
     x[0, 0] = 3.0
@@ -132,15 +140,14 @@ def test_nvfp4_quantise_vs_spec_recompute_incl_zero_tiny_overflow_group128() -> 
     got_code = np.stack([nib & 0xF, (nib >> 4) & 0xF], axis=-1).reshape(128, 64)
     scale32 = scales.to(torch.float32).numpy()
     for r in (0, 1, 2, 3, 32, 127):
-        sf, want = _nvfp4_row(x[r].numpy().astype(np.float64))
+        want_sf, want = _nvfp4_groups(x[r].numpy().astype(np.float64))
         assert np.array_equal(got_code[r], want), r
         base = (r // 128) * 512 + (r % 32) * 16 + ((r % 128) // 32) * 4
-        assert scale32[base] == pytest.approx(sf, rel=1e-6)
-        assert scale32[base + 3] == pytest.approx(sf, rel=1e-6)
-    assert scale32[1 * 16] == pytest.approx(
-        max(_e4m3(0.005 / 6.0), 2.0**-9)
-    )  # row1 zero group -> floor
-    assert scale32[3 * 16] == 448.0  # overflow group saturates at the e4m3 maximum
+        for group in range(4):
+            assert scale32[base + group] == pytest.approx(want_sf[group], rel=1e-6)
+    assert scale32[1 * 16] == pytest.approx(max(_e4m3(0.0), 2.0**-9))  # row1 zero block -> floor
+    assert scale32[3 * 16] == 448.0  # overflow block saturates at the e4m3 maximum
+    assert scale32[3 * 16 + 1] == pytest.approx(max(_e4m3(0.0), 2.0**-9))
 
 
 def test_actstore_roundtrip_vs_recompute_zero_and_tiny_groups() -> None:

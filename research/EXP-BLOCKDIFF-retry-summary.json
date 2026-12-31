@@ -1,0 +1,62 @@
+{
+ "retry": "antithetic/clipped (BD3-LM recipe)",
+ "verdict": "FAIL/DROP",
+ "ar_steps": 10100,
+ "bd_steps": 6000,
+ "equal_flops_note": "AR 10100*383=3.868M vs BD 6000*(384+256)=3.840M token-passes (0.7% diff)",
+ "rows": [
+  {
+   "label": "AR baseline 10k",
+   "mode": "ar",
+   "K": 16,
+   "T": 4,
+   "steps": 10100,
+   "t_min": 0.02,
+   "t_max": 1.0,
+   "antithetic": false,
+   "params": 25445888,
+   "train_s": 587.48,
+   "heldout_nats": 1.1160386690180353,
+   "heldout_bpb": 1.6101034532326388,
+   "nfe_per_token": 1.0
+  },
+  {
+   "label": "BD K=16 clipped antithetic",
+   "mode": "bd",
+   "K": 16,
+   "T": 4,
+   "steps": 6000,
+   "t_min": 0.3,
+   "t_max": 0.8,
+   "antithetic": true,
+   "params": 25445888,
+   "train_s": 962.92,
+   "heldout_nats": 1.6195578169561433,
+   "heldout_bpb": 2.3365280309555834,
+   "nfe_per_token": 0.3125,
+   "delta_bpb_vs_ar": 0.7264245777229446,
+   "gate_ar_plus_0.02": 1.6301034532326388,
+   "passes_bpb_gate": false,
+   "passes_nfe_gate": true
+  },
+  {
+   "label": "BD K=8 clipped antithetic",
+   "mode": "bd",
+   "K": 8,
+   "T": 3,
+   "steps": 6000,
+   "t_min": 0.4,
+   "t_max": 0.9,
+   "antithetic": true,
+   "params": 25441792,
+   "train_s": 664.05,
+   "heldout_nats": 1.5102880961843985,
+   "heldout_bpb": 2.1788851466788657,
+   "nfe_per_token": 0.5,
+   "delta_bpb_vs_ar": 0.5687816934462269,
+   "gate_ar_plus_0.02": 1.6301034532326388,
+   "passes_bpb_gate": false,
+   "passes_nfe_gate": true
+  }
+ ]
+}

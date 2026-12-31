@@ -154,6 +154,6 @@ def test_resume_restores_int8_master_and_factored_v_layouts() -> None:
             else:
                 # super().load_state_dict narrowed fp32 to bf16 first; the layout
                 # cast restores the dtype but not the bits rounded away.
-                assert torch.allclose(
-                    state[key], want[key].to(torch.bfloat16).to(torch.float32)
-                ), key
+                assert torch.allclose(state[key], want[key].to(torch.bfloat16).to(torch.float32)), (
+                    key
+                )

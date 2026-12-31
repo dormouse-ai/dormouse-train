@@ -130,6 +130,51 @@ def test_fla_gradients_match_the_fp64_recurrence() -> None:
         assert _rel(got.cpu().double().numpy(), want.numpy()) <= TF32_REL, index
 
 
+def test_fast_path_flags_match_the_fp64_recurrence() -> None:
+    """Raw gate logits + in-kernel L2norm + saved intermediates: same function."""
+    from dormouse_kernels.engine.kda_fla import chunk_kda_fla
+
+    base = inputs(2)
+    q, k, v, alpha, beta = base
+    # Raw pre-softplus gate logits whose `-softplus` equals `log(alpha)`.
+    work = torch.log(torch.expm1(-torch.log(alpha)))
+    qn = q / torch.sqrt((q * q).sum(-1, keepdim=True) + 1e-6)
+    kn = k / torch.sqrt((k * k).sum(-1, keepdim=True) + 1e-6)
+    want, want_state = numpy_rule(qn, kn, v, alpha, beta)
+
+    fla_inputs = [tile.float().cuda().requires_grad_(True) for tile in base[:3] + base[4:5]]
+    work_in = work.float().cuda().requires_grad_(True)
+    out, state = chunk_kda_fla(
+        fla_inputs[0],
+        fla_inputs[1],
+        fla_inputs[2],
+        None,
+        fla_inputs[3],
+        chunk=CHUNK,
+        log_alpha=work_in,
+        use_qk_l2norm_in_kernel=True,
+        use_gate_in_kernel=True,
+        disable_recompute=True,
+    )
+    assert _rel(out.detach().cpu().double().numpy(), want) <= TF32_REL
+    assert _rel(state.detach().cpu().double().numpy(), want_state) <= TF32_REL
+    got = torch.autograd.grad(out.square().sum() + state.square().sum(), [*fla_inputs, work_in])
+    ref_inputs = [tile.clone().requires_grad_(True) for tile in base]
+    rq, rk, rv, ralpha, rbeta = ref_inputs
+    rqn = rq / torch.sqrt((rq * rq).sum(-1, keepdim=True) + 1e-6)
+    rkn = rk / torch.sqrt((rk * rk).sum(-1, keepdim=True) + 1e-6)
+    ref_out, ref_state = torch_rule(rqn, rkn, rv, ralpha, rbeta)
+    ref_grads = torch.autograd.grad(ref_out.square().sum() + ref_state.square().sum(), ref_inputs)
+    for index, (got_g, want_g) in enumerate(
+        zip(got[:4], [ref_grads[0], ref_grads[1], ref_grads[2], ref_grads[4]], strict=True)
+    ):
+        assert _rel(got_g.cpu().double().numpy(), want_g.numpy()) <= TF32_REL, index
+    # d/d(work) of exp(-softplus(work)) chains the alpha gradient.
+    dalpha = -alpha * torch.sigmoid(work)
+    want_work = ref_grads[3] * dalpha
+    assert _rel(got[4].cpu().double().numpy(), want_work.numpy()) <= TF32_REL
+
+
 #: The same two anchors with Triton's fp32 dot forced to IEEE, in a fresh process
 #: and a fresh kernel cache so no tf32 binary from another test is reused.
 _IEEE_PROBE = r"""

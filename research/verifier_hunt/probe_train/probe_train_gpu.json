@@ -1,0 +1,22 @@
+{
+ "label": "probe_train_gpu",
+ "checkpoint": "runs/sft_posttrain_fix3/ckpt.pt",
+ "config": "configs/sft_posttrain_fix3.toml",
+ "split": "heldout",
+ "tasks": 1,
+ "samples": 1,
+ "temperature": 0.0,
+ "max_steps": 8,
+ "episodes": 1,
+ "resolved": 1,
+ "pass_at_1": 1.0,
+ "families": {
+  "rename": {
+   "episodes": 1,
+   "resolved": 1,
+   "tasks": 1,
+   "tasks_resolved_any": 1
+  }
+ },
+ "seconds": 10.0
+}

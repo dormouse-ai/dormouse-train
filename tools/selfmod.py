@@ -27,13 +27,6 @@ from pathlib import Path
 from typing import Any
 
 import torch
-
-from dormouse_train.config import AntiHallucConfig, Config, DataConfig, ModelConfig, TrainConfig
-from dormouse_train.config_load import load_config
-from dormouse_train.data.bin import TokenBin
-from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
-from dormouse_train.model.model import DormouseModel
-from dormouse_train.train.checkpoint import load, save, stamp_structure
 from dormouse_train.train.selfmod import (
     KINDS,
     Proposal,
@@ -44,6 +37,13 @@ from dormouse_train.train.selfmod import (
     replay,
     shape_of,
 )
+
+from dormouse_train.config import Config, DataConfig, ModelConfig, TrainConfig
+from dormouse_train.config_load import load_config
+from dormouse_train.data.bin import TokenBin
+from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
+from dormouse_train.model.model import DormouseModel
+from dormouse_train.train.checkpoint import load, save, stamp_structure
 from dormouse_train.train.trainer import Trainer
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -121,7 +121,7 @@ def toml_value(value: Any) -> str:
 def write_config(config: Config, path: Path) -> None:
     """Write the whole dataclass so the arm is reproducible from disk, not memory."""
     lines: list[str] = []
-    for section in ("model", "data", "train", "antihalluc"):
+    for section in ("model", "data", "train"):
         lines.append(f"[{section}]")
         table = getattr(config, section)
         for field in dataclasses.fields(table):
@@ -134,8 +134,21 @@ def write_config(config: Config, path: Path) -> None:
 
 
 def config_from_saved(raw: dict[str, Any]) -> Config:
-    """Rebuild the typed config stored in a checkpoint, paths included."""
-    sections = {name: dict(raw[name]) for name in ("model", "data", "train")}
+    """Rebuild the typed config stored in a checkpoint, paths included.
+
+    A checkpoint is history: it may name fields the current schema has since
+    dropped, so every table is filtered to the fields the dataclass declares.
+    """
+
+    def declared(cls: type[Any], table: dict[str, Any]) -> dict[str, Any]:
+        names = {fld.name for fld in dataclasses.fields(cls)}
+        return {key: value for key, value in table.items() if key in names}
+
+    sections = {
+        "model": declared(ModelConfig, raw["model"]),
+        "data": declared(DataConfig, raw["data"]),
+        "train": declared(TrainConfig, raw["train"]),
+    }
     sections["model"]["attn_pattern"] = tuple(sections["model"]["attn_pattern"])
     data = sections["data"]
     for key in ("train", "heldout", "tokenizer"):
@@ -144,15 +157,10 @@ def config_from_saved(raw: dict[str, Any]) -> Config:
     train["out"] = Path(train["out"])
     if train.get("init_from") is not None:
         train["init_from"] = Path(train["init_from"])
-    anti = dict(raw.get("antihalluc", {}))
-    for key in ("eval_set", "calibration"):
-        if anti.get(key) is not None:
-            anti[key] = Path(anti[key])
     return Config(
         model=ModelConfig(**sections["model"]),
         data=DataConfig(**data),
         train=TrainConfig(**train),
-        antihalluc=AntiHallucConfig(**anti),
     )
 
 

@@ -1,0 +1,118 @@
+{
+ "arm": "dense",
+ "seed": 1,
+ "seq": 8192,
+ "steps": 2000,
+ "tokens": 16384000,
+ "top_k": 16,
+ "kl_coeff": 0.1,
+ "msa2_layers": [],
+ "params_total": 202553777,
+ "params_blocks": 198259761,
+ "flops": {
+  "gqa_proj": 2752512.0,
+  "gqa_attn": 25165824.0,
+  "gqa_total": 27918336.0,
+  "msa_proj": 3342336.0,
+  "msa_main": 2752512.0,
+  "msa_index": 2097152.0,
+  "msa_total": 8192000.0
+ },
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 16,
+ "final_eval_tokens": 131072,
+ "final_loss": 7.050916,
+ "final_bpb": 2.216304,
+ "evals_16": [
+  {
+   "step": 499,
+   "bpb": 2.63157,
+   "loss": 8.372039
+  },
+  {
+   "step": 999,
+   "bpb": 2.427742,
+   "loss": 7.723583
+  },
+  {
+   "step": 1499,
+   "bpb": 2.366648,
+   "loss": 7.529219
+  },
+  {
+   "step": 1999,
+   "bpb": 2.216304,
+   "loss": 7.050916
+  }
+ ],
+ "niah": {
+  "seq_len": 8192,
+  "trials": 20,
+  "exact": 0,
+  "accuracy": 0.0,
+  "mean_nll": 10.4829,
+  "mean_rank": 7102.4,
+  "depths": [
+   0.1,
+   0.3,
+   0.5,
+   0.75,
+   0.9
+  ],
+  "sample": [
+   {
+    "depth": 0.1,
+    "word": "through",
+    "ok": false,
+    "rank": 166,
+    "logprob": -7.2418
+   },
+   {
+    "depth": 0.1,
+    "word": "pres",
+    "ok": false,
+    "rank": 2947,
+    "logprob": -10.0757
+   },
+   {
+    "depth": 0.1,
+    "word": "cent",
+    "ok": false,
+    "rank": 4142,
+    "logprob": -10.295
+   },
+   {
+    "depth": 0.1,
+    "word": "count",
+    "ok": false,
+    "rank": 5200,
+    "logprob": -10.4612
+   },
+   {
+    "depth": 0.3,
+    "word": "help",
+    "ok": false,
+    "rank": 74,
+    "logprob": -6.7393
+   },
+   {
+    "depth": 0.3,
+    "word": "where",
+    "ok": false,
+    "rank": 129,
+    "logprob": -7.0284
+   }
+  ]
+ },
+ "median_step_s_last200": 0.1113,
+ "mean_step_s_last200": 0.1114,
+ "wall_s": 236.65,
+ "peak_gib": 2.183,
+ "cuda_graph": true,
+ "grad_checkpoint": true,
+ "counter_msa2_last_eval": null,
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

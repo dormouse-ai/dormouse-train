@@ -1,0 +1,73 @@
+{
+ "l2": {
+  "tasks": 50,
+  "episodes": 400,
+  "greedy_pass_at_1": 0.34,
+  "greedy_resolved": 17,
+  "verifier_selected_resolved": 17,
+  "verifier_pass_at_1": 0.34,
+  "lift": 1.0,
+  "sampled_episode_pass_rate": 0.23,
+  "new_tasks_solved_by_sampling": [],
+  "lost_tasks_greedy_only": [],
+  "families": {
+   "create": {
+    "tasks": 5,
+    "greedy_resolved": 2,
+    "verifier_resolved": 2,
+    "episodes": 40,
+    "resolved_episodes": 14
+   },
+   "csv": {
+    "tasks": 4,
+    "greedy_resolved": 4,
+    "verifier_resolved": 4,
+    "episodes": 32,
+    "resolved_episodes": 16
+   },
+   "fix_test": {
+    "tasks": 4,
+    "greedy_resolved": 0,
+    "verifier_resolved": 0,
+    "episodes": 32,
+    "resolved_episodes": 0
+   },
+   "json": {
+    "tasks": 2,
+    "greedy_resolved": 1,
+    "verifier_resolved": 1,
+    "episodes": 16,
+    "resolved_episodes": 2
+   },
+   "regex": {
+    "tasks": 5,
+    "greedy_resolved": 2,
+    "verifier_resolved": 2,
+    "episodes": 40,
+    "resolved_episodes": 14
+   },
+   "rename": {
+    "tasks": 8,
+    "greedy_resolved": 7,
+    "verifier_resolved": 7,
+    "episodes": 64,
+    "resolved_episodes": 40
+   },
+   "shell": {
+    "tasks": 18,
+    "greedy_resolved": 0,
+    "verifier_resolved": 0,
+    "episodes": 144,
+    "resolved_episodes": 0
+   },
+   "sort": {
+    "tasks": 4,
+    "greedy_resolved": 1,
+    "verifier_resolved": 1,
+    "episodes": 32,
+    "resolved_episodes": 6
+   }
+  },
+  "devices": "greedy GPU; pass@8 21 tasks CPU (existing fix3_step0_p8_t08_cpu.jsonl) + 29 tasks GPU (l2/p8_rest_gpu.jsonl), same ckpt/seeds/temp"
+ }
+}

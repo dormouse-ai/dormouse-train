@@ -1,0 +1,61 @@
+{
+ "tasks": 50,
+ "before_resolved": 17,
+ "after_resolved": 19,
+ "before_pass_at_1": 0.34,
+ "after_pass_at_1": 0.38,
+ "relative_lift": 1.1176470588235294,
+ "gate_1_5x": false,
+ "newly_solved": [
+  "regex-003",
+  "sort-014",
+  "sort-020"
+ ],
+ "lost_previously_solved": [
+  "sort-001"
+ ],
+ "retained_of_before": 16,
+ "families": {
+  "create": {
+   "tasks": 5,
+   "before": 2,
+   "after": 2
+  },
+  "csv": {
+   "tasks": 4,
+   "before": 4,
+   "after": 4
+  },
+  "fix_test": {
+   "tasks": 4,
+   "before": 0,
+   "after": 0
+  },
+  "json": {
+   "tasks": 2,
+   "before": 1,
+   "after": 1
+  },
+  "regex": {
+   "tasks": 5,
+   "before": 2,
+   "after": 3
+  },
+  "rename": {
+   "tasks": 8,
+   "before": 7,
+   "after": 7
+  },
+  "shell": {
+   "tasks": 18,
+   "before": 0,
+   "after": 0
+  },
+  "sort": {
+   "tasks": 4,
+   "before": 1,
+   "after": 2
+  }
+ },
+ "seconds_episode_sum": 169.8
+}

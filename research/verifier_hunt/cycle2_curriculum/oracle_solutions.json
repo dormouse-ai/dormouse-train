@@ -1,0 +1,922 @@
+{
+ "c2-shell-001": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cp input.txt output.txt"
+  },
+  "expected": "quebec hotel kilo tango india\n",
+  "template": "copy"
+ },
+ "c2-shell-002": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cp input.txt output.txt"
+  },
+  "expected": "bravo kilo golf echo mike foxtrot\n",
+  "template": "copy"
+ },
+ "c2-shell-003": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cp input.txt output.txt"
+  },
+  "expected": "mike romeo oscar golf echo hotel lima\n",
+  "template": "copy"
+ },
+ "c2-shell-004": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cp input.txt output.txt"
+  },
+  "expected": "juliet november alpha foxtrot golf tango kilo romeo\n",
+  "template": "copy"
+ },
+ "c2-shell-005": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cp input.txt output.txt"
+  },
+  "expected": "oscar romeo sierra november delta kilo golf juliet charlie\n",
+  "template": "copy"
+ },
+ "c2-shell-006": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cp input.txt output.txt"
+  },
+  "expected": "mike foxtrot quebec papa oscar delta golf kilo lima alpha\n",
+  "template": "copy"
+ },
+ "c2-shell-007": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cat a.txt b.txt > output.txt"
+  },
+  "expected": "quebec golf echo hotel\noscar lima charlie bravo\n",
+  "template": "concat"
+ },
+ "c2-shell-008": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cat a.txt b.txt > output.txt"
+  },
+  "expected": "lima quebec charlie india\nkilo delta november hotel\n",
+  "template": "concat"
+ },
+ "c2-shell-009": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cat a.txt b.txt > output.txt"
+  },
+  "expected": "quebec papa delta echo\nalpha lima tango mike\n",
+  "template": "concat"
+ },
+ "c2-shell-010": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cat a.txt b.txt > output.txt"
+  },
+  "expected": "india golf delta alpha\ncharlie kilo foxtrot romeo\n",
+  "template": "concat"
+ },
+ "c2-shell-011": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cat a.txt b.txt > output.txt"
+  },
+  "expected": "juliet lima foxtrot oscar\necho alpha hotel delta\n",
+  "template": "concat"
+ },
+ "c2-shell-012": {
+  "tool": "shell",
+  "arguments": {
+   "command": "cat a.txt b.txt > output.txt"
+  },
+  "expected": "delta kilo juliet bravo\nquebec papa lima alpha\n",
+  "template": "concat"
+ },
+ "c2-shell-013": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -l < input.txt > count.txt"
+  },
+  "expected": "4\n",
+  "template": "count_lines"
+ },
+ "c2-shell-014": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -l < input.txt > count.txt"
+  },
+  "expected": "5\n",
+  "template": "count_lines"
+ },
+ "c2-shell-015": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -l < input.txt > count.txt"
+  },
+  "expected": "6\n",
+  "template": "count_lines"
+ },
+ "c2-shell-016": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -l < input.txt > count.txt"
+  },
+  "expected": "7\n",
+  "template": "count_lines"
+ },
+ "c2-shell-017": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -l < input.txt > count.txt"
+  },
+  "expected": "8\n",
+  "template": "count_lines"
+ },
+ "c2-shell-018": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -l < input.txt > count.txt"
+  },
+  "expected": "9\n",
+  "template": "count_lines"
+ },
+ "c2-shell-019": {
+  "tool": "shell",
+  "arguments": {
+   "command": "head -n 1 input.txt > first.txt"
+  },
+  "expected": "first0 alpha\n",
+  "template": "first_line"
+ },
+ "c2-shell-020": {
+  "tool": "shell",
+  "arguments": {
+   "command": "head -n 1 input.txt > first.txt"
+  },
+  "expected": "first1 bravo\n",
+  "template": "first_line"
+ },
+ "c2-shell-021": {
+  "tool": "shell",
+  "arguments": {
+   "command": "head -n 1 input.txt > first.txt"
+  },
+  "expected": "first2 charlie\n",
+  "template": "first_line"
+ },
+ "c2-shell-022": {
+  "tool": "shell",
+  "arguments": {
+   "command": "head -n 1 input.txt > first.txt"
+  },
+  "expected": "first3 delta\n",
+  "template": "first_line"
+ },
+ "c2-shell-023": {
+  "tool": "shell",
+  "arguments": {
+   "command": "head -n 1 input.txt > first.txt"
+  },
+  "expected": "first4 echo\n",
+  "template": "first_line"
+ },
+ "c2-shell-024": {
+  "tool": "shell",
+  "arguments": {
+   "command": "head -n 1 input.txt > first.txt"
+  },
+  "expected": "first5 foxtrot\n",
+  "template": "first_line"
+ },
+ "c2-shell-025": {
+  "tool": "shell",
+  "arguments": {
+   "command": "grep -c ERROR log.txt > errors.txt"
+  },
+  "expected": "5\n",
+  "template": "grep_count"
+ },
+ "c2-shell-026": {
+  "tool": "shell",
+  "arguments": {
+   "command": "grep -c ERROR log.txt > errors.txt"
+  },
+  "expected": "6\n",
+  "template": "grep_count"
+ },
+ "c2-shell-027": {
+  "tool": "shell",
+  "arguments": {
+   "command": "grep -c ERROR log.txt > errors.txt"
+  },
+  "expected": "7\n",
+  "template": "grep_count"
+ },
+ "c2-shell-028": {
+  "tool": "shell",
+  "arguments": {
+   "command": "grep -c ERROR log.txt > errors.txt"
+  },
+  "expected": "8\n",
+  "template": "grep_count"
+ },
+ "c2-shell-029": {
+  "tool": "shell",
+  "arguments": {
+   "command": "grep -c ERROR log.txt > errors.txt"
+  },
+  "expected": "9\n",
+  "template": "grep_count"
+ },
+ "c2-shell-030": {
+  "tool": "shell",
+  "arguments": {
+   "command": "grep -c ERROR log.txt > errors.txt"
+  },
+  "expected": "10\n",
+  "template": "grep_count"
+ },
+ "c2-shell-031": {
+  "tool": "shell",
+  "arguments": {
+   "command": "awk '{s+=$1} END {printf \"sum: %d\\n\", s}' nums.txt > sum.txt"
+  },
+  "expected": "sum: 101\n",
+  "template": "sum_numbers"
+ },
+ "c2-shell-032": {
+  "tool": "shell",
+  "arguments": {
+   "command": "awk '{s+=$1} END {printf \"sum: %d\\n\", s}' nums.txt > sum.txt"
+  },
+  "expected": "sum: 158\n",
+  "template": "sum_numbers"
+ },
+ "c2-shell-033": {
+  "tool": "shell",
+  "arguments": {
+   "command": "awk '{s+=$1} END {printf \"sum: %d\\n\", s}' nums.txt > sum.txt"
+  },
+  "expected": "sum: 111\n",
+  "template": "sum_numbers"
+ },
+ "c2-shell-034": {
+  "tool": "shell",
+  "arguments": {
+   "command": "awk '{s+=$1} END {printf \"sum: %d\\n\", s}' nums.txt > sum.txt"
+  },
+  "expected": "sum: 197\n",
+  "template": "sum_numbers"
+ },
+ "c2-shell-035": {
+  "tool": "shell",
+  "arguments": {
+   "command": "awk '{s+=$1} END {printf \"sum: %d\\n\", s}' nums.txt > sum.txt"
+  },
+  "expected": "sum: 147\n",
+  "template": "sum_numbers"
+ },
+ "c2-shell-036": {
+  "tool": "shell",
+  "arguments": {
+   "command": "awk '{s+=$1} END {printf \"sum: %d\\n\", s}' nums.txt > sum.txt"
+  },
+  "expected": "sum: 199\n",
+  "template": "sum_numbers"
+ },
+ "c2-shell-037": {
+  "tool": "shell",
+  "arguments": {
+   "command": "ls *.txt | sort > listing.txt"
+  },
+  "expected": "epsilon.txt\neta.txt\ntheta.txt\n",
+  "template": "list_txt"
+ },
+ "c2-shell-038": {
+  "tool": "shell",
+  "arguments": {
+   "command": "ls *.txt | sort > listing.txt"
+  },
+  "expected": "alpha.txt\neta.txt\ngamma.txt\nzeta.txt\n",
+  "template": "list_txt"
+ },
+ "c2-shell-039": {
+  "tool": "shell",
+  "arguments": {
+   "command": "ls *.txt | sort > listing.txt"
+  },
+  "expected": "delta.txt\neta.txt\ngamma.txt\ntheta.txt\nzeta.txt\n",
+  "template": "list_txt"
+ },
+ "c2-shell-040": {
+  "tool": "shell",
+  "arguments": {
+   "command": "ls *.txt | sort > listing.txt"
+  },
+  "expected": "beta.txt\ndelta.txt\neta.txt\ngamma.txt\ntheta.txt\nzeta.txt\n",
+  "template": "list_txt"
+ },
+ "c2-shell-041": {
+  "tool": "shell",
+  "arguments": {
+   "command": "ls *.txt | sort > listing.txt"
+  },
+  "expected": "alpha.txt\nbeta.txt\ndelta.txt\nepsilon.txt\neta.txt\ngamma.txt\ntheta.txt\n",
+  "template": "list_txt"
+ },
+ "c2-shell-042": {
+  "tool": "shell",
+  "arguments": {
+   "command": "ls *.txt | sort > listing.txt"
+  },
+  "expected": "alpha.txt\nbeta.txt\ndelta.txt\nepsilon.txt\neta.txt\ngamma.txt\ntheta.txt\nzeta.txt\n",
+  "template": "list_txt"
+ },
+ "c2-shell-043": {
+  "tool": "shell",
+  "arguments": {
+   "command": "LC_ALL=C sort input.txt > output.txt"
+  },
+  "expected": "charlie\nindia\nmike\npapa\nsierra\n",
+  "template": "sort_lines"
+ },
+ "c2-shell-044": {
+  "tool": "shell",
+  "arguments": {
+   "command": "LC_ALL=C sort input.txt > output.txt"
+  },
+  "expected": "charlie\ndelta\nindia\nkilo\nnovember\nquebec\n",
+  "template": "sort_lines"
+ },
+ "c2-shell-045": {
+  "tool": "shell",
+  "arguments": {
+   "command": "LC_ALL=C sort input.txt > output.txt"
+  },
+  "expected": "alpha\nbravo\njuliet\nnovember\noscar\npapa\nromeo\n",
+  "template": "sort_lines"
+ },
+ "c2-shell-046": {
+  "tool": "shell",
+  "arguments": {
+   "command": "LC_ALL=C sort input.txt > output.txt"
+  },
+  "expected": "alpha\nkilo\nnovember\noscar\nsierra\n",
+  "template": "sort_lines"
+ },
+ "c2-shell-047": {
+  "tool": "shell",
+  "arguments": {
+   "command": "LC_ALL=C sort input.txt > output.txt"
+  },
+  "expected": "alpha\ndelta\ngolf\nmike\noscar\nquebec\n",
+  "template": "sort_lines"
+ },
+ "c2-shell-048": {
+  "tool": "shell",
+  "arguments": {
+   "command": "LC_ALL=C sort input.txt > output.txt"
+  },
+  "expected": "charlie\nfoxtrot\nhotel\nlima\nmike\npapa\nquebec\n",
+  "template": "sort_lines"
+ },
+ "c2-shell-049": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -w < input.txt > count.txt"
+  },
+  "expected": "3\n",
+  "template": "word_count"
+ },
+ "c2-shell-050": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -w < input.txt > count.txt"
+  },
+  "expected": "4\n",
+  "template": "word_count"
+ },
+ "c2-shell-051": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -w < input.txt > count.txt"
+  },
+  "expected": "5\n",
+  "template": "word_count"
+ },
+ "c2-shell-052": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -w < input.txt > count.txt"
+  },
+  "expected": "6\n",
+  "template": "word_count"
+ },
+ "c2-shell-053": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -w < input.txt > count.txt"
+  },
+  "expected": "7\n",
+  "template": "word_count"
+ },
+ "c2-shell-054": {
+  "tool": "shell",
+  "arguments": {
+   "command": "wc -w < input.txt > count.txt"
+  },
+  "expected": "8\n",
+  "template": "word_count"
+ },
+ "c2-shell-055": {
+  "tool": "shell",
+  "arguments": {
+   "command": "sort -u input.txt | wc -l | tr -d ' ' > count.txt"
+  },
+  "expected": "4\n",
+  "template": "distinct_count"
+ },
+ "c2-shell-056": {
+  "tool": "shell",
+  "arguments": {
+   "command": "sort -u input.txt | wc -l | tr -d ' ' > count.txt"
+  },
+  "expected": "4\n",
+  "template": "distinct_count"
+ },
+ "c2-shell-057": {
+  "tool": "shell",
+  "arguments": {
+   "command": "sort -u input.txt | wc -l | tr -d ' ' > count.txt"
+  },
+  "expected": "4\n",
+  "template": "distinct_count"
+ },
+ "c2-shell-058": {
+  "tool": "shell",
+  "arguments": {
+   "command": "sort -u input.txt | wc -l | tr -d ' ' > count.txt"
+  },
+  "expected": "4\n",
+  "template": "distinct_count"
+ },
+ "c2-shell-059": {
+  "tool": "shell",
+  "arguments": {
+   "command": "sort -u input.txt | wc -l | tr -d ' ' > count.txt"
+  },
+  "expected": "4\n",
+  "template": "distinct_count"
+ },
+ "c2-shell-060": {
+  "tool": "shell",
+  "arguments": {
+   "command": "sort -u input.txt | wc -l | tr -d ' ' > count.txt"
+  },
+  "expected": "4\n",
+  "template": "distinct_count"
+ },
+ "c2-fix-001": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + y\n"
+  },
+  "template": "add"
+ },
+ "c2-fix-002": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + y\n"
+  },
+  "template": "add"
+ },
+ "c2-fix-003": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + y\n"
+  },
+  "template": "add"
+ },
+ "c2-fix-004": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + y\n"
+  },
+  "template": "add"
+ },
+ "c2-fix-005": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + y\n"
+  },
+  "template": "add"
+ },
+ "c2-fix-006": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * y\n"
+  },
+  "template": "mul"
+ },
+ "c2-fix-007": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * y\n"
+  },
+  "template": "mul"
+ },
+ "c2-fix-008": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * y\n"
+  },
+  "template": "mul"
+ },
+ "c2-fix-009": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * y\n"
+  },
+  "template": "mul"
+ },
+ "c2-fix-010": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * y\n"
+  },
+  "template": "mul"
+ },
+ "c2-fix-011": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x - y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x - y\n"
+  },
+  "template": "sub"
+ },
+ "c2-fix-012": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x - y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x - y\n"
+  },
+  "template": "sub"
+ },
+ "c2-fix-013": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x - y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x - y\n"
+  },
+  "template": "sub"
+ },
+ "c2-fix-014": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x - y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x - y\n"
+  },
+  "template": "sub"
+ },
+ "c2-fix-015": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x - y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x - y\n"
+  },
+  "template": "sub"
+ },
+ "c2-fix-016": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + y\n"
+  },
+  "template": "const_add"
+ },
+ "c2-fix-017": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + y\n"
+  },
+  "template": "const_add"
+ },
+ "c2-fix-018": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + y\n"
+  },
+  "template": "const_add"
+ },
+ "c2-fix-019": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + y\n"
+  },
+  "template": "const_add"
+ },
+ "c2-fix-020": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + y\n"
+  },
+  "template": "const_add"
+ },
+ "c2-fix-021": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * x\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * x\n"
+  },
+  "template": "double_vs_square"
+ },
+ "c2-fix-022": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * x\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * x\n"
+  },
+  "template": "double_vs_square"
+ },
+ "c2-fix-023": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * x\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * x\n"
+  },
+  "template": "double_vs_square"
+ },
+ "c2-fix-024": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * x\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * x\n"
+  },
+  "template": "double_vs_square"
+ },
+ "c2-fix-025": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * x\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * x\n"
+  },
+  "template": "double_vs_square"
+ },
+ "c2-fix-026": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return max(x, y)\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return max(x, y)\n"
+  },
+  "template": "max_vs_min"
+ },
+ "c2-fix-027": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return max(x, y)\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return max(x, y)\n"
+  },
+  "template": "max_vs_min"
+ },
+ "c2-fix-028": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return max(x, y)\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return max(x, y)\n"
+  },
+  "template": "max_vs_min"
+ },
+ "c2-fix-029": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return max(x, y)\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return max(x, y)\n"
+  },
+  "template": "max_vs_min"
+ },
+ "c2-fix-030": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return max(x, y)\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return max(x, y)\n"
+  },
+  "template": "max_vs_min"
+ },
+ "c2-fix-031": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + 2\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + 2\n"
+  },
+  "template": "offset"
+ },
+ "c2-fix-032": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + 2\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + 2\n"
+  },
+  "template": "offset"
+ },
+ "c2-fix-033": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + 2\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + 2\n"
+  },
+  "template": "offset"
+ },
+ "c2-fix-034": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + 2\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + 2\n"
+  },
+  "template": "offset"
+ },
+ "c2-fix-035": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x + 2\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x + 2\n"
+  },
+  "template": "offset"
+ },
+ "c2-fix-036": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * y\n"
+  },
+  "template": "mul_flip"
+ },
+ "c2-fix-037": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * y\n"
+  },
+  "template": "mul_flip"
+ },
+ "c2-fix-038": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * y\n"
+  },
+  "template": "mul_flip"
+ },
+ "c2-fix-039": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * y\n"
+  },
+  "template": "mul_flip"
+ },
+ "c2-fix-040": {
+  "tool": "write",
+  "arguments": {
+   "filePath": "calc.py",
+   "content": "def solve(x, y):\n    return x * y\n"
+  },
+  "verify_write": {
+   "calc.py": "def solve(x, y):\n    return x * y\n"
+  },
+  "template": "mul_flip"
+ }
+}

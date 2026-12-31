@@ -183,7 +183,7 @@ def test_allow_dirty_proceeds_and_journals_the_list(tmp_path: Path) -> None:
     assert record["dirty"], "the dirty paths must reach the journal, not just stdout"
 
 
-def test_less_than_twenty_gigabytes_refuses(tmp_path: Path, monkeypatch) -> None:
+def test_less_than_min_free_gb_refuses(tmp_path: Path, monkeypatch) -> None:
     repo = tmp_path / "train"
     config = _config(repo)
     usage = preflight_module.shutil.disk_usage
@@ -196,4 +196,4 @@ def test_less_than_twenty_gigabytes_refuses(tmp_path: Path, monkeypatch) -> None
     out = io.StringIO()
     code = preflight(config, yes=True, root=repo, stream=out)
     assert code == 2, out.getvalue()
-    assert "20" in out.getvalue()
+    assert f"under {preflight_module.MIN_FREE_GB:.0f} GB" in out.getvalue()

@@ -1,0 +1,36 @@
+{
+  "bytes_per_token": 2.911783,
+  "config": "/home/sehaxe/dormouse2/wt-v3/research/latentmoe/dense_e64_l192.toml",
+  "d_ffn": 501,
+  "eval_bytes_fallback": 2.911783,
+  "eval_windows_s": 0.0,
+  "hash": {
+    "all": "a1b75687b7400481213c3ce2ffd3c5edc508268b38d5504f172da646b97c48eb",
+    "selected": {
+      "blocks.0.mlp.down.weight": "cd92d8db679f4535",
+      "blocks.0.mlp.gate.weight": "567989516e54c6c9",
+      "blocks.0.mlp.up.weight": "d92174ede0ee8f8e",
+      "blocks.11.mlp.gate.weight": "887740962cbf9496",
+      "embed.a": "5e50e991ab94ca57",
+      "embed.b": "ddecf1de487ed7a9"
+    }
+  },
+  "journal_eval": {
+    "bpb": 4.354698,
+    "loss": 8.789062,
+    "step": 999,
+    "steps": 1000
+  },
+  "journal_matches_16": null,
+  "max_windows": 112,
+  "mean_bpb_by_n": {},
+  "out": "/home/sehaxe/dormouse2/wt-v3/research/noise/runs/base_s0_b",
+  "paired_init": false,
+  "sd_window_loss": null,
+  "seed": 0,
+  "steps": 1000,
+  "wall_s": 182.9,
+  "window_bpb_16": null,
+  "window_losses": [],
+  "windows": 0
+}

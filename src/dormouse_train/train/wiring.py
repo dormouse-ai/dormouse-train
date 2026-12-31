@@ -42,7 +42,7 @@ def wire(
             counter="hbit_act",
             why="the rotated INT4 activation path must run in every block",
         )
-    if config.model.weight_qat in ("ternary_native", "int4_native"):
+    if config.model.weight_qat in ("ternary_native", "int4_native", "nvfp4"):
         counters.enable(
             config.model.weight_qat,
             counter="ternary_ste_bwd",

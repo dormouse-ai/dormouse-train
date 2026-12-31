@@ -1,0 +1,53 @@
+{
+ "arm_path": "/dev/shm/cgw_runs/excess/eval_windows.json",
+ "cgw_info": {
+  "mode": "excess",
+  "H_path": "/dev/shm/cgw_work/H_train.bin",
+  "shuffle": false,
+  "shuffle_seed": 12345,
+  "positions": 32768000,
+  "H_mean": 1.8082315609326314,
+  "H_min": 5.967350637063606e-13,
+  "H_max": 8.019712448120117,
+  "H_p50": 1.7258810997009277,
+  "H_p99": 5.018184185028076
+ },
+ "streams": {
+  "agentic": {
+   "windows": 16,
+   "tokens": 32768,
+   "baseline_bpb": 3.210864315184511,
+   "arm_bpb": 3.3279573176369897,
+   "delta_bpb": 0.11709300245247878,
+   "paired_delta_bpb": 0.11709300245247914,
+   "paired_se_bpb": 0.014342592245815515,
+   "paired_ci95": [
+    0.08898152165068073,
+    0.14520448325427754
+   ],
+   "paired_t": 8.164005533005465,
+   "windows_better": 1,
+   "baseline_nats": 6.48046875,
+   "arm_nats": 6.716796875,
+   "delta_nats": 0.236328125
+  },
+  "contract64": {
+   "windows": 64,
+   "tokens": 131072,
+   "baseline_bpb": 1.929771172764364,
+   "arm_bpb": 2.009430063933115,
+   "delta_bpb": 0.0796588911687508,
+   "paired_delta_bpb": 0.0796588911687509,
+   "paired_se_bpb": 0.0031712640079768176,
+   "paired_ci95": [
+    0.07344321371311634,
+    0.08587456862438546
+   ],
+   "paired_t": 25.118971794332303,
+   "windows_better": 1,
+   "baseline_nats": 6.13916015625,
+   "arm_nats": 6.392578125,
+   "delta_nats": 0.25341796875
+  }
+ }
+}

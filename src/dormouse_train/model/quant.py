@@ -30,8 +30,10 @@ __all__ = [
     "scale_for_rms",
     "scale_grads",
     "set_code_cache",
+    "set_step_code_cache",
     "set_width",
     "stash_dscale",
+    "step_code_cache_enabled",
     "take_ste_backward",
     "ternarized",
     "ternary_codes",
@@ -42,7 +44,10 @@ _ste_backward = 0
 _code_cache = True
 _deferred = False
 _width = 2
-_step_cache = os.environ.get("DORMOUSE_STEP_CODE_CACHE", "0") == "1"
+#: Per-step reuse cache. ON by default: graph prepare records every rebuild, so the
+#: cached tensors are refreshed inside each replay before any read. Off only when
+#: explicitly disabled (DORMOUSE_STEP_CODE_CACHE=0) for an A/B profile.
+_step_cache = os.environ.get("DORMOUSE_STEP_CODE_CACHE", "1") != "0"
 _step_gen = 0
 
 
@@ -117,13 +122,16 @@ class _TernarySTE(torch.autograd.Function):
 
 
 def ternary_codes(shadow: torch.Tensor) -> torch.Tensor:
-    """Detached code in {-1,0,+1}: absmean RoundClip (BitNet b1.58)."""
-    return (
-        (shadow.detach() / _threshold(shadow))
-        .round()
-        .maximum(scalars.scalar(-1.0, shadow))
-        .minimum(scalars.scalar(1.0, shadow))
-    )
+    """Detached code in {-1,0,+1} as int8: absmean RoundClip (BitNet b1.58).
+
+    The three codes are exact integers, so int8 is the same value as the fp32 read at
+    a quarter of the bytes; the cache holds one code per weight for the whole step and
+    the STE saves it for the backward, so the dtype is a peak-memory decision.
+    """
+    code = shadow.detach() / _threshold(shadow)
+    code.round_()
+    code.clamp_(scalars.scalar(-1.0, shadow), scalars.scalar(1.0, shadow))
+    return code.to(torch.int8)
 
 
 def ternarized(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
@@ -176,6 +184,15 @@ def set_code_cache(enabled: bool) -> None:
     _code_cache = bool(enabled)
 
 
+def set_step_code_cache(enabled: bool) -> None:
+    global _step_cache
+    _step_cache = bool(enabled)
+
+
+def step_code_cache_enabled() -> bool:
+    return _step_cache
+
+
 def begin_step_code_cache() -> None:
     global _step_gen
     _step_gen += 1
@@ -200,6 +217,23 @@ def cached_read(
     if not _code_cache and not force and not _step_cache:
         return cast(torch.Tensor, build())
     value = build()
+    if (
+        not torch.is_grad_enabled()
+        and entry is not None
+        and entry[0] is deps[0]
+        and isinstance(entry[2], torch.Tensor)
+        and isinstance(value, torch.Tensor)
+        and entry[2].shape == value.shape
+        and entry[2].dtype == value.dtype
+        and entry[2].device == value.device
+        and entry[2].is_contiguous()
+    ):
+        #: Eval rebuilds on a version bump; keep the captured tensor address alive
+        #: for a live CUDA graph by writing the fresh value into it in place.
+        with torch.no_grad():
+            entry[2].copy_(value)
+        cache[slot] = (deps[0], stamps, entry[2], _step_gen)
+        return entry[2]
     cache[slot] = (deps[0], stamps, value, _step_gen)
     return cast(torch.Tensor, value)
 
@@ -209,16 +243,8 @@ def _register(
     slot: str,
     shadow: torch.Tensor,
     scale: torch.Tensor,
-    codes_fn: Any = None,
 ) -> None:
     module.__dict__.setdefault("_code_slots", {})[slot] = (shadow, scale)
-    if codes_fn is not None:
-        module.__dict__.setdefault("_code_fns", {})[slot] = codes_fn
-
-
-def _codes_for(module: nn.Module, slot: str, shadow: torch.Tensor) -> torch.Tensor:
-    fn = module.__dict__.get("_code_fns", {}).get(slot)
-    return fn(shadow) if fn is not None else ternary_codes(shadow)
 
 
 def cached_ternarized(
@@ -236,7 +262,7 @@ def cached_ternarized(
     if entry is not None and entry[0] is shadow and entry[1] == shadow._version:
         code = entry[2]
     else:
-        code = _codes_for(module, slot, shadow)
+        code = ternary_codes(shadow)
         cache[slot] = (shadow, shadow._version, code)
     if torch.is_grad_enabled():
         return cast("torch.Tensor", _TernarySTE.apply(shadow, scale, code))
@@ -244,10 +270,20 @@ def cached_ternarized(
 
 
 def prepare(model: nn.Module) -> int:
-    """Re-code every registered weight once (graph capture needs the kernels inside)."""
-    if not _code_cache:
-        return 0
+    """Re-code every registered weight once (graph capture needs the kernels inside).
+
+    Step-cache hooks (`_step_prepare`) refresh module-owned code buffers even when the
+    full-weight `_code_cache` is off (body-only graph: the rebuild kernels are recorded
+    in the graph and overwrite the same tensors before each replay's forward).
+    """
     built = 0
+    if _step_cache:
+        for module in model.modules():
+            hook = module.__dict__.get("_step_prepare")
+            if callable(hook):
+                built += int(hook())
+    if not _code_cache:
+        return built
     for module in model.modules():
         for slot, (shadow, _scale) in getattr(module, "_code_slots", {}).items():
             cache = cast(
@@ -262,7 +298,7 @@ def prepare(model: nn.Module) -> int:
                 and entry[1] == shadow._version
             ):
                 continue
-            cache[slot] = (shadow, shadow._version, _codes_for(module, slot, shadow))
+            cache[slot] = (shadow, shadow._version, ternary_codes(shadow))
             built += 1
     return built
 
@@ -304,6 +340,51 @@ def stash_dscale(module: nn.Module, slot: str, scale: torch.Tensor, value: torch
     held[1].add_(value.to(torch.float32))
 
 
+def _lowbit_typed_code(
+    module: nn.Module, slot: str, shadow: torch.Tensor, grad: torch.Tensor
+) -> torch.Tensor | None:
+    """The forward's cached typed code for this slot, if present and usable."""
+    if not grad.is_contiguous():
+        return None
+    # NativeTernaryLinear registers slot "weight" but lowbit_mm calls it "w".
+    lowbit_slot = "w" if slot == "weight" else slot
+    entry = module.__dict__.get("_reads", {}).get(f"lowbit/c/{lowbit_slot}/{grad.dtype}")
+    if (
+        entry is not None
+        and len(entry) >= 4
+        and entry[0] is shadow
+        and entry[1] == (shadow._version,)
+        and (_code_cache or (_step_cache and entry[3] == _step_gen))
+        and entry[2].dtype == grad.dtype
+        and entry[2].shape == grad.shape
+        and entry[2].is_contiguous()
+    ):
+        return cast(torch.Tensor, entry[2])
+    return None
+
+
+def _lowbit_int8_code(
+    module: nn.Module, slot: str, shadow: torch.Tensor, grad: torch.Tensor
+) -> torch.Tensor | None:
+    """The prepared int8 ternary code for this slot (same values, half the bytes)."""
+    if not grad.is_contiguous():
+        return None
+    lowbit_slot = "w" if slot == "weight" else slot
+    entry = module.__dict__.get("_reads", {}).get(f"lowbit/t/{lowbit_slot}")
+    if (
+        entry is not None
+        and len(entry) >= 4
+        and entry[0] is shadow
+        and entry[1] == (shadow._version,)
+        and (_code_cache or (_step_cache and entry[3] == _step_gen))
+        and entry[2].dtype == torch.int8
+        and entry[2].shape == grad.shape
+        and entry[2].is_contiguous()
+    ):
+        return cast(torch.Tensor, entry[2])
+    return None
+
+
 def scale_grads(model: nn.Module) -> int:
     """Set scale grads once: stash if present, else (grad*code) summed to scale shape.
 
@@ -328,10 +409,30 @@ def scale_grads(model: nn.Module) -> int:
                 if held is not None:
                     scale.grad = held[1].clone().to(scale.dtype)
                 else:
-                    entry = module.__dict__.get("_codes", {}).get(slot)
-                    fresh = entry is not None and entry[0] is shadow and entry[1] == shadow._version
-                    code = entry[2] if fresh else _codes_for(module, slot, shadow)
-                    scale.grad = _sum_to_shape(shadow.grad * code, tuple(scale.shape))
+                    grad = shadow.grad
+                    scalar = tuple(scale.shape) == ()
+                    bf16_cuda = scalar and grad.is_cuda and grad.dtype == torch.bfloat16
+                    fused_code = (
+                        _lowbit_int8_code(module, slot, shadow, grad) if bf16_cuda else None
+                    )
+                    if bf16_cuda and fused_code is None:
+                        fused_code = _lowbit_typed_code(module, slot, shadow, grad)
+                    if fused_code is not None:
+                        from . import fp4_bwd
+
+                        dot = fp4_bwd._dot_scalar(grad, fused_code).reshape(())
+                        scale.grad = dot.to(torch.bfloat16)
+                    else:
+                        entry = module.__dict__.get("_codes", {}).get(slot)
+                        fresh = (
+                            entry is not None and entry[0] is shadow and entry[1] == shadow._version
+                        )
+                        code = entry[2] if fresh else ternary_codes(shadow)
+                        typed = _lowbit_typed_code(module, slot, shadow, grad) if scalar else None
+                        if scalar and typed is not None:
+                            scale.grad = torch.dot(grad.reshape(-1), typed.reshape(-1))
+                        else:
+                            scale.grad = _sum_to_shape(grad * code, tuple(scale.shape))
                 count += 1
     return count
 

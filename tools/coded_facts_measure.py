@@ -27,9 +27,8 @@ from pathlib import Path
 import numpy as np
 import torch
 from dormouse_core.counters import Counters
-from torch.utils.flop_counter import FlopCounterMode
-
 from dormouse_train.model.coded_facts import CodedFacts
+from torch.utils.flop_counter import FlopCounterMode
 
 __all__ = ["key_space_ablation", "main", "measure"]
 

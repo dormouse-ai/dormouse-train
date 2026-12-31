@@ -1,0 +1,82 @@
+{
+ "tasks": 50,
+ "before_cycle2": {
+  "resolved": 19,
+  "pass_at_1": 0.38
+ },
+ "after_cycle2": {
+  "resolved": 16,
+  "pass_at_1": 0.32
+ },
+ "relative_lift_vs_before_cycle2": 0.8421052631578947,
+ "gate_1_5x": false,
+ "base_fix3": {
+  "resolved": 17,
+  "pass_at_1": 0.34
+ },
+ "relative_lift_vs_base_fix3": 0.9411764705882353,
+ "newly_solved_vs_before": [
+  "sort-001"
+ ],
+ "lost_vs_before": [
+  "json-020",
+  "regex-003",
+  "sort-014",
+  "sort-020"
+ ],
+ "retained_of_before": 15,
+ "newly_solved_vs_base": [],
+ "lost_vs_base": [
+  "json-020"
+ ],
+ "families": {
+  "create": {
+   "tasks": 5,
+   "base_fix3": 2,
+   "before": 2,
+   "after": 2
+  },
+  "csv": {
+   "tasks": 4,
+   "base_fix3": 4,
+   "before": 4,
+   "after": 4
+  },
+  "fix_test": {
+   "tasks": 4,
+   "base_fix3": 0,
+   "before": 0,
+   "after": 0
+  },
+  "json": {
+   "tasks": 2,
+   "base_fix3": 1,
+   "before": 1,
+   "after": 0
+  },
+  "regex": {
+   "tasks": 5,
+   "base_fix3": 2,
+   "before": 3,
+   "after": 2
+  },
+  "rename": {
+   "tasks": 8,
+   "base_fix3": 7,
+   "before": 7,
+   "after": 7
+  },
+  "shell": {
+   "tasks": 18,
+   "base_fix3": 0,
+   "before": 0,
+   "after": 0
+  },
+  "sort": {
+   "tasks": 4,
+   "base_fix3": 1,
+   "before": 2,
+   "after": 1
+  }
+ }
+}

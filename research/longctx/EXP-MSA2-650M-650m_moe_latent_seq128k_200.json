@@ -1,0 +1,31 @@
+{
+ "config": "research/longctx/650m_moe_latent_seq128k.toml",
+ "tag": "200",
+ "steps": 200,
+ "attn_pattern": [
+  "kda",
+  "kda",
+  "msa2"
+ ],
+ "layers_msa2": 5,
+ "params_total": 653553542,
+ "final_loss": 8.714646,
+ "final_bpb": 2.739261,
+ "final_eval_batches": 1,
+ "median_step_s_last": 15.753,
+ "ms_per_step": 15753.05,
+ "mean_step_s": 15.9606,
+ "wall_s": 3205.83,
+ "peak_gib": 8.521,
+ "cuda_graph": false,
+ "grad_checkpoint": true,
+ "counters_last_eval": {
+  "bwd": 26214400,
+  "ckpt_blocks": 192000,
+  "fwd": 26214400,
+  "msa2_fwd": 262144000
+ },
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

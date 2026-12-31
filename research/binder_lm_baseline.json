@@ -1,0 +1,72 @@
+{
+ "task": "lm",
+ "cfg": {
+  "task": "lm",
+  "arm": "baseline",
+  "vocab": 256,
+  "d": 512,
+  "layers": 4,
+  "heads": 8,
+  "max_len": 256,
+  "tie_embeddings": true,
+  "mlp_hidden": 3584
+ },
+ "args": {
+  "task": "lm",
+  "arm": "baseline",
+  "device": "cuda",
+  "steps": 3000,
+  "batch": 32,
+  "lr": 0.0003,
+  "wd": 0.01,
+  "warmup": 100,
+  "seed": 0,
+  "eval_batch": 64,
+  "log_every": 500,
+  "eval_at": [
+   1000,
+   2000,
+   3000
+  ],
+  "n_pairs": 4,
+  "out": "research/binder_lm_baseline.json"
+ },
+ "params": 19141120,
+ "macs_per_token": {
+  "attn_proj": 1048576,
+  "attn_core_causal": 131584.0,
+  "mlp": 3670016,
+  "lm_head": 131072,
+  "total": 19531776.0
+ },
+ "eval": [
+  {
+   "heldout_bytes": 601856,
+   "windows": 2351,
+   "ce_nats": 1.7158929945711683,
+   "bpb": 2.4755103139639374,
+   "ppl": 5.5616398096430695,
+   "step": 1000,
+   "elapsed_s": 86.87875080108643
+  },
+  {
+   "heldout_bytes": 601856,
+   "windows": 2351,
+   "ce_nats": 1.4595321207439986,
+   "bpb": 2.1056597526155185,
+   "ppl": 4.303945330442164,
+   "step": 2000,
+   "elapsed_s": 184.89973878860474
+  },
+  {
+   "heldout_bytes": 601856,
+   "windows": 2351,
+   "ce_nats": 1.3816521018680132,
+   "bpb": 1.9933026355987957,
+   "ppl": 3.981473997516188,
+   "step": 3000,
+   "elapsed_s": 282.66240668296814
+  }
+ ],
+ "wall_s": 282.6624801158905
+}

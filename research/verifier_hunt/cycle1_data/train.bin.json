@@ -1,0 +1,569 @@
+{
+ "label": "posttrain-fix3-selfplay-cycle1",
+ "kind": "posttrain-sft",
+ "format": "render_chat turns, uint16",
+ "dtype": "uint16",
+ "tokens": 1172552,
+ "supervised_tokens": 548408,
+ "supervised_fraction": 0.4677,
+ "documents": 1772,
+ "bytes_per_token": 3.438054,
+ "sources": [
+  {
+   "name": "agentic-special",
+   "tokens": 253929,
+   "documents": 477,
+   "supervised_tokens": 83205,
+   "share": 0.240823391
+  },
+  {
+   "name": "chat",
+   "tokens": 480205,
+   "documents": 535,
+   "supervised_tokens": 348444,
+   "share": 0.45542099
+  },
+  {
+   "name": "oracle-synthetic-descending-sort",
+   "tokens": 63980,
+   "documents": 160,
+   "supervised_tokens": 15835,
+   "share": 0.060677908
+  },
+  {
+   "name": "oracle-synthetic-edit-completion",
+   "tokens": 100560,
+   "documents": 160,
+   "supervised_tokens": 24487,
+   "share": 0.095369966
+  },
+  {
+   "name": "oracle-synthetic-json-binding-v3",
+   "tokens": 155746,
+   "documents": 240,
+   "supervised_tokens": 36529,
+   "share": 0.147707745
+  }
+ ],
+ "tokenizer": "/home/sehaxe/dormouse2/train/tokenizer32k_special.json",
+ "tokenizer_sha": "0eaa43c92f155dde98041a768be28beab0c689e8509f5886e78293e295c9ba77",
+ "built_from": [
+  "/home/sehaxe/dormouse2/train/data-posttrain-fix2/train.bin"
+ ],
+ "synthetic": {
+  "seeds": {
+   "json_binding_v3": 77113
+  },
+  "rendering": "tools/agentic/sft.py messages_for shape via protocol.serialize_tool_call + render_tool_result, harness _tool_text execution, checker-verified in workspace",
+  "heldout_identities": 50,
+  "heldout_collisions": 0,
+  "checker_passed": 240,
+  "binding": {
+   "by_leaf": {
+    "host": 40,
+    "max_conn": 29,
+    "tls": 31,
+    "timeout": 36,
+    "port": 40,
+    "name": 30,
+    "debug": 20,
+    "workers": 14
+   },
+   "by_kind": {
+    "nested_family": 84,
+    "nested_dup": 78,
+    "flat": 78
+   },
+   "by_template": {
+    "from_to": 66,
+    "currently": 46,
+    "canonical": 80,
+    "instead": 24,
+    "update_from": 24
+   },
+   "same_value_distractor_docs": 82,
+   "dup_key_docs": 48
+  },
+  "families": {
+   "json_binding_v3": {
+    "documents": 240,
+    "tokens": 155746,
+    "supervised_tokens": 36529
+   }
+  }
+ },
+ "base_tokens": 1054420,
+ "added_tokens": 118132,
+ "added_documents": 50,
+ "added_repeat": 4,
+ "new_token_share": 0.1007,
+ "selfplay": {
+  "transcripts": "l1/transcripts/l1_train_greedy",
+  "resolved_train_documents": 50,
+  "unique_new_tokens": 29533,
+  "repeat": 4,
+  "added_tokens": 118132,
+  "new_token_share": 0.1007,
+  "solved_tasks": 50,
+  "solved_families": {
+   "create": 6,
+   "csv": 9,
+   "json": 3,
+   "regex": 8,
+   "rename": 23,
+   "sort": 1
+  },
+  "documents_meta": [
+   {
+    "task": "create-003",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 406,
+    "transcript": "l1/transcripts/l1_train_greedy/create-003/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/create-003/s000.json"
+   },
+   {
+    "task": "create-005",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 420,
+    "transcript": "l1/transcripts/l1_train_greedy/create-005/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/create-005/s000.json"
+   },
+   {
+    "task": "create-006",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 388,
+    "transcript": "l1/transcripts/l1_train_greedy/create-006/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/create-006/s000.json"
+   },
+   {
+    "task": "create-010",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 392,
+    "transcript": "l1/transcripts/l1_train_greedy/create-010/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/create-010/s000.json"
+   },
+   {
+    "task": "create-021",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 635,
+    "transcript": "l1/transcripts/l1_train_greedy/create-021/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/create-021/s000.json"
+   },
+   {
+    "task": "create-025",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 527,
+    "transcript": "l1/transcripts/l1_train_greedy/create-025/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/create-025/s000.json"
+   },
+   {
+    "task": "csv-003",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 546,
+    "transcript": "l1/transcripts/l1_train_greedy/csv-003/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/csv-003/s000.json"
+   },
+   {
+    "task": "csv-004",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 558,
+    "transcript": "l1/transcripts/l1_train_greedy/csv-004/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/csv-004/s000.json"
+   },
+   {
+    "task": "csv-005",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 570,
+    "transcript": "l1/transcripts/l1_train_greedy/csv-005/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/csv-005/s000.json"
+   },
+   {
+    "task": "csv-013",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 558,
+    "transcript": "l1/transcripts/l1_train_greedy/csv-013/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/csv-013/s000.json"
+   },
+   {
+    "task": "csv-017",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 606,
+    "transcript": "l1/transcripts/l1_train_greedy/csv-017/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/csv-017/s000.json"
+   },
+   {
+    "task": "csv-019",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 522,
+    "transcript": "l1/transcripts/l1_train_greedy/csv-019/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/csv-019/s000.json"
+   },
+   {
+    "task": "csv-022",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 558,
+    "transcript": "l1/transcripts/l1_train_greedy/csv-022/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/csv-022/s000.json"
+   },
+   {
+    "task": "csv-023",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 570,
+    "transcript": "l1/transcripts/l1_train_greedy/csv-023/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/csv-023/s000.json"
+   },
+   {
+    "task": "csv-026",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 607,
+    "transcript": "l1/transcripts/l1_train_greedy/csv-026/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/csv-026/s000.json"
+   },
+   {
+    "task": "json-010",
+    "rollout": 0,
+    "family": "json",
+    "documents": 1,
+    "tokens": 625,
+    "transcript": "l1/transcripts/l1_train_greedy/json-010/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/json-010/s000.json"
+   },
+   {
+    "task": "json-012",
+    "rollout": 0,
+    "family": "json",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/json-012/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/json-012/s000.json"
+   },
+   {
+    "task": "json-022",
+    "rollout": 0,
+    "family": "json",
+    "documents": 1,
+    "tokens": 620,
+    "transcript": "l1/transcripts/l1_train_greedy/json-022/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/json-022/s000.json"
+   },
+   {
+    "task": "regex-009",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 597,
+    "transcript": "l1/transcripts/l1_train_greedy/regex-009/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/regex-009/s000.json"
+   },
+   {
+    "task": "regex-010",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 594,
+    "transcript": "l1/transcripts/l1_train_greedy/regex-010/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/regex-010/s000.json"
+   },
+   {
+    "task": "regex-013",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 609,
+    "transcript": "l1/transcripts/l1_train_greedy/regex-013/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/regex-013/s000.json"
+   },
+   {
+    "task": "regex-015",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 588,
+    "transcript": "l1/transcripts/l1_train_greedy/regex-015/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/regex-015/s000.json"
+   },
+   {
+    "task": "regex-016",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 819,
+    "transcript": "l1/transcripts/l1_train_greedy/regex-016/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/regex-016/s000.json"
+   },
+   {
+    "task": "regex-021",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 456,
+    "transcript": "l1/transcripts/l1_train_greedy/regex-021/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/regex-021/s000.json"
+   },
+   {
+    "task": "regex-022",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 624,
+    "transcript": "l1/transcripts/l1_train_greedy/regex-022/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/regex-022/s000.json"
+   },
+   {
+    "task": "regex-025",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 613,
+    "transcript": "l1/transcripts/l1_train_greedy/regex-025/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/regex-025/s000.json"
+   },
+   {
+    "task": "rename-001",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-001/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-001/s000.json"
+   },
+   {
+    "task": "rename-005",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 652,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-005/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-005/s000.json"
+   },
+   {
+    "task": "rename-008",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 652,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-008/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-008/s000.json"
+   },
+   {
+    "task": "rename-014",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-014/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-014/s000.json"
+   },
+   {
+    "task": "rename-016",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-016/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-016/s000.json"
+   },
+   {
+    "task": "rename-020",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-020/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-020/s000.json"
+   },
+   {
+    "task": "rename-022",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-022/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-022/s000.json"
+   },
+   {
+    "task": "rename-025",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-025/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-025/s000.json"
+   },
+   {
+    "task": "rename-027",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-027/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-027/s000.json"
+   },
+   {
+    "task": "rename-028",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-028/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-028/s000.json"
+   },
+   {
+    "task": "rename-029",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-029/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-029/s000.json"
+   },
+   {
+    "task": "rename-030",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-030/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-030/s000.json"
+   },
+   {
+    "task": "rename-033",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-033/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-033/s000.json"
+   },
+   {
+    "task": "rename-044",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-044/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-044/s000.json"
+   },
+   {
+    "task": "rename-046",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-046/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-046/s000.json"
+   },
+   {
+    "task": "rename-050",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-050/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-050/s000.json"
+   },
+   {
+    "task": "rename-053",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-053/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-053/s000.json"
+   },
+   {
+    "task": "rename-055",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-055/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-055/s000.json"
+   },
+   {
+    "task": "rename-056",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-056/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-056/s000.json"
+   },
+   {
+    "task": "rename-057",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 652,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-057/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-057/s000.json"
+   },
+   {
+    "task": "rename-058",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-058/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-058/s000.json"
+   },
+   {
+    "task": "rename-059",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-059/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-059/s000.json"
+   },
+   {
+    "task": "rename-064",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "l1/transcripts/l1_train_greedy/rename-064/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/rename-064/s000.json"
+   },
+   {
+    "task": "sort-025",
+    "rollout": 0,
+    "family": "sort",
+    "documents": 1,
+    "tokens": 402,
+    "transcript": "l1/transcripts/l1_train_greedy/sort-025/s000.json",
+    "events": "l1/transcripts/l1_train_greedy/sort-025/s000.json"
+   }
+  ]
+ }
+}

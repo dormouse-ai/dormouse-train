@@ -1,103 +1,127 @@
 # dormouse-train
 
-Training engine for dormouse models: PyTorch, Python 3.13+, uv. One TOML config, one run
-journal, one checkpoint per run, and a counter for every mechanism that claims to be on.
+Training engine for dormouse models: PyTorch, Python 3.13+, uv. One TOML config, one
+run journal (`runs/<id>/run.jsonl`), one rolling checkpoint, and a counter for every
+mechanism that claims to be on.
 
-The released model is `configs/masterpiece.toml`: three shared blocks (KDA, KDA, GQA;
-`d_model=768`) run for 12 passes over a skip-free loop, and every pass is supervised. After
-the loop, 32 rank-32 delta experts add capacity through routing. Weights are ternary, the
-FFN is stored as a rank-256 factor pair, and the token table is stored as a rank-128 factor
-pair. That is 17,787,075 parameters, 7.44 MB at two bits per weight, a 2,048-token context
-and a 32,768-token vocabulary. Depth is shared, not stacked.
+Status: **research / preproduction** (v3 branch, December 2026). The active research
+recipe is a 650M-class latent-MoE hybrid; there is no distributed trainer or serving
+release. Every number below comes from a run recorded in `research/` or `runs/`.
+
+## Current recipe (650M-class)
+
+Reference configs: `configs/650m_moe_latent_msa2.toml` and
+`configs/650m_moe_latent_gqa.toml` (the GQA control). 15 layers, `d_model=1280`,
+20 heads, `head_dim=64`, `d_ffn=128` shared expert, `attn_pattern=["kda","kda","msa2"]`
+x5 = 10 KDA + 5 MSA2-lite layers (GQA removed from the MSA2 recipe; the GQA control
+keeps 10 KDA + 5 GQA). Routed path: K3 Stable LatentMoE, E64, latent width 192,
+top-1, routed expert width 1024, SG-Top1 router with a Quantile-Balancing/sign
+selection bias, compact dropless dispatch (`moe_dispatch="stacked"`). AttnRes P1
+(`attnres=true`, `loop_passes=1`). Weights are ternary 2-bit (`ternary_native`) with
+block 0 at nvfp4; activations are nvfp4 per-16 E4M3; optimizer is AdamW8Bit with a
+bf16 shadow; CUDA graph and gradient checkpointing are on. See
+`docs/ARCHITECTURE.md` for the details and `docs/CURRENT-STATE.md` for mechanism
+verdicts.
+
+The 2B recipe (E216, same v6 family) is 1,999,638,321 total parameters, 97,455,921
+active, packed file 516.3 MB at a 600 MB budget; see
+`research/ACTSTORE-2B-2026-12-26.md`.
+
+## Measured numbers
+
+| what | number | source |
+|---|---|---|
+| Parameters, 650M latent MoE GQA / MSA2 | 651.9M / 653.6M total; ~94.5M active (GQA) | `research/MSA2-CSA-DESIGN.md`, `research/EXP-MSA2-650M-650m_moe_latent_msa2_msa2_200.json` |
+| Train step, 650M GQA, CUDA graph, 50-step profile | 192.95 ms/step, 42.5k tok/s, peak 6.634 GiB | `research/KERNEL-PRIORITY.md` |
+| Train step, 650M MSA2 kl0, 200 steps | 184.8 ms/step (~44.3k tok/s), peak 7.53 GiB | `research/EXP-MSA2-RESULT.md` |
+| Decode, batch 1, CUDA graph, max_seq 2048 | 2.152 ms/token (~465 tok/s); eager 40.7 ms | `research/KERNEL-PRIORITY.md` |
+| 650M 200-step BPB, GQA vs MSA2 kl0 | 2.655631 vs 2.661224 (Delta +0.0056) | `research/EXP-MSA2-RESULT.md` |
+| 128k state-passing, MSA2, 200 steps | 15.75 s/step, 8.3k tok/s, peak 8.52 GiB, BPB 2.7393 | `research/longctx/RESULT.md` |
+| 128k vs 32k GQA BPB, same 200-step budget | 2.7393 vs 2.7035 (+0.0357) | `research/longctx/RESULT.md` |
+| MSA2-lite 191M screen, 4000 steps, 2 seeds | mean Delta BPB +0.0029 (2048) / -0.0028 (8192), within noise | `research/EXP-MSA2-RESULT.md` |
+| AttnRes P1 control, 191M, 4000 steps | BPB 2.0042 vs dense 12L ~2.07 (-0.07) | `research/EXP-ATTNRES-ALT-RESULT.md` |
+| IsoQuant 3-bit KV, K+V per (token, kv-head) | 52 B vs 256 B bf16 = 4.92x smaller | `tests/test_kvquant.py` |
+| 2B E216 20-step run (fp4 actstore, pack_docs=2) | 13.12 GiB peak, 291.6 ms/step, 14,049 tok/s, BPB 4.194 | `research/ACTSTORE-2B-2026-12-26.md` |
 
 ## Quick start
 
-The engine imports `dormouse-core` from a sibling checkout. Clone it beside this repository
-before installing:
+`dormouse-core` is a sibling checkout. Clone it beside this repository, then install,
+reproduce, and run the gate:
 
 ```bash
-git clone https://github.com/dormouse-ai/dormouse-core ../core
-make install
-make repro
-make check
+git clone --depth 1 --branch v0.1.0 https://github.com/dormouse-ai/dormouse-core ../core
+make install        # uv sync --frozen --extra dev
+make repro          # synthetic 32k-BPE corpus, 5 optimizer steps + eval on CPU
+make check          # full CPU gate
 ```
 
-`make install` runs `uv sync --extra dev` and installs the `dorm-train` console script.
+The fused Triton path lives in the separate `dormouse-kernels` repository and is
+optional. It is installed from a release wheel by the `kernels` extra; with the
+sibling checkout present `make install-kernels` syncs `--extra kernels`.
 
-`make repro` builds a 32,768-token BPE from synthetic text, packs it into the same `uint16`
-bins the real runs use, and runs five optimizer steps and one eval on CPU in about 20
-seconds. It writes to `/tmp/dormouse-repro`, so it needs no dataset and no GPU.
-
-`make check` is the gate: file-size ratchet, anti-slop AST scan, ruff, format, mypy, and
-pytest with an 80% coverage floor.
-
-The fused Triton path lives in the separate `dormouse-kernels` repository and is optional.
-Without it the engine runs the eager path and the kernel tests skip. With access, clone it
-at `../dormouse-kernels` and run `make install-kernels`.
-
-## Training
+The console script is `dorm-train` (module `dormouse_train.cli`):
 
 ```bash
-dorm-train plan   --config configs/masterpiece.toml
-dorm-train doctor --config configs/masterpiece.toml
-dorm-train train  --config configs/masterpiece.toml
-dorm-train health --dir runs/masterpiece
-dorm-train eval   --config configs/masterpiece.toml
+dorm-train plan   --config configs/train600m_msa2.toml
+dorm-train doctor --config configs/train600m_msa2.toml
+dorm-train train  --config configs/train600m_msa2.toml [--steps N] [--resume]
+dorm-train health --dir runs/train600m_msa2
+dorm-train eval   --config configs/train600m_msa2.toml --checkpoint runs/train600m_msa2/ckpt.pt
 ```
 
-The shipped configs point `[data]` at our token bins. Replace those paths before a run.
-`train --resume` continues from `ckpt.pt`; `train --steps N` caps the run at an absolute
-step count. `health` exits 1 when the journal stops moving.
+Shipped configs point `[data]` at local token bins; replace those paths before a run.
+`train --resume` continues from `ckpt.pt`; `health` exits 1 when the journal stops
+moving.
 
-## Invariants the engine enforces
+## Tests and gates
 
-- File-size ratchet: no source file above 600 lines, and no file above 10 baseline lines may
-  grow more than 20%.
-- Anti-slop AST gate: the training path may not call `.item()` or touch `data_ptr`, both of
-  which serialize a step. Tests and tools are exempt.
-- Coverage floor: `make check` fails below 80% statement coverage of `dormouse_train`.
-- Model file budget: `train.max_file_mb` builds the model and refuses the run when its
-  quantised file would exceed the budget, before the first step.
-- NaN firewall: a non-finite loss never reaches the optimizer. The eager path skips the
-  update; the captured CUDA graph decides finiteness before scrubbing gradients, then masks
-  the update to zero.
-- Safe checkpoints: `ckpt.pt` loads with `torch.load(..., weights_only=True)`. The config
-  travels as plain data, and an unknown schema version is refused with a migration hint.
-- Counter or refuse: every enabled mechanism must report a counter, or the run does not
-  start. A flag that is on and silent is a bug.
+`make check` runs, in order:
 
-## What this does not do
+- `bash tools/file-size.sh`: 660-line cap and 120% growth ratchet against
+  `tools/file-size.baseline`.
+- `python tools/anti_slop.py`: no `.item()` or `data_ptr` in the training path.
+- `python -m ruff check .`
+- `python -m ruff format --check .`
+- `python -m mypy src` (strict, Python 3.13)
+- `python -m pytest -q --cov=dormouse_train --cov-report=term-missing` (coverage
+  floor 80, `pyproject.toml`)
+- `python tools/repro.py --out /tmp/dormouse-repro`
 
-- No distributed training, FSDP, or multi-node path. One process, one GPU (or CPU).
-- No inference server, export format, or serving runtime. `ckpt.pt` is a training
-  checkpoint, not a release artifact.
-- Post-training is partial. SFT has a masked loss, but DPO, RLVR, and retrieval are not
-  validated end to end. The last SFT checkpoint scored at chance on MMLU, ARC-Easy,
-  HellaSwag, and OpenBookQA and did not emit EOS; the benchmark tools measure, they do not
-  establish capability.
-- No claim of beating a larger model at equal FLOPs. At equal FLOPs a 96-layer stack beat
-  8 loop passes, 1.487 against 1.507 BPB. The loop's case is equal file size. The numbers
-  and their limits are in `docs/ARCHITECTURE.md`.
-- GPU tests need a CUDA card. `make check` runs the CPU suite and skips the `gpu` marker.
+GPU tests are marked `gpu` and need CUDA: `make test` runs the full suite; in CI they
+run on a self-hosted runner only when `vars.GPU_RUNNER_ONLINE == 'true'`.
 
 ## Layout
 
 ```
-src/dormouse_train/model      blocks, loop, delta experts, ternary and FP4, patching
-src/dormouse_train/data       token bins, manifests, EOS, MinHash, SFT
-src/dormouse_train/train      step, CUDA graph, checkpoint, health
-src/dormouse_train/eval       BPB, verifier, abstention
-src/dormouse_train/optim      AdamW, Muon, 8-bit AdamW, ADana
-src/dormouse_train/posttrain  SFT and self-evolution entry points
-configs/                      one TOML per run; geometry lives here, not in code
-tools/                        reproduction, benchmarks, one-off studies
-docs/ARCHITECTURE.md          measured numbers and what they do and do not support
+src/dormouse_train/model    KDA, MSA2, GQA, AttnRes, MoE/latent, lowbit/quant,
+                            actstore, decode, KV codec, loops, bits
+src/dormouse_train/data     token bins, manifests, EOS, MinHash, SFT
+src/dormouse_train/train    step, CUDA graph, checkpoint, health, resume, identity
+src/dormouse_train/eval     BPB, verifier, SFT eval
+src/dormouse_train/optim    AdamW, AdamW8Bit, Muon (fused Triton), ADana
+src/dormouse_train/posttrain SFT/reward/evolution helpers (partial)
+src/dormouse_train/conveyor  data conveyor tooling
+configs/                     shipped TOML configs; configs/archive/ holds old sweeps
+tools/                       reproduction, benchmarks, research screens, analysis
+research/                    experiment reports, JSON artifacts, per-topic notes
+docs/                        ARCHITECTURE.md, CURRENT-STATE.md
+tests/                       pytest suite (gpu marker for CUDA-only tests)
 ```
 
 Boundaries: `data` never imports `model`, `model` never imports `train`, `train` never
 imports `posttrain`. `dormouse-core` and `dormouse-kernels` are dependencies only. One
 public class per module; a second one requires `__concepts__`.
 
+## What this does not do
+
+- No distributed training, FSDP, or multi-node path. One process, one GPU (or CPU).
+- No production inference server or export format; `decode`/`generate` and
+  `tools/serve_openai.py` are research tools. `ckpt.pt` is a training checkpoint.
+- Post-training is partial: SFT has a masked loss; DPO/RLVR/retrieval are not
+  validated end to end.
+- Research gates that did not pass stay documented: Muon FAIL, TetraBack FAIL,
+  UpLoop NO-GO, 191M loops NO-GO, RotQuant NO-GO. See `docs/CURRENT-STATE.md`.
+
 ## License
 
-Apache-2.0. See `LICENSE`, `NOTICE`, `CITATION.cff`, `CONTRIBUTING.md`, and `SECURITY.md`.
+Apache-2.0. See `LICENSE`, `NOTICE`, `CITATION.cff`, `CONTRIBUTING.md`, `SECURITY.md`.

@@ -18,7 +18,7 @@ answer is the written row. Train and test facts are disjoint `(entity, relation)
 over a closed set of 2,000 entities and 20 relations, so the test measures a new
 combination of seen parts, not a new token.
 
-    PYTHONPATH=src:../core/src:../dormouse-kernels/src \
+    PYTHONPATH=src:sandbox:../core/src:../dormouse-kernels/src \
         ../app/.venv-cuda/bin/python tools/facts_in_weights.py --steps 2000
 
 Outputs `runs/facts_in_weights/report.json` and `results.md`.
@@ -35,10 +35,9 @@ from typing import Any
 
 import numpy as np
 import torch
+from dormouse_sandbox.memory_ffn import MemoryFFN, usage_stats
 from torch import nn
 from torch.nn import functional as F
-
-from dormouse_train.model.memory_ffn import MemoryFFN, usage_stats
 
 __all__ = ["main"]
 

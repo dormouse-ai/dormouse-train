@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+import torch.nn.functional as F
 from dormouse_core.errors import LoudError
 
 from dormouse_train.config import ModelConfig
@@ -62,6 +63,33 @@ def test_heldout_loss_averages_its_batches(tmp_path: Path) -> None:
             total += float(model.loss(x, y)) * x.numel()
             seen += x.numel()
     assert got == pytest.approx(total / seen)
+
+
+def test_heldout_loss_on_bf16_model_is_not_quantised_to_the_1_512_grid(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "heldout.bin"
+    (np.arange(4000, dtype=np.uint16) % SMALL.vocab).tofile(path)
+    tokens = TokenBin(path)
+    torch.manual_seed(0)
+    model = DormouseModel(SMALL).to(torch.bfloat16)
+
+    got = heldout_loss(model, tokens, batches=16, batch=2, seq_len=8, seed=7)
+
+    assert math.isfinite(got)
+    # 16 batches at 1/32 per-batch bf16 grid would put the mean on 1/512.
+    grid = got * 512.0
+    assert abs(grid - round(grid)) > 1e-2
+    total = 0.0
+    seen = 0
+    with torch.no_grad():
+        for index in range(16):
+            x, y = tokens.eval_batch(index, 2, 8)
+            logits = model(x)
+            ce = F.cross_entropy(logits.float().reshape(-1, SMALL.vocab), y.reshape(-1))
+            total += float(ce) * x.numel()
+            seen += x.numel()
+    assert got == pytest.approx(total / seen, abs=1e-5)
 
 
 def test_heldout_loss_does_not_depend_on_seed(tmp_path: Path) -> None:

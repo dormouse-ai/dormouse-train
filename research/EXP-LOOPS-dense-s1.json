@@ -1,0 +1,78 @@
+{
+ "arm": "dense",
+ "seed": 1,
+ "steps": 4000,
+ "tokens": 32768000,
+ "ponder": null,
+ "halt_eps": null,
+ "x0_init": 0.05,
+ "shared_experts": 64,
+ "params_total": 202553777,
+ "params_active": 35336594,
+ "block_params": 198259761,
+ "block_active": 31042578,
+ "active_params_per_token_t4_equiv": 128464328,
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 64,
+ "final_eval_tokens": 131072,
+ "final_loss": 6.561258,
+ "final_bpb": 2.06239,
+ "evals_16": [
+  {
+   "step": 499,
+   "bpb": 2.642088,
+   "loss": 8.405503
+  },
+  {
+   "step": 999,
+   "bpb": 2.425855,
+   "loss": 7.717581
+  },
+  {
+   "step": 1499,
+   "bpb": 2.477468,
+   "loss": 7.881782
+  },
+  {
+   "step": 1999,
+   "bpb": 2.261571,
+   "loss": 7.194929
+  },
+  {
+   "step": 2499,
+   "bpb": 2.199129,
+   "loss": 6.996278
+  },
+  {
+   "step": 2999,
+   "bpb": 2.179595,
+   "loss": 6.934132
+  },
+  {
+   "step": 3499,
+   "bpb": 2.14187,
+   "loss": 6.814114
+  },
+  {
+   "step": 3999,
+   "bpb": 2.074377,
+   "loss": 6.599393
+  }
+ ],
+ "curve_T": null,
+ "mean_exit_depth": null,
+ "flop_ratio_vs_t4": null,
+ "depth_hist": null,
+ "depth_counts": null,
+ "halt_eps_curve": null,
+ "median_step_s_last200": 0.0866,
+ "mean_step_s_last200": 0.0867,
+ "wall_s": 367.57,
+ "peak_gib": 2.181,
+ "cuda_graph": true,
+ "grad_checkpoint": true,
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

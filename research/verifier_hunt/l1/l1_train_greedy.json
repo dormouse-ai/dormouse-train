@@ -1,0 +1,64 @@
+{
+ "label": "l1_train_greedy",
+ "checkpoint": "runs/sft_posttrain_fix3/ckpt.pt",
+ "config": "configs/sft_posttrain_fix3.toml",
+ "split": "train",
+ "tasks": 99,
+ "samples": 1,
+ "temperature": 0.0,
+ "max_steps": 8,
+ "episodes": 99,
+ "resolved": 50,
+ "pass_at_1": 0.5050505050505051,
+ "families": {
+  "create": {
+   "episodes": 9,
+   "resolved": 6,
+   "tasks": 9,
+   "tasks_resolved_any": 6
+  },
+  "csv": {
+   "episodes": 9,
+   "resolved": 9,
+   "tasks": 9,
+   "tasks_resolved_any": 9
+  },
+  "fix_test": {
+   "episodes": 9,
+   "resolved": 0,
+   "tasks": 9,
+   "tasks_resolved_any": 0
+  },
+  "json": {
+   "episodes": 10,
+   "resolved": 3,
+   "tasks": 10,
+   "tasks_resolved_any": 3
+  },
+  "regex": {
+   "episodes": 9,
+   "resolved": 8,
+   "tasks": 9,
+   "tasks_resolved_any": 8
+  },
+  "rename": {
+   "episodes": 24,
+   "resolved": 23,
+   "tasks": 24,
+   "tasks_resolved_any": 23
+  },
+  "shell": {
+   "episodes": 20,
+   "resolved": 0,
+   "tasks": 20,
+   "tasks_resolved_any": 0
+  },
+  "sort": {
+   "episodes": 9,
+   "resolved": 1,
+   "tasks": 9,
+   "tasks_resolved_any": 1
+  }
+ },
+ "seconds": 368.9
+}

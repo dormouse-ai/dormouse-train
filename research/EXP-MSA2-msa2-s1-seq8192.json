@@ -1,0 +1,123 @@
+{
+ "arm": "msa2",
+ "seed": 1,
+ "seq": 8192,
+ "steps": 2000,
+ "tokens": 16384000,
+ "top_k": 16,
+ "kl_coeff": 0.1,
+ "msa2_layers": [
+  2,
+  5,
+  8,
+  11
+ ],
+ "params_total": 203733685,
+ "params_blocks": 199439669,
+ "flops": {
+  "gqa_proj": 2752512.0,
+  "gqa_attn": 25165824.0,
+  "gqa_total": 27918336.0,
+  "msa_proj": 3342336.0,
+  "msa_main": 2752512.0,
+  "msa_index": 2097152.0,
+  "msa_total": 8192000.0
+ },
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 16,
+ "final_eval_tokens": 131072,
+ "final_loss": 6.992189,
+ "final_bpb": 2.197844,
+ "evals_16": [
+  {
+   "step": 499,
+   "bpb": 2.599442,
+   "loss": 8.269828
+  },
+  {
+   "step": 999,
+   "bpb": 2.37818,
+   "loss": 7.565908
+  },
+  {
+   "step": 1499,
+   "bpb": 2.306417,
+   "loss": 7.337602
+  },
+  {
+   "step": 1999,
+   "bpb": 2.197844,
+   "loss": 6.992189
+  }
+ ],
+ "niah": {
+  "seq_len": 8192,
+  "trials": 20,
+  "exact": 0,
+  "accuracy": 0.0,
+  "mean_nll": 10.4855,
+  "mean_rank": 6922.1,
+  "depths": [
+   0.1,
+   0.3,
+   0.5,
+   0.75,
+   0.9
+  ],
+  "sample": [
+   {
+    "depth": 0.1,
+    "word": "through",
+    "ok": false,
+    "rank": 256,
+    "logprob": -7.6895
+   },
+   {
+    "depth": 0.1,
+    "word": "pres",
+    "ok": false,
+    "rank": 638,
+    "logprob": -8.589
+   },
+   {
+    "depth": 0.1,
+    "word": "cent",
+    "ok": false,
+    "rank": 2448,
+    "logprob": -9.7789
+   },
+   {
+    "depth": 0.1,
+    "word": "count",
+    "ok": false,
+    "rank": 2898,
+    "logprob": -9.95
+   },
+   {
+    "depth": 0.3,
+    "word": "help",
+    "ok": false,
+    "rank": 113,
+    "logprob": -7.1804
+   },
+   {
+    "depth": 0.3,
+    "word": "where",
+    "ok": false,
+    "rank": 169,
+    "logprob": -7.3384
+   }
+  ]
+ },
+ "median_step_s_last200": 0.1819,
+ "mean_step_s_last200": 0.183,
+ "wall_s": 379.08,
+ "peak_gib": 5.529,
+ "cuda_graph": true,
+ "grad_checkpoint": true,
+ "counter_msa2_last_eval": null,
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

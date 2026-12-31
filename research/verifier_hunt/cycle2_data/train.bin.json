@@ -1,0 +1,2183 @@
+{
+ "label": "posttrain-fix3-selfplay-cycle2",
+ "kind": "posttrain-sft",
+ "format": "render_chat turns, uint16",
+ "dtype": "uint16",
+ "tokens": 1394712,
+ "supervised_tokens": 625050,
+ "supervised_fraction": 0.4482,
+ "documents": 2228,
+ "bytes_per_token": 3.388256,
+ "sources": [
+  {
+   "name": "agentic-special",
+   "tokens": 253929,
+   "documents": 477,
+   "supervised_tokens": 83205,
+   "share": 0.240823391
+  },
+  {
+   "name": "chat",
+   "tokens": 480205,
+   "documents": 535,
+   "supervised_tokens": 348444,
+   "share": 0.45542099
+  },
+  {
+   "name": "oracle-synthetic-descending-sort",
+   "tokens": 63980,
+   "documents": 160,
+   "supervised_tokens": 15835,
+   "share": 0.060677908
+  },
+  {
+   "name": "oracle-synthetic-edit-completion",
+   "tokens": 100560,
+   "documents": 160,
+   "supervised_tokens": 24487,
+   "share": 0.095369966
+  },
+  {
+   "name": "oracle-synthetic-json-binding-v3",
+   "tokens": 155746,
+   "documents": 240,
+   "supervised_tokens": 36529,
+   "share": 0.147707745
+  }
+ ],
+ "tokenizer": "/home/sehaxe/dormouse2/train/tokenizer32k_special.json",
+ "tokenizer_sha": "0eaa43c92f155dde98041a768be28beab0c689e8509f5886e78293e295c9ba77",
+ "built_from": [
+  "/home/sehaxe/dormouse2/train/data-posttrain-fix2/train.bin"
+ ],
+ "synthetic": {
+  "seeds": {
+   "json_binding_v3": 77113
+  },
+  "rendering": "tools/agentic/sft.py messages_for shape via protocol.serialize_tool_call + render_tool_result, harness _tool_text execution, checker-verified in workspace",
+  "heldout_identities": 50,
+  "heldout_collisions": 0,
+  "checker_passed": 240,
+  "binding": {
+   "by_leaf": {
+    "host": 40,
+    "max_conn": 29,
+    "tls": 31,
+    "timeout": 36,
+    "port": 40,
+    "name": 30,
+    "debug": 20,
+    "workers": 14
+   },
+   "by_kind": {
+    "nested_family": 84,
+    "nested_dup": 78,
+    "flat": 78
+   },
+   "by_template": {
+    "from_to": 66,
+    "currently": 46,
+    "canonical": 80,
+    "instead": 24,
+    "update_from": 24
+   },
+   "same_value_distractor_docs": 82,
+   "dup_key_docs": 48
+  },
+  "families": {
+   "json_binding_v3": {
+    "documents": 240,
+    "tokens": 155746,
+    "supervised_tokens": 36529
+   }
+  }
+ },
+ "base_tokens": 1172552,
+ "added_tokens": 222160,
+ "added_documents": 228,
+ "added_repeat": 2,
+ "new_token_share": 0.1593,
+ "selfplay": {
+  "transcripts": [
+   "cycle2_generation/transcripts",
+   "cycle2_oracle/transcripts"
+  ],
+  "resolved_train_documents": 228,
+  "unique_new_tokens": 111080,
+  "repeat": 2,
+  "added_tokens": 222160,
+  "new_token_share": 0.1593,
+  "solved_tasks": 228,
+  "solved_families": {
+   "create": 15,
+   "csv": 22,
+   "fix_test": 44,
+   "json": 4,
+   "regex": 20,
+   "rename": 58,
+   "shell": 60,
+   "sort": 5
+  },
+  "documents_meta": [
+   {
+    "task": "create-001",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 386,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/create-001/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/create-001/s000.json"
+   },
+   {
+    "task": "create-009",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 538,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/create-009/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/create-009/s000.json"
+   },
+   {
+    "task": "create-011",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 534,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/create-011/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/create-011/s000.json"
+   },
+   {
+    "task": "create-013",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 518,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/create-013/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/create-013/s000.json"
+   },
+   {
+    "task": "create-015",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 524,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/create-015/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/create-015/s000.json"
+   },
+   {
+    "task": "create-017",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 522,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/create-017/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/create-017/s000.json"
+   },
+   {
+    "task": "create-018",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 520,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/create-018/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/create-018/s000.json"
+   },
+   {
+    "task": "create-023",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 520,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/create-023/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/create-023/s000.json"
+   },
+   {
+    "task": "create-024",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 520,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/create-024/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/create-024/s000.json"
+   },
+   {
+    "task": "create-026",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 512,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/create-026/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/create-026/s000.json"
+   },
+   {
+    "task": "csv-001",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 530,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-001/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-001/s000.json"
+   },
+   {
+    "task": "csv-002",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 542,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-002/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-002/s000.json"
+   },
+   {
+    "task": "csv-003",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 554,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-003/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-003/s000.json"
+   },
+   {
+    "task": "csv-004",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 566,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-004/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-004/s000.json"
+   },
+   {
+    "task": "csv-005",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 578,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-005/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-005/s000.json"
+   },
+   {
+    "task": "csv-006",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 591,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-006/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-006/s000.json"
+   },
+   {
+    "task": "csv-008",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 615,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-008/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-008/s000.json"
+   },
+   {
+    "task": "csv-009",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 518,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-009/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-009/s000.json"
+   },
+   {
+    "task": "csv-010",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 530,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-010/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-010/s000.json"
+   },
+   {
+    "task": "csv-011",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 542,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-011/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-011/s000.json"
+   },
+   {
+    "task": "csv-012",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 554,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-012/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-012/s000.json"
+   },
+   {
+    "task": "csv-013",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 566,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-013/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-013/s000.json"
+   },
+   {
+    "task": "csv-015",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 590,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-015/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-015/s000.json"
+   },
+   {
+    "task": "csv-016",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 603,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-016/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-016/s000.json"
+   },
+   {
+    "task": "csv-017",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 614,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-017/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-017/s000.json"
+   },
+   {
+    "task": "csv-018",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 518,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-018/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-018/s000.json"
+   },
+   {
+    "task": "csv-019",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 530,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-019/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-019/s000.json"
+   },
+   {
+    "task": "csv-022",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 566,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-022/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-022/s000.json"
+   },
+   {
+    "task": "csv-023",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 578,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-023/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-023/s000.json"
+   },
+   {
+    "task": "csv-024",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 590,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-024/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-024/s000.json"
+   },
+   {
+    "task": "csv-025",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 603,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-025/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-025/s000.json"
+   },
+   {
+    "task": "csv-026",
+    "rollout": 0,
+    "family": "csv",
+    "documents": 1,
+    "tokens": 615,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/csv-026/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/csv-026/s000.json"
+   },
+   {
+    "task": "fix-003",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 528,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/fix-003/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/fix-003/s000.json"
+   },
+   {
+    "task": "fix-011",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 530,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/fix-011/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/fix-011/s000.json"
+   },
+   {
+    "task": "fix-024",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 528,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/fix-024/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/fix-024/s000.json"
+   },
+   {
+    "task": "json-002",
+    "rollout": 0,
+    "family": "json",
+    "documents": 1,
+    "tokens": 620,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/json-002/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/json-002/s000.json"
+   },
+   {
+    "task": "regex-001",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 530,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-001/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-001/s000.json"
+   },
+   {
+    "task": "regex-002",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 493,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-002/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-002/s000.json"
+   },
+   {
+    "task": "regex-004",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 473,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-004/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-004/s000.json"
+   },
+   {
+    "task": "regex-005",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 482,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-005/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-005/s000.json"
+   },
+   {
+    "task": "regex-006",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-006/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-006/s000.json"
+   },
+   {
+    "task": "regex-007",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 466,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-007/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-007/s000.json"
+   },
+   {
+    "task": "regex-008",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 473,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-008/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-008/s000.json"
+   },
+   {
+    "task": "regex-009",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 467,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-009/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-009/s000.json"
+   },
+   {
+    "task": "regex-010",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 466,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-010/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-010/s000.json"
+   },
+   {
+    "task": "regex-011",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 462,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-011/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-011/s000.json"
+   },
+   {
+    "task": "regex-012",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 483,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-012/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-012/s000.json"
+   },
+   {
+    "task": "regex-013",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 473,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-013/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-013/s000.json"
+   },
+   {
+    "task": "regex-014",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 477,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-014/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-014/s000.json"
+   },
+   {
+    "task": "regex-015",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 462,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-015/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-015/s000.json"
+   },
+   {
+    "task": "regex-016",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 480,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-016/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-016/s000.json"
+   },
+   {
+    "task": "regex-019",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 492,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-019/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-019/s000.json"
+   },
+   {
+    "task": "regex-021",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 456,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-021/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-021/s000.json"
+   },
+   {
+    "task": "regex-022",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 480,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-022/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-022/s000.json"
+   },
+   {
+    "task": "regex-025",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 475,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-025/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-025/s000.json"
+   },
+   {
+    "task": "regex-026",
+    "rollout": 0,
+    "family": "regex",
+    "documents": 1,
+    "tokens": 475,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/regex-026/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/regex-026/s000.json"
+   },
+   {
+    "task": "rename-001",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-001/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-001/s000.json"
+   },
+   {
+    "task": "rename-003",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-003/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-003/s000.json"
+   },
+   {
+    "task": "rename-004",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-004/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-004/s000.json"
+   },
+   {
+    "task": "rename-005",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 652,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-005/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-005/s000.json"
+   },
+   {
+    "task": "rename-006",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-006/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-006/s000.json"
+   },
+   {
+    "task": "rename-007",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-007/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-007/s000.json"
+   },
+   {
+    "task": "rename-008",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 652,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-008/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-008/s000.json"
+   },
+   {
+    "task": "rename-009",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-009/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-009/s000.json"
+   },
+   {
+    "task": "rename-010",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-010/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-010/s000.json"
+   },
+   {
+    "task": "rename-011",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-011/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-011/s000.json"
+   },
+   {
+    "task": "rename-013",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 652,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-013/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-013/s000.json"
+   },
+   {
+    "task": "rename-015",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-015/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-015/s000.json"
+   },
+   {
+    "task": "rename-017",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-017/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-017/s000.json"
+   },
+   {
+    "task": "rename-018",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-018/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-018/s000.json"
+   },
+   {
+    "task": "rename-019",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-019/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-019/s000.json"
+   },
+   {
+    "task": "rename-023",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 607,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-023/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-023/s000.json"
+   },
+   {
+    "task": "rename-024",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-024/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-024/s000.json"
+   },
+   {
+    "task": "rename-031",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-031/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-031/s000.json"
+   },
+   {
+    "task": "rename-032",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-032/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-032/s000.json"
+   },
+   {
+    "task": "rename-034",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-034/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-034/s000.json"
+   },
+   {
+    "task": "rename-035",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-035/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-035/s000.json"
+   },
+   {
+    "task": "rename-036",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-036/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-036/s000.json"
+   },
+   {
+    "task": "rename-037",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-037/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-037/s000.json"
+   },
+   {
+    "task": "rename-039",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-039/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-039/s000.json"
+   },
+   {
+    "task": "rename-041",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-041/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-041/s000.json"
+   },
+   {
+    "task": "rename-042",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 652,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-042/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-042/s000.json"
+   },
+   {
+    "task": "rename-043",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-043/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-043/s000.json"
+   },
+   {
+    "task": "rename-045",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-045/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-045/s000.json"
+   },
+   {
+    "task": "rename-047",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-047/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-047/s000.json"
+   },
+   {
+    "task": "rename-048",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-048/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-048/s000.json"
+   },
+   {
+    "task": "rename-049",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-049/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-049/s000.json"
+   },
+   {
+    "task": "rename-051",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-051/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-051/s000.json"
+   },
+   {
+    "task": "rename-054",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-054/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-054/s000.json"
+   },
+   {
+    "task": "rename-060",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-060/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-060/s000.json"
+   },
+   {
+    "task": "rename-062",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 652,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-062/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-062/s000.json"
+   },
+   {
+    "task": "rename-063",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-063/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-063/s000.json"
+   },
+   {
+    "task": "rename-066",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/rename-066/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/rename-066/s000.json"
+   },
+   {
+    "task": "sort-012",
+    "rollout": 0,
+    "family": "sort",
+    "documents": 1,
+    "tokens": 418,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/sort-012/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/sort-012/s000.json"
+   },
+   {
+    "task": "sort-013",
+    "rollout": 0,
+    "family": "sort",
+    "documents": 1,
+    "tokens": 422,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/sort-013/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/sort-013/s000.json"
+   },
+   {
+    "task": "sort-026",
+    "rollout": 0,
+    "family": "sort",
+    "documents": 1,
+    "tokens": 413,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool/sort-026/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool/sort-026/s000.json"
+   },
+   {
+    "task": "create-003",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 536,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/create-003/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/create-003/s000.json"
+   },
+   {
+    "task": "create-005",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 550,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/create-005/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/create-005/s000.json"
+   },
+   {
+    "task": "create-006",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 378,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/create-006/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/create-006/s000.json"
+   },
+   {
+    "task": "create-010",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 522,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/create-010/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/create-010/s000.json"
+   },
+   {
+    "task": "create-025",
+    "rollout": 0,
+    "family": "create",
+    "documents": 1,
+    "tokens": 522,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/create-025/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/create-025/s000.json"
+   },
+   {
+    "task": "fix-004",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 552,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/fix-004/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/fix-004/s000.json"
+   },
+   {
+    "task": "json-010",
+    "rollout": 0,
+    "family": "json",
+    "documents": 1,
+    "tokens": 625,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/json-010/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/json-010/s000.json"
+   },
+   {
+    "task": "json-012",
+    "rollout": 0,
+    "family": "json",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/json-012/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/json-012/s000.json"
+   },
+   {
+    "task": "json-022",
+    "rollout": 0,
+    "family": "json",
+    "documents": 1,
+    "tokens": 620,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/json-022/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/json-022/s000.json"
+   },
+   {
+    "task": "rename-014",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-014/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-014/s000.json"
+   },
+   {
+    "task": "rename-016",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-016/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-016/s000.json"
+   },
+   {
+    "task": "rename-020",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-020/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-020/s000.json"
+   },
+   {
+    "task": "rename-022",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-022/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-022/s000.json"
+   },
+   {
+    "task": "rename-025",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-025/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-025/s000.json"
+   },
+   {
+    "task": "rename-027",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-027/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-027/s000.json"
+   },
+   {
+    "task": "rename-028",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-028/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-028/s000.json"
+   },
+   {
+    "task": "rename-029",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-029/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-029/s000.json"
+   },
+   {
+    "task": "rename-030",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-030/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-030/s000.json"
+   },
+   {
+    "task": "rename-033",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-033/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-033/s000.json"
+   },
+   {
+    "task": "rename-044",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-044/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-044/s000.json"
+   },
+   {
+    "task": "rename-046",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-046/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-046/s000.json"
+   },
+   {
+    "task": "rename-050",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-050/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-050/s000.json"
+   },
+   {
+    "task": "rename-053",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 637,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-053/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-053/s000.json"
+   },
+   {
+    "task": "rename-055",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-055/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-055/s000.json"
+   },
+   {
+    "task": "rename-056",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-056/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-056/s000.json"
+   },
+   {
+    "task": "rename-057",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 652,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-057/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-057/s000.json"
+   },
+   {
+    "task": "rename-058",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-058/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-058/s000.json"
+   },
+   {
+    "task": "rename-059",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-059/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-059/s000.json"
+   },
+   {
+    "task": "rename-061",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 607,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-061/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-061/s000.json"
+   },
+   {
+    "task": "rename-064",
+    "rollout": 0,
+    "family": "rename",
+    "documents": 1,
+    "tokens": 622,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/rename-064/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/rename-064/s000.json"
+   },
+   {
+    "task": "sort-002",
+    "rollout": 0,
+    "family": "sort",
+    "documents": 1,
+    "tokens": 424,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/sort-002/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/sort-002/s000.json"
+   },
+   {
+    "task": "sort-024",
+    "rollout": 0,
+    "family": "sort",
+    "documents": 1,
+    "tokens": 541,
+    "transcript": "cycle2_generation/transcripts/cycle2_pool_extra/sort-024/s000.json",
+    "events": "cycle2_generation/transcripts/cycle2_pool_extra/sort-024/s000.json"
+   },
+   {
+    "task": "c2-fix-001",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-001/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-001/s000.json"
+   },
+   {
+    "task": "c2-fix-002",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-002/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-002/s000.json"
+   },
+   {
+    "task": "c2-fix-003",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-003/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-003/s000.json"
+   },
+   {
+    "task": "c2-fix-004",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-004/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-004/s000.json"
+   },
+   {
+    "task": "c2-fix-005",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-005/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-005/s000.json"
+   },
+   {
+    "task": "c2-fix-006",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-006/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-006/s000.json"
+   },
+   {
+    "task": "c2-fix-007",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-007/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-007/s000.json"
+   },
+   {
+    "task": "c2-fix-008",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-008/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-008/s000.json"
+   },
+   {
+    "task": "c2-fix-009",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-009/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-009/s000.json"
+   },
+   {
+    "task": "c2-fix-010",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-010/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-010/s000.json"
+   },
+   {
+    "task": "c2-fix-011",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-011/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-011/s000.json"
+   },
+   {
+    "task": "c2-fix-012",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-012/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-012/s000.json"
+   },
+   {
+    "task": "c2-fix-013",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-013/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-013/s000.json"
+   },
+   {
+    "task": "c2-fix-014",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-014/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-014/s000.json"
+   },
+   {
+    "task": "c2-fix-015",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 457,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-015/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-015/s000.json"
+   },
+   {
+    "task": "c2-fix-016",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 460,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-016/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-016/s000.json"
+   },
+   {
+    "task": "c2-fix-017",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 460,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-017/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-017/s000.json"
+   },
+   {
+    "task": "c2-fix-018",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 460,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-018/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-018/s000.json"
+   },
+   {
+    "task": "c2-fix-019",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 460,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-019/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-019/s000.json"
+   },
+   {
+    "task": "c2-fix-020",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 460,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-020/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-020/s000.json"
+   },
+   {
+    "task": "c2-fix-021",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 458,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-021/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-021/s000.json"
+   },
+   {
+    "task": "c2-fix-022",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 458,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-022/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-022/s000.json"
+   },
+   {
+    "task": "c2-fix-023",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 458,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-023/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-023/s000.json"
+   },
+   {
+    "task": "c2-fix-024",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 458,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-024/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-024/s000.json"
+   },
+   {
+    "task": "c2-fix-025",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 458,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-025/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-025/s000.json"
+   },
+   {
+    "task": "c2-fix-026",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 464,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-026/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-026/s000.json"
+   },
+   {
+    "task": "c2-fix-027",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 452,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-027/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-027/s000.json"
+   },
+   {
+    "task": "c2-fix-028",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 464,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-028/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-028/s000.json"
+   },
+   {
+    "task": "c2-fix-029",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 464,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-029/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-029/s000.json"
+   },
+   {
+    "task": "c2-fix-030",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 464,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-030/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-030/s000.json"
+   },
+   {
+    "task": "c2-fix-031",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 461,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-031/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-031/s000.json"
+   },
+   {
+    "task": "c2-fix-032",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 461,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-032/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-032/s000.json"
+   },
+   {
+    "task": "c2-fix-033",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 461,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-033/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-033/s000.json"
+   },
+   {
+    "task": "c2-fix-034",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 461,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-034/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-034/s000.json"
+   },
+   {
+    "task": "c2-fix-035",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 461,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-035/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-035/s000.json"
+   },
+   {
+    "task": "c2-fix-036",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 460,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-036/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-036/s000.json"
+   },
+   {
+    "task": "c2-fix-037",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 460,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-037/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-037/s000.json"
+   },
+   {
+    "task": "c2-fix-038",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 460,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-038/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-038/s000.json"
+   },
+   {
+    "task": "c2-fix-039",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 460,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-039/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-039/s000.json"
+   },
+   {
+    "task": "c2-fix-040",
+    "rollout": 0,
+    "family": "fix_test",
+    "documents": 1,
+    "tokens": 460,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-040/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-fix-040/s000.json"
+   },
+   {
+    "task": "c2-shell-001",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 299,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-001/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-001/s000.json"
+   },
+   {
+    "task": "c2-shell-002",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 300,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-002/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-002/s000.json"
+   },
+   {
+    "task": "c2-shell-003",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 302,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-003/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-003/s000.json"
+   },
+   {
+    "task": "c2-shell-004",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 306,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-004/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-004/s000.json"
+   },
+   {
+    "task": "c2-shell-005",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 307,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-005/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-005/s000.json"
+   },
+   {
+    "task": "c2-shell-006",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 309,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-006/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-006/s000.json"
+   },
+   {
+    "task": "c2-shell-007",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 313,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-007/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-007/s000.json"
+   },
+   {
+    "task": "c2-shell-008",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 316,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-008/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-008/s000.json"
+   },
+   {
+    "task": "c2-shell-009",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 314,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-009/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-009/s000.json"
+   },
+   {
+    "task": "c2-shell-010",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 312,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-010/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-010/s000.json"
+   },
+   {
+    "task": "c2-shell-011",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 318,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-011/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-011/s000.json"
+   },
+   {
+    "task": "c2-shell-012",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 316,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-012/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-012/s000.json"
+   },
+   {
+    "task": "c2-shell-013",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 321,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-013/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-013/s000.json"
+   },
+   {
+    "task": "c2-shell-014",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 327,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-014/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-014/s000.json"
+   },
+   {
+    "task": "c2-shell-015",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 330,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-015/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-015/s000.json"
+   },
+   {
+    "task": "c2-shell-016",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 336,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-016/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-016/s000.json"
+   },
+   {
+    "task": "c2-shell-017",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 342,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-017/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-017/s000.json"
+   },
+   {
+    "task": "c2-shell-018",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 348,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-018/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-018/s000.json"
+   },
+   {
+    "task": "c2-shell-019",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 313,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-019/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-019/s000.json"
+   },
+   {
+    "task": "c2-shell-020",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 313,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-020/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-020/s000.json"
+   },
+   {
+    "task": "c2-shell-021",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 312,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-021/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-021/s000.json"
+   },
+   {
+    "task": "c2-shell-022",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 313,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-022/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-022/s000.json"
+   },
+   {
+    "task": "c2-shell-023",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 313,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-023/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-023/s000.json"
+   },
+   {
+    "task": "c2-shell-024",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 313,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-024/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-024/s000.json"
+   },
+   {
+    "task": "c2-shell-025",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 373,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-025/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-025/s000.json"
+   },
+   {
+    "task": "c2-shell-026",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 378,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-026/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-026/s000.json"
+   },
+   {
+    "task": "c2-shell-027",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 377,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-027/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-027/s000.json"
+   },
+   {
+    "task": "c2-shell-028",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 383,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-028/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-028/s000.json"
+   },
+   {
+    "task": "c2-shell-029",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 385,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-029/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-029/s000.json"
+   },
+   {
+    "task": "c2-shell-030",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 392,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-030/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-030/s000.json"
+   },
+   {
+    "task": "c2-shell-031",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 344,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-031/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-031/s000.json"
+   },
+   {
+    "task": "c2-shell-032",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 346,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-032/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-032/s000.json"
+   },
+   {
+    "task": "c2-shell-033",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 348,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-033/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-033/s000.json"
+   },
+   {
+    "task": "c2-shell-034",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 350,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-034/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-034/s000.json"
+   },
+   {
+    "task": "c2-shell-035",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 352,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-035/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-035/s000.json"
+   },
+   {
+    "task": "c2-shell-036",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 354,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-036/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-036/s000.json"
+   },
+   {
+    "task": "c2-shell-037",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 334,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-037/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-037/s000.json"
+   },
+   {
+    "task": "c2-shell-038",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 329,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-038/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-038/s000.json"
+   },
+   {
+    "task": "c2-shell-039",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 330,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-039/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-039/s000.json"
+   },
+   {
+    "task": "c2-shell-040",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 330,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-040/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-040/s000.json"
+   },
+   {
+    "task": "c2-shell-041",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 329,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-041/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-041/s000.json"
+   },
+   {
+    "task": "c2-shell-042",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 329,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-042/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-042/s000.json"
+   },
+   {
+    "task": "c2-shell-043",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 326,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-043/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-043/s000.json"
+   },
+   {
+    "task": "c2-shell-044",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 330,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-044/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-044/s000.json"
+   },
+   {
+    "task": "c2-shell-045",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 332,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-045/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-045/s000.json"
+   },
+   {
+    "task": "c2-shell-046",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 325,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-046/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-046/s000.json"
+   },
+   {
+    "task": "c2-shell-047",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 328,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-047/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-047/s000.json"
+   },
+   {
+    "task": "c2-shell-048",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 334,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-048/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-048/s000.json"
+   },
+   {
+    "task": "c2-shell-049",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 317,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-049/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-049/s000.json"
+   },
+   {
+    "task": "c2-shell-050",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 319,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-050/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-050/s000.json"
+   },
+   {
+    "task": "c2-shell-051",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 319,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-051/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-051/s000.json"
+   },
+   {
+    "task": "c2-shell-052",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 322,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-052/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-052/s000.json"
+   },
+   {
+    "task": "c2-shell-053",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 323,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-053/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-053/s000.json"
+   },
+   {
+    "task": "c2-shell-054",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 324,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-054/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-054/s000.json"
+   },
+   {
+    "task": "c2-shell-055",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 312,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-055/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-055/s000.json"
+   },
+   {
+    "task": "c2-shell-056",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 317,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-056/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-056/s000.json"
+   },
+   {
+    "task": "c2-shell-057",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 315,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-057/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-057/s000.json"
+   },
+   {
+    "task": "c2-shell-058",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 318,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-058/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-058/s000.json"
+   },
+   {
+    "task": "c2-shell-059",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 315,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-059/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-059/s000.json"
+   },
+   {
+    "task": "c2-shell-060",
+    "rollout": 0,
+    "family": "shell",
+    "documents": 1,
+    "tokens": 319,
+    "transcript": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-060/s000.json",
+    "events": "cycle2_oracle/transcripts/cycle2_oracle/c2-shell-060/s000.json"
+   }
+  ]
+ },
+ "base_label": "posttrain-fix3-selfplay-cycle1",
+ "base_selfplay_summary": {
+  "resolved_train_documents": 50,
+  "added_tokens": 118132,
+  "repeat": 4,
+  "new_token_share": 0.1007
+ }
+}

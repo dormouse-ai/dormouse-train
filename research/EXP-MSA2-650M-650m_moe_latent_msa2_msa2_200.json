@@ -1,0 +1,32 @@
+{
+ "config": "configs/650m_moe_latent_msa2.toml",
+ "tag": "msa2_200",
+ "steps": 200,
+ "attn_pattern": [
+  "kda",
+  "kda",
+  "msa2"
+ ],
+ "layers_msa2": 5,
+ "params_total": 653553542,
+ "final_loss": 8.438206,
+ "final_bpb": 2.652368,
+ "final_eval_batches": 64,
+ "median_step_s_last": 0.1968,
+ "ms_per_step": 196.8,
+ "mean_step_s": 0.1991,
+ "wall_s": 61.3,
+ "peak_gib": 8.027,
+ "cuda_graph": true,
+ "grad_checkpoint": true,
+ "counters_last_eval": {
+  "bwd": 1638400,
+  "ckpt_blocks": 3000,
+  "fwd": 1638400,
+  "graph_replay": 200,
+  "msa2_fwd": 8192000
+ },
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

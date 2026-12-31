@@ -1,0 +1,67 @@
+# 600M first long run with MSA2-lite in the GQA slots (KDA/KDA/MSA2 x5):
+# 10 KDA + 5 MSA2-lite = 15 layers, one attention technology for the full layers
+# (GQA removed from this recipe). Everything else matches train600m_run.toml.
+#   d_model 1280, layers 15, n_heads 20, d_ffn 5120, vocab 32773
+# MSA2-lite geometry: Hq = 1280/256 = 5, shared-KV head_dim 256, d_rope 64, dv 192,
+# indexer H_I 8, d_I 64, block 64, pool 4, top-k auto (8 for seq<=4096, 16 longer),
+# KL coeff 0.1, attention uncheckpointed (MoE still checkpointed).
+[model]
+layers = 15
+d_model = 1280
+n_heads = 20
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 5120
+vocab = 32773
+seq_len = 2048
+attn_pattern = ["kda", "kda", "msa2"]
+msa2_top_k = 0
+msa2_kl_coeff = 0.0
+unckpt_attn = "msa2"
+unckpt_mlp = "msa2"
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 1
+moe_topk = 1
+moe_shared = 1
+moe_dispatch = "capacity"
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+activation_store = "bf16"
+
+[data]
+train = "/home/sehaxe/dormouse2/train/data-pretrain-bound/train.bin"
+heldout = "/home/sehaxe/dormouse2/train/data-agentic-special/heldout.bin"
+tokenizer = "tokenizer32k_special.json"
+dtype = "uint16"
+
+[train]
+tokens = 500000000
+batch = 1
+pack_docs = 4
+lr = 5e-6
+warmup = 0.02
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 7
+out = "runs/train600m_msa2"
+eval_batches = 16
+eval_every = 500
+ckpt_every = 1000
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.995
+bytes_per_token = 2.911783
+grad_checkpoint = true
+cuda_graph = true
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 220

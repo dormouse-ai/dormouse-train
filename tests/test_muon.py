@@ -19,7 +19,7 @@ from dormouse_train.config_load import load_config
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.optim import build_optimizer
 from dormouse_train.optim.adana import decay_groups
-from dormouse_train.optim.muon import Muon, polar, route, spectral_bound
+from dormouse_train.optim.muon import Muon, colrow, polar, route, spectral_bound
 
 #: The two matrix shapes a GQA stack has: tall (q/k/v/up) and wide (down).
 SHAPES = ((32, 24), (24, 48))
@@ -332,3 +332,53 @@ def test_load_config_parses_the_optimizer(tmp_path: Path) -> None:
 def test_unknown_optimizer_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="optimizer must be adamw"):
         load_config(write_optimizer_config(tmp_path, optimizer="sgd"))
+
+
+def test_spectral_bound_batched_matches_per_matrix() -> None:
+    generator = torch.Generator().manual_seed(23)
+    stack = torch.randn(5, 24, 16, generator=generator)
+    batched = spectral_bound(stack)
+    per_matrix = torch.stack([spectral_bound(matrix) for matrix in stack])
+    error = (batched - per_matrix).norm() / per_matrix.norm()
+    assert float(error) <= 1e-6, f"batched bound error {float(error):.2e}"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA card")
+def test_fused_triton_step_matches_torch_on_cuda() -> None:
+    """Two steps of the fused Triton path against the torch reference on CUDA."""
+    pytest.importorskip("triton")
+    shapes = ((32, 24), (24, 48), (20, 64))
+    torch.manual_seed(11)
+    base = [torch.randn(shape, device="cuda", dtype=torch.float32) * 0.05 for shape in shapes]
+    base.append(torch.randn(3, 64, 32, device="cuda", dtype=torch.float32) * 0.05)
+    grads = [
+        [torch.randn_like(t) * 0.01 for t in base],
+        [torch.randn_like(t) * 0.01 for t in base],
+    ]
+    ref = [nn.Parameter(t.clone()) for t in base]
+    fused = [nn.Parameter(t.clone()) for t in base]
+    ref_mom = [torch.zeros_like(t) for t in base]
+    lr, decay, mu = 0.01, 0.1, 0.95
+    for step_grads in grads:
+        for i, (param, grad) in enumerate(zip(ref, step_grads, strict=True)):
+            ref_mom[i].mul_(mu).add_(grad, alpha=1.0 - mu)
+            with torch.no_grad():
+                param.mul_(1.0 - lr * decay)
+                param.add_(colrow(polar(ref_mom[i])), alpha=-lr * param.shape[-1] ** 0.5)
+    optimizer = Muon(
+        [{"params": fused, "use_muon": True, "lr": lr, "peak_lr": lr}],
+        weight_decay=decay,
+        momentum=mu,
+    )
+    for step_grads in grads:
+        for param, grad in zip(fused, step_grads, strict=True):
+            param.grad = grad.clone()
+        optimizer.step()
+    assert optimizer._fused_plans, "CUDA path did not build a fused plan"
+    for expected, got in zip(ref, fused, strict=True):
+        error = float((got.detach() - expected.detach()).norm() / expected.detach().norm())
+        assert error <= 1e-5, f"{tuple(got.shape)}: param rel error {error:.2e}"
+    for param, ref_m in zip(fused, ref_mom, strict=True):
+        momentum = optimizer.state[param]["momentum"]
+        error = float((momentum - ref_m).norm() / ref_m.norm())
+        assert error <= 1e-5, f"{tuple(param.shape)}: momentum rel error {error:.2e}"

@@ -25,7 +25,7 @@ from dormouse_core.journal import Journal
 
 from .config import Config, ModelConfig, TrainConfig
 from .config_load import load_config
-from .config_validate import _tokenizer_size
+from .config_validate import _tokenizer_size, check_data_paths
 from .data.manifest import check_manifest
 from .model.model import DormouseModel
 from .train.checkpoint import FILENAME
@@ -40,7 +40,10 @@ ROOT = Path(__file__).resolve().parents[2]
 REFERENCE = Path("wt") / "site" / "data" / "metrics.json"
 
 #: Refuse a run that would fill the disk before its first checkpoint.
-MIN_FREE_GB = 20.0
+#: 6: one 2.6 GB checkpoint plus the 5.2 GB atomic save peak needs ~5.5 GB; the
+#: 650M v3 pretrain had 17 GB free, the MoE latent run 8.1 GB free. 12/20 blocked
+#: runs for no measured reason.
+MIN_FREE_GB = 6.0
 
 #: A comment that names one of these and does not negate it claims the mechanism.
 _NEGATED = ("off", "disabled", "without", "not ", "control", "except", "no ", "skip", "zero")
@@ -58,6 +61,26 @@ MECHANISMS: tuple[Mechanism, ...] = (
     ("scan", ("loop_scan",), lambda m, t: (bool(m.loop_scan), m.loop_scan)),
     ("moe_shared", ("moe_shared",), lambda m, t: (m.moe_shared > 0, m.moe_shared)),
     ("moe_experts", ("moe_experts",), lambda m, t: (m.moe_experts > 0, m.moe_experts)),
+    (
+        "moe_sg_top1",
+        ("moe_sg_top1",),
+        lambda m, t: (bool(m.moe_sg_top1), m.moe_sg_top1),
+    ),
+    (
+        "moe_aux_alpha",
+        ("moe_aux_alpha",),
+        lambda m, t: (m.moe_aux_alpha > 0.0, m.moe_aux_alpha),
+    ),
+    (
+        "moe_latent",
+        ("moe_latent",),
+        lambda m, t: (m.moe_latent > 0, m.moe_latent),
+    ),
+    (
+        "ffn_wide_swiglu",
+        ("ffn_wide_swiglu",),
+        lambda m, t: (bool(m.ffn_wide_swiglu), m.ffn_wide_swiglu),
+    ),
     (
         "activation_store",
         ("activation_store",),
@@ -185,6 +208,7 @@ def preflight(
 
     try:
         config = load_config(path)
+        check_data_paths(config)
     except (ValueError, LoudError) as error:
         print("\n".join(lines), file=out)
         print("refusals:", file=out)

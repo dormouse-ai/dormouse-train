@@ -684,17 +684,16 @@ def _read_checkpoint(source: Path) -> Checkpoint:
 def warm_start(model: nn.Module, state: dict[str, Any]) -> None:
     """Load a base checkpoint into a model that may carry a brand-new output head.
 
-    `head.*` (and the StepJEPA head) may be absent and keep their construction values;
-    any other missing key or unexpected key is refused, because it would train a
-    parameter from its random init or mean the checkpoint is another shape.
+    `head.*` may be absent and keep its construction values; any other missing key
+    or unexpected key is refused, because it would train a parameter from its
+    random init or mean the checkpoint is another shape.
     """
     result = model.load_state_dict(state, strict=False)
-    missing = [key for key in result.missing_keys if not key.startswith(("head.", "step_jepa."))]
+    missing = [key for key in result.missing_keys if not key.startswith("head.")]
     if missing:
         raise LoudError(
             f"warm start is missing {len(missing)} parameter(s): {', '.join(missing[:5])}",
-            "the checkpoint is for a different shape; only a new `head.*`, "
-            "`step_jepa.*` may be absent",
+            "the checkpoint is for a different shape; only a new `head.*` may be absent",
         )
     if result.unexpected_keys:
         raise LoudError(

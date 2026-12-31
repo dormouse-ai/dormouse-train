@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import Any
 
 import torch
 from dormouse_core.counters import Counters
@@ -23,31 +24,97 @@ from ..model.model import DormouseModel
 from ..model.quant import take_ste_backward
 from ..optim.eightbit import take_8bit_steps
 from .dist import GradSync
-from .gradclip import PerParamClip
+from .gradclip import _BLOCK as _GRAD_BLOCK
+from .gradclip import PerParamClip, _scale_clip_kernel, scrub_grads
 
 __all__ = ["StepResult", "train_step"]
 
 
-def _grads_finite(grads: list[torch.Tensor]) -> torch.Tensor:
-    """One bool scalar: every gradient element finite, via 0-d per-parameter flags.
+def _group_grads(grads: list[torch.Tensor]) -> list[list[torch.Tensor]]:
+    """Split gradients by (device, dtype) so foreach kernels see uniform lists."""
+    groups: dict[tuple[torch.device, torch.dtype], list[torch.Tensor]] = {}
+    for grad in grads:
+        groups.setdefault((grad.device, grad.dtype), []).append(grad)
+    return list(groups.values())
 
-    The AMP foreach check has no BFloat16 kernel (torch 2.15), so the per-parameter
-    loop stays; a future fused version must check dtype support first.
+
+def _grads_finite(grads: list[torch.Tensor]) -> torch.Tensor:
+    """One bool scalar: every gradient element finite, via foreach inf-norms.
+
+    An inf-norm (amax of absolute values) is finite iff every element is finite;
+    it never allocates a full-size bool mask and has bf16 foreach support.
     """
     if not grads:
         return torch.ones((), dtype=torch.bool, device="cpu")
-    return torch.stack([torch.isfinite(grad).all() for grad in grads]).all()
+    ok: torch.Tensor | None = None
+    for group in _group_grads(grads):
+        finite = torch.stack(torch._foreach_norm(group, float("inf"))).isfinite().all()
+        ok = finite if ok is None else ok & finite
+    assert ok is not None
+    return ok
+
+
+def _scrub_nan_to_num_(grads: list[torch.Tensor], _mask: torch.Tensor) -> None:
+    """Zero non-finite gradients in place; one Triton launch per dtype group."""
+    scrub_grads(grads, check=False)
 
 
 def _scrub(grads: list[torch.Tensor], mask: torch.Tensor) -> None:
-    """Zero non-finite gradients, then scale by the finite mask, in place.
+    """Zero non-finite gradients in place; the finite mask folds into `_clip_grads_`.
 
-    Scrub first: `0 * nan` is still nan, so the mask multiply alone would
-    let a NaN through. On a finite step both ops are identities.
+    Scrub first: `0 * nan` is still nan, so the mask factor alone would let a
+    NaN through. On a finite step the scrub is an identity.
     """
-    for grad in grads:
-        torch.nan_to_num_(grad, nan=0.0, posinf=0.0, neginf=0.0)
-        grad.mul_(mask.to(grad.dtype))
+    _scrub_nan_to_num_(grads, mask)
+
+
+def _clip_grads_(
+    grads: list[torch.Tensor],
+    clip: float,
+    mask: torch.Tensor,
+    norms: list[torch.Tensor] | None = None,
+    scale_parts: list[Any] | None = None,
+    coef_out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Global-norm clip with the finite mask folded into the coefficient (one pass).
+
+    When `coef_out` is given, the scaling is deferred: `coef_out` receives the global
+    coefficient and the grads stay raw for a consumer (the 8-bit update) that applies
+    factor and coef while reading them, skipping a full pass over every gradient.
+    """
+    if not grads:
+        return torch.tensor(0.0)
+    groups = _group_grads(grads)
+    if norms is None:
+        norms = []
+        for group in groups:
+            norms.extend(torch._foreach_norm(group, 2.0))
+    first_device = grads[0].device
+    total_norm = torch.linalg.vector_norm(
+        torch.stack([norm.to(first_device) for norm in norms]), 2.0
+    )
+    scaled_mask = mask.to(total_norm.dtype)
+    coef = torch.clamp(clip / (total_norm + 1e-6), max=1.0) * scaled_mask
+    if coef_out is not None and scale_parts is not None:
+        coef_out.copy_(coef.detach().to(torch.float32).reshape(()))
+    elif scale_parts is not None:
+        coef_1 = coef.detach().contiguous().reshape(1)
+        for is_f32, factors, (ptrs, lens, starts, total) in scale_parts:
+            _scale_clip_kernel[(total,)](
+                ptrs,
+                lens,
+                starts,
+                factors.detach().contiguous().view(-1),
+                coef_1,
+                len(factors),
+                _GRAD_BLOCK,
+                IS_F32=is_f32,
+                num_warps=4,
+            )
+    else:
+        for group in groups:
+            torch._foreach_mul_(group, coef.to(group[0].device))
+    return torch.where(scaled_mask != 0, total_norm, torch.zeros_like(total_norm))
 
 
 @dataclass(frozen=True)
@@ -170,9 +237,7 @@ def train_step(
         #: destroys the evidence and before the cap rescues a parameter; the
         #: scrub runs before the mean so one rank's NaN cannot poison it.
         assert dist is not None
-        local_ok = torch.isfinite(loss_sum) & _grads_finite(grads)
-        for grad in grads:
-            torch.nan_to_num_(grad, nan=0.0, posinf=0.0, neginf=0.0)
+        local_ok = torch.isfinite(loss_sum) & scrub_grads(grads)
         dist.sync_()
     # F1 Option A: cap FIRST, so the mask below sees a rescued step; an
     # unseeded (first-step) cap only measures.
@@ -180,11 +245,17 @@ def train_step(
         param_clip()
         if counters is not None:
             counters.count("param_clip")
+    tail = None if param_clip is None else param_clip.take_tail(grads)
+    norms: list[torch.Tensor] | None = None
+    scale_parts: list[Any] | None = None
+    scrubbed = False
     if sync_checks:
         # Bench arm only: the host decision, fed into the same device mask
         # the default path computes, so both arms record the same loss.
         finite_host = bool(torch.isfinite(loss_sum))
-        if finite_host:
+        if finite_host and tail is not None:
+            finite_host = bool(tail[0])
+        if finite_host and tail is None:
             for grad in grads:
                 if not torch.isfinite(grad).all():
                     finite_host = False
@@ -193,18 +264,29 @@ def train_step(
             (), 1.0 if finite_host else 0.0, dtype=loss_sum.dtype, device=device
         )
     elif syncing:
-        assert dist is not None and local_ok is not None
+        assert dist is not None
+        if tail is not None:
+            local_ok = torch.isfinite(loss_sum) & tail[0]
+        else:
+            assert local_ok is not None
         #: Rank-uniform decision: any rank's bad verdict zeroes the step everywhere.
         finite_mask = (local_ok & dist.sync_min_flag(local_ok)).to(loss_sum.dtype)
     else:
         # Stack only 0-d flags: a full bool mask per parameter would eat the
-        # optimizer's fp32 margin.
-        grad_ok = _grads_finite(grads) if grads else torch.ones((), dtype=torch.bool, device=device)
+        # optimizer's fp32 margin. The finite check and the scrub are one pass.
+        if tail is not None:
+            grad_ok, norms, scale_parts = tail
+        else:
+            grad_ok = (
+                scrub_grads(grads) if grads else torch.ones((), dtype=torch.bool, device=device)
+            )
         finite_mask = (torch.isfinite(loss_sum) & grad_ok).to(loss_sum.dtype)
+        scrubbed = True
     bad_steps = (finite_mask == 0.0).to(torch.int64)
 
-    _scrub(grads, finite_mask)
-    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
+    if not scrubbed:
+        _scrub(grads, finite_mask)
+    norm = _clip_grads_(grads, clip, finite_mask, norms, scale_parts)
     optimizer.step()
     tokens = int(x.numel())
     if counters is not None:

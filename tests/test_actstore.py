@@ -62,6 +62,20 @@ def test_the_checkpoint_passes_the_gradient_through_the_store() -> None:
     assert float(cosine) > 0.99
 
 
+def test_the_checkpoint_saves_four_bit_codes_not_the_bf16_tensor() -> None:
+    """The saved input is packed codes+scales, a quarter of bf16's bytes."""
+    x = torch.randn(2, 64, requires_grad=True)
+    out = actstore.fp4_checkpoint(lambda value: value * 2.0, x)
+    assert out.grad_fn is not None
+    saved = out.grad_fn.saved_tensors  # type: ignore[attr-defined]
+    packed = next(t for t in saved if t.dtype == torch.uint8)
+    scales = next(t for t in saved if t.dtype == torch.bfloat16)
+    assert packed.numel() == x.numel() // 2
+    assert scales.numel() == x.numel() // actstore.GROUP
+    saved_bytes = sum(t.numel() * t.element_size() for t in saved)
+    assert saved_bytes <= x.numel() * x.element_size() // 3
+
+
 def test_a_width_that_does_not_tile_the_group_is_refused() -> None:
     with pytest.raises(LoudError, match="not tiled by 32"):
         actstore.store_fp4(torch.randn(2, 40))

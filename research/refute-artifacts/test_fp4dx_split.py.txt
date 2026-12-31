@@ -1,0 +1,285 @@
+"""F4: forward-only capture, eager backward (RESEARCH50-fp4dx-graph).
+
+The fp4 dx backward segfaults `cuGraphLaunch` when it is captured. The split
+records only the forward, keeps the autograd graph it built alive, and
+differentiates that graph eagerly after each replay: dx is never a graph node.
+
+These tests pin:
+
+* the refusal seam: full capture still refuses dx/both; the split refuses the
+  low-bit arms on speed (exact but ~8x slower than the full capture) and still
+  refuses every forward-side arm; a device without CUDA refuses either way;
+* the split's CPU-visible contract: `set_lr` writes the group rate because the
+  optimizer step runs eagerly;
+* on the card: split and eager produce the same loss (<=1e-6 per step) and the
+  same state_dict across replays for the fp4 arm (dense backward and the fp4
+  dx/dw GEMMs), and repeated captures plus a 200-step run do not segfault. The
+  low-bit capture tests bypass the speed guard so the parity stays pinned.
+
+The refusal and rate tests run on CPU. The capture tests need the card.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+import torch
+from dormouse_core.counters import Counters
+from dormouse_core.errors import LoudError
+
+from dormouse_train.config import ModelConfig
+from dormouse_train.model.model import DormouseModel
+from dormouse_train.optim import ADAMW_BETAS
+from dormouse_train.train.graph import GraphStep, _refuse
+from dormouse_train.train.step import train_step
+
+needs_cuda = pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA graph capture needs CUDA"
+)
+
+DEVICE = torch.device("cuda")
+SMALL = ModelConfig(
+    layers=2,
+    d_model=64,
+    n_heads=4,
+    n_kv_heads=2,
+    head_dim=16,
+    d_ffn=256,
+    vocab=512,
+    seq_len=16,
+)
+BATCH = 2
+LR = 1e-3
+
+
+# ------------------------------------------------------------------ refusals
+
+
+def test_full_capture_refuses_the_fp4_dx_backward() -> None:
+    """The K10 refusal: a captured dx backward segfaults at production shapes."""
+    torch.manual_seed(1)
+    model = DormouseModel(SMALL)
+    model.config = dataclasses.replace(model.config, lowbit_backward="dx")
+    with pytest.raises(LoudError, match="lowbit_backward"):
+        _refuse(model)
+
+
+def test_split_capture_refuses_the_lowbit_arms() -> None:
+    """The low-bit arms are refused on speed, not correctness (F4b).
+
+    Measured on the card over three steps: fp4 (dense, dx, dw and both backward),
+    fp8 and int8 all match eager in loss (<=1e-6) and state_dict. The production
+    speed gate is what refuses them: 512 ms vs 61 ms median over 200 steps for
+    the full capture. The parity test below runs the arm past this guard so the
+    measurement stays pinned if the policy changes.
+    """
+    torch.manual_seed(2)
+    model = DormouseModel(SMALL)
+    for mode in ("fp4", "fp8", "int8"):
+        model.config = dataclasses.replace(model.config, lowbit_mode=mode)
+        with pytest.raises(LoudError, match="lowbit_mode"):
+            _refuse(model, split=True)
+    model.config = dataclasses.replace(model.config, lowbit_mode="off")
+    _refuse(model, split=True)
+
+
+def test_split_capture_still_refuses_forward_side_control_flow() -> None:
+    """The split captures the forward, so a forward-side refusal must survive."""
+    torch.manual_seed(3)
+    sleep = dataclasses.replace(SMALL, attn_pattern=("kda", "kda"), kda_chunk=8, sleep_chunks=2)
+    with pytest.raises(LoudError, match=r"sleep_chunks=2"):
+        _refuse(DormouseModel(sleep), split=True)
+    cascade = dataclasses.replace(SMALL, loop_passes=3, loop_depth_cascade=1)
+    with pytest.raises(LoudError, match="loop_depth_cascade"):
+        _refuse(DormouseModel(cascade), split=True)
+
+
+def test_split_capture_still_refuses_a_device_without_cuda() -> None:
+    """The split is a CUDA-graph arm too: no card is still a refusal."""
+    torch.manual_seed(4)
+    model = DormouseModel(SMALL)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=LR)
+    with pytest.raises(LoudError, match="needs a CUDA device"):
+        GraphStep(
+            model,
+            optimizer,
+            batch=BATCH,
+            seq_len=SMALL.seq_len,
+            clip=1.0,
+            device=torch.device("cpu"),
+            split_backward=True,
+        )
+
+
+def test_split_set_lr_writes_the_group_rate() -> None:
+    """The split's optimizer step is eager, so the rate goes into the group."""
+    step = GraphStep.__new__(GraphStep)
+    step.body_only = False
+    step.split_backward = True
+    step.lr_tensor = None
+    step.lr_tensors = []
+    step.optimizer = torch.optim.AdamW([torch.nn.Parameter(torch.zeros(2))], lr=0.0)
+    step.set_lr(2.5e-4)
+    assert step.optimizer.param_groups[0]["lr"] == 2.5e-4
+    step.set_lr(0.0)
+    assert step.optimizer.param_groups[0]["lr"] == 0.0
+
+
+# ------------------------------------------------------------------ the card
+
+
+def _pair(
+    seed: int, config: ModelConfig, *, tensor_lr: bool
+) -> tuple[DormouseModel, torch.optim.Optimizer]:
+    torch.manual_seed(seed)
+    model = DormouseModel(config, grad_checkpoint=True).to(DEVICE)
+    lr = torch.tensor(LR, device=DEVICE) if tensor_lr else LR
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=lr,
+        betas=ADAMW_BETAS,
+        weight_decay=0.1,
+        capturable=tensor_lr,
+    )
+    return model, optimizer
+
+
+def _batch(seed: int, config: ModelConfig) -> tuple[torch.Tensor, torch.Tensor]:
+    generator = torch.Generator().manual_seed(seed)
+    ids = torch.randint(0, config.vocab, (BATCH, config.seq_len), generator=generator)
+    return ids, (ids + 1) % config.vocab
+
+
+def _parity(config: ModelConfig, steps: int, *, tensor_lr: bool) -> Counters:
+    """Same loss, clip norm and weights for the split and the eager step."""
+    eager_model, eager_optimizer = _pair(11, config, tensor_lr=tensor_lr)
+    split_model, split_optimizer = _pair(11, config, tensor_lr=tensor_lr)
+    counters = Counters()
+    graph = GraphStep(
+        split_model,
+        split_optimizer,
+        batch=BATCH,
+        seq_len=config.seq_len,
+        clip=1.0,
+        device=DEVICE,
+        counters=counters,
+        split_backward=True,
+    )
+    x, y = _batch(12, config)
+    for _ in range(steps):
+        want = train_step(eager_model, eager_optimizer, x.to(DEVICE), y.to(DEVICE), clip=1.0)
+        got = graph.step(x, y, lr=LR)
+        assert got.tokens == want.tokens
+        assert float(got.loss) == pytest.approx(float(want.loss), abs=1e-5)
+        assert float(got.grad_norm) == pytest.approx(float(want.grad_norm), abs=1e-4)
+
+    for (name, eager), (other, simulated) in zip(
+        eager_model.named_parameters(), split_model.named_parameters(), strict=True
+    ):
+        assert other == name
+        torch.testing.assert_close(simulated, eager, atol=1e-6, rtol=1e-5)
+    return counters
+
+
+@needs_cuda
+@pytest.mark.gpu
+def test_the_split_step_matches_eager_over_replays() -> None:
+    """The retained autograd graph differentiates the replayed activations."""
+    counters = _parity(SMALL, 3, tensor_lr=False)
+    assert counters.snapshot().get("graph_replay", 0) == 3
+
+
+@needs_cuda
+@pytest.mark.gpu
+def test_the_split_step_matches_eager_with_weight_ste() -> None:
+    """The weight-STE arm (custom Functions that keep their saved tensors) matches too."""
+    _parity(dataclasses.replace(SMALL, weight_qat="ternary_native"), 2, tensor_lr=True)
+
+
+@needs_cuda
+@pytest.mark.gpu
+@pytest.mark.parametrize("backward", ["off", "dx", "both"])
+def test_the_split_step_matches_eager_for_fp4(
+    monkeypatch: pytest.MonkeyPatch, backward: str
+) -> None:
+    """The fp4 arm over three steps: loss <=1e-6 per step and an equal state_dict.
+
+    `both` is the arm that segfaulted when captured (dx inside the graph); here
+    the dx/dw GEMMs run in the eager half. The weight-derived backward operands
+    are rebuilt from the live shadow, so the second backward sees step two.
+    The `_refuse` guard is bypassed: it is a speed decision (see the refusal test).
+    """
+    monkeypatch.setattr("dormouse_train.train.graph._refuse", lambda *a, **k: None)
+    config = dataclasses.replace(
+        SMALL, lowbit_mode="fp4", lowbit_backward=backward, weight_qat="ternary_native"
+    )
+    eager_model, eager_optimizer = _pair(11, config, tensor_lr=False)
+    split_model, split_optimizer = _pair(11, config, tensor_lr=False)
+    graph = GraphStep(
+        split_model,
+        split_optimizer,
+        batch=BATCH,
+        seq_len=config.seq_len,
+        clip=1.0,
+        device=DEVICE,
+        split_backward=True,
+    )
+    x, y = _batch(12, config)
+    for step in range(3):
+        want = train_step(eager_model, eager_optimizer, x.to(DEVICE), y.to(DEVICE), clip=1.0)
+        got = graph.step(x, y, lr=LR)
+        assert got.tokens == want.tokens
+        assert abs(float(got.loss) - float(want.loss)) <= 1e-6, f"step {step}"
+    want_state = eager_model.state_dict()
+    got_state = split_model.state_dict()
+    assert want_state.keys() == got_state.keys()
+    for key, value in want_state.items():
+        torch.testing.assert_close(got_state[key], value, atol=1e-6, rtol=0)
+
+
+@needs_cuda
+@pytest.mark.gpu
+def test_twenty_captures_and_a_two_hundred_step_run_do_not_segfault(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The F4 soak: a segfault here kills the process, so reaching the end is the pass.
+
+    Twenty fresh captures (warmup + record + retained graph) each replay three
+    times, then one capture runs 200 steps: the replay/backward cycle. The fp4
+    arm with both fp4 backward GEMMs is the heaviest the split serves; the
+    `_refuse` guard is bypassed because it is a speed decision.
+    """
+    monkeypatch.setattr("dormouse_train.train.graph._refuse", lambda *a, **k: None)
+    config = dataclasses.replace(
+        SMALL, lowbit_mode="fp4", lowbit_backward="both", weight_qat="ternary_native"
+    )
+    x, y = _batch(13, config)
+    for capture in range(20):
+        model, optimizer = _pair(20 + capture, config, tensor_lr=True)
+        graph = GraphStep(
+            model,
+            optimizer,
+            batch=BATCH,
+            seq_len=config.seq_len,
+            clip=1.0,
+            device=DEVICE,
+            split_backward=True,
+        )
+        for _ in range(3):
+            assert torch.isfinite(graph.step(x, y, lr=LR).loss).all()
+        del graph, model, optimizer
+    model, optimizer = _pair(99, config, tensor_lr=True)
+    graph = GraphStep(
+        model,
+        optimizer,
+        batch=BATCH,
+        seq_len=config.seq_len,
+        clip=1.0,
+        device=DEVICE,
+        split_backward=True,
+    )
+    for step in range(200):
+        result = graph.step(x, y, lr=LR)
+        assert torch.isfinite(result.loss).all(), f"step {step}"
+    assert torch.isfinite(result.grad_norm).all()

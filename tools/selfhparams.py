@@ -37,6 +37,7 @@ from typing import Any
 import torch
 from dormouse_core.errors import LoudError
 from dormouse_core.journal import Journal
+from dormouse_train.train.spectral import SpectrumBound
 from torch import nn
 
 from dormouse_train.config import Config
@@ -46,7 +47,6 @@ from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
 from dormouse_train.model import lowbit_mm, quant
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.optim.muon import build_optimizer
-from dormouse_train.train.spectral import SpectrumBound
 
 __all__ = ["main"]
 

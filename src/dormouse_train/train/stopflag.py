@@ -12,8 +12,6 @@ from types import FrameType
 
 __all__ = ["Flag", "armed"]
 
-_REQUESTS: list[int] = []
-
 
 class Flag:
     """A one-way request to stop, set from a signal handler."""

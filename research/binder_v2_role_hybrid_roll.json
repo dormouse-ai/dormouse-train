@@ -1,0 +1,103 @@
+{
+ "task": "role",
+ "cfg": {
+  "task": "role",
+  "arm": "hybrid_roll",
+  "vocab": 65,
+  "d": 128,
+  "layers": 2,
+  "heads": 4,
+  "max_len": 48,
+  "tie_embeddings": true,
+  "mlp_hidden": 512,
+  "mlp_hidden_map": 168,
+  "binder_D": 512,
+  "conv_k": 4,
+  "local_mix": "conv",
+  "cleanup": "both",
+  "dict_size": 32,
+  "pos_bind": "roll",
+  "layer_kinds": [
+   "attn",
+   "map"
+  ]
+ },
+ "args": {
+  "task": "role",
+  "arm": "hybrid_roll",
+  "device": "cuda",
+  "steps": 10000,
+  "batch": 64,
+  "lr": 0.001,
+  "wd": 0.01,
+  "warmup": 100,
+  "seed": 0,
+  "eval_batch": 64,
+  "log_every": 1000,
+  "eval_at": [
+   1000,
+   2000,
+   4000,
+   6000,
+   8000,
+   10000
+  ],
+  "n_pairs": 4,
+  "out": "research/binder_v2_role_hybrid_roll.json"
+ },
+ "params": 408321,
+ "macs_per_token": {
+  "attn_per_layer": 198912,
+  "map_per_layer": 199168,
+  "total_layers": 398080,
+  "lm_head": 8320,
+  "total": 406400
+ },
+ "n_pairs": 4,
+ "seq_len": 13,
+ "eval": [
+  {
+   "step": 1000,
+   "acc": 1.0,
+   "acc_ood_n2x": 0.919921875,
+   "elapsed_s": 11.519730567932129,
+   "layer0_decay_mean": 0.9816626310348511
+  },
+  {
+   "step": 2000,
+   "acc": 0.99951171875,
+   "acc_ood_n2x": 0.9521484375,
+   "elapsed_s": 22.02273726463318,
+   "layer0_decay_mean": 0.9814342856407166
+  },
+  {
+   "step": 4000,
+   "acc": 1.0,
+   "acc_ood_n2x": 0.95068359375,
+   "elapsed_s": 41.63392233848572,
+   "layer0_decay_mean": 0.9805307388305664
+  },
+  {
+   "step": 6000,
+   "acc": 1.0,
+   "acc_ood_n2x": 0.9755859375,
+   "elapsed_s": 60.82996201515198,
+   "layer0_decay_mean": 0.9797293543815613
+  },
+  {
+   "step": 8000,
+   "acc": 1.0,
+   "acc_ood_n2x": 0.9833984375,
+   "elapsed_s": 80.38892698287964,
+   "layer0_decay_mean": 0.9792788624763489
+  },
+  {
+   "step": 10000,
+   "acc": 1.0,
+   "acc_ood_n2x": 0.98486328125,
+   "elapsed_s": 99.91120338439941,
+   "layer0_decay_mean": 0.9790776968002319
+  }
+ ],
+ "wall_s": 99.9113461971283
+}

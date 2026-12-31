@@ -33,17 +33,22 @@ needs_cuda = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the fused quantiser is a CUDA kernel"
 )
 
-#: The shapes the one-pass tile serves: the dw GEMM needs K on 128, the tile needs M
-#: on 16, and above K=1024 a 16-row tile stops fitting in registers.
+#: The shapes the one-pass tile serves: the tile needs M on 16 and K on 64; K above
+#: 1024 is chunked at 256 columns, and the byte-identical unfused comparison holds for
+#: the single-chunk window listed here.
 WIDTHS = (128, 256, 384, 512, 640, 768, 896, 1024)
 
 
 @pytest.fixture(autouse=True)
 def _restore() -> Iterator[None]:
     """Leave the low-bit arm off and the caches empty; each test arms what it needs."""
+    previous_min = lowbit_mm._BWD_MIN_ELEMS
+    lowbit_mm.set_min_bwd_elems(0)
     yield
+    lowbit_mm.set_min_bwd_elems(previous_min)
     lowbit_mm.set_mode("off")
     lowbit_mm.set_backward("off")
+    lowbit_mm.set_stats(False)
     fp4_bwd.clear_tpacks()
 
 
@@ -103,7 +108,7 @@ def test_both_packs_are_byte_identical_for_100_shapes() -> None:
 
 
 def test_the_quantiser_declines_outside_its_window() -> None:
-    for m, k in ((8192, 3072), (8192, 2048), (8192, 64), (8192, 96), (16, 768)):
+    for m, k in ((8192, 96), (8192, 32), (8, 768), (24, 768)):
         #: The refusal is shape arithmetic, so it must hold on a CPU-only host.
         x = torch.zeros((m, k), dtype=torch.bfloat16)
         assert fp4_bwd.quantise_pair(x) is None, f"{m}x{k}"
@@ -173,6 +178,62 @@ def test_the_backward_takes_the_quantiser_pack(monkeypatch: pytest.MonkeyPatch) 
     assert stats.get("bwd_dw_pack", 0) == 1, stats
     assert stats.get("bwd_dw_fused", 0) == 0, stats
     assert torch.equal(fused, separate), "the reused pack is not the separate pack"
+
+
+@needs_cuda
+def _t_scale_idx_valid(m: int, k: int) -> torch.Tensor:
+    """Scale slots of the column pack that exist for M (ceil tiles, valid 16-row lanes)."""
+    mb4 = (m + 63) // 64
+    cols = torch.arange(k, device="cuda")
+    base = (cols // 128) * (mb4 * 512) + (cols % 32) * 16 + ((cols % 128) // 32) * 4
+    parts = []
+    for tile in range(mb4):
+        lanes = min(4, (m - 64 * tile + 15) // 16)
+        part = torch.arange(lanes, device="cuda")
+        parts.append((base[None, :, None] + tile * 512 + part[None, None, :]).reshape(-1))
+    return torch.unique(torch.cat(parts))
+
+
+@needs_cuda
+def test_wide_k_and_ragged_m_pair_pack_matches_separate_packs() -> None:
+    """K>1024 chunked pairs and M not on 64 (zero-padded dw contraction) stay exact."""
+    torch.manual_seed(5)
+    lowbit_mm.set_mode("fp4")
+    lowbit_mm.set_backward("dw")
+    for m, k in ((128, 1280), (128, 5120), (96, 1280)):
+        x = torch.randn((m, k), device="cuda", dtype=torch.bfloat16) * 2.0
+        got = fp4_bwd.quantise_pair(x)
+        assert got is not None, f"{m}x{k}"
+        _codes, _scales, tcodes, tscales = got
+        want_tc, want_ts = fp4_bwd.quantise_transposed(x)
+        assert torch.equal(_bytes(tcodes), _bytes(want_tc)), f"dw codes {m}x{k}"
+        idx = _t_scale_idx_valid(m, k)
+        assert torch.equal(_bytes(tscales)[idx], _bytes(want_ts)[idx]), f"dw scales {m}x{k}"
+    # The zero-padded contraction must give the same product as an explicit 64-aligned
+    # tensor; the row pack now uses the same per-16-value block scales as `quantise`.
+    m, k, n = 128, 1280, 64
+    x = torch.randn((m, k), device="cuda", dtype=torch.bfloat16)
+    g = torch.randn((m, n), device="cuda", dtype=torch.bfloat16)
+    codes, scales, tcodes, tscales = fp4_bwd.quantise_pair(x)  # type: ignore[misc]
+    weight = torch.randint(0, 3, (n, k), device="cuda", dtype=torch.int8) - 1
+    packed = lowbit_mm.weight_codes(weight, "fp4")
+    scalar = torch.tensor(1.0, device="cuda", dtype=torch.float32)
+    wscale = lowbit_mm._tiled_weight_scale(scalar, scalar, n, k)
+    out = torch._scaled_mm(
+        codes, packed.t(), scale_a=scales, scale_b=wscale, out_dtype=torch.bfloat16
+    )
+    ref = x @ weight.to(torch.bfloat16).t()
+    qcodes, qscales = lowbit_mm.quantise(x, "fp4")
+    qout = torch._scaled_mm(
+        qcodes, packed.t(), scale_a=qscales, scale_b=wscale, out_dtype=torch.bfloat16
+    )
+    pair_err = float((out.float() - ref.float()).norm() / ref.float().norm())
+    quant_err = float((qout.float() - ref.float()).norm() / ref.float().norm())
+    assert pair_err <= quant_err * 1.05 + 1e-3, (pair_err, quant_err)
+    gc, gs = fp4_bwd.quantise_transposed(g)
+    dt = torch._scaled_mm(gc, tcodes.t(), scale_a=gs, scale_b=tscales, out_dtype=torch.float32)
+    want_dw = g.t().float() @ x.float()
+    assert float((dt - want_dw).norm() / want_dw.norm()) < 0.25
 
 
 @needs_cuda
@@ -308,3 +369,42 @@ def test_stash_two_slots_keyed_by_scale_ptr() -> None:
     tied.b.grad = torch.ones_like(tied.b)
     assert quant.scale_grads(tied) == 1
     assert float(tied.scale.grad) == pytest.approx(3.0)
+
+
+@needs_cuda
+def test_fused_prepare_matches_the_torch_ternary_codes_bitwise() -> None:
+    """prepare's one-pass recode is a repack: int8/bf16 codes and nibbles bit-exact."""
+    from dormouse_train.model import quant
+
+    torch.manual_seed(20261225)
+    for shape in ((64, 1280), (1280, 64), (256, 64), (17, 128), (8, 96), (1280, 1280)):
+        for scale in (1.0, 3.7, 1e-3):
+            w = (torch.randn(shape, dtype=torch.bfloat16, device="cuda") * scale).contiguous()
+            t_ref = quant.ternary_codes(w)
+            code_ref = t_ref.to(torch.bfloat16)
+            pack_ref = lowbit_mm.weight_codes(t_ref, "fp4")
+            t, code, pack = lowbit_mm._fused_prepare_slot(w)
+            where = f"{shape} scale={scale}"
+            assert torch.equal(t, t_ref), f"int8 codes at {where}"
+            assert torch.equal(code, code_ref), f"bf16 codes at {where}"
+            assert torch.equal(pack.view(torch.uint8), pack_ref.view(torch.uint8)), (
+                f"nibbles at {where}"
+            )
+
+
+@needs_cuda
+def test_3d_lowbit_output_is_not_a_function_view_and_takes_inplace_writes() -> None:
+    """The 2D scaled_mm product is reshaped outside the Function: callers may mutate it."""
+    from dormouse_train.model.quant import scale_for_rms
+
+    torch.manual_seed(3)
+    lowbit_mm.set_mode("fp4")
+    module = torch.nn.Linear(64, 128, bias=False, device="cuda")
+    module.scale = torch.nn.Parameter(scale_for_rms(module.weight.detach()))
+    shadow = module.weight.detach().clone().requires_grad_(True)
+    x = torch.randn((2, 16, 64), device="cuda", dtype=torch.bfloat16).requires_grad_(True)
+    out = lowbit_mm.ternary_linear(module, x, shadow, module.scale, slot="w")
+    assert out is not None and out.shape == (2, 16, 128)
+    out.add_(1.0)
+    out.sum().backward()
+    assert shadow.grad is not None and x.grad is not None

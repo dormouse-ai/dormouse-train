@@ -110,3 +110,32 @@ def test_the_feature_off_is_the_plain_graph(monkeypatch: pytest.MonkeyPatch) -> 
     _, full = gradient(replayed, x, y)
     for name, left in base.items():
         assert torch.equal(left, full[name]), name
+
+
+def test_attnres_block_checkpoints_store_four_bit_activations() -> None:
+    """loop_passes=1 + attnres used to ignore activation_store; now it stores fp4."""
+    torch.manual_seed(0)
+    base = DormouseModel(config(activation_store="bf16", attnres=True, loop_passes=1))
+    stored = DormouseModel(config(activation_store="fp4", attnres=True, loop_passes=1))
+    stored.load_state_dict(base.state_dict())
+    x = torch.randint(0, SMALL["vocab"], (1, 2 * SMALL["seq_len"]))
+    y = torch.randint(0, SMALL["vocab"], x.shape)
+    base.grad_checkpoint = True
+    stored.grad_checkpoint = True
+    counters = Counters()
+    base_loss = base.loss(x, y)
+    base_loss.backward()
+    assert base.fp4_store_used is False
+    fp4_loss = stored.loss(x, y, counters=counters)
+    fp4_loss.backward()
+    assert stored.fp4_store_used is True
+    assert counters.counts["fp4_act_store"] > 0
+    assert "activation_store" in counters.enabled
+    counters.check()
+    assert abs(float(fp4_loss.detach()) - float(base_loss.detach())) < 0.05
+    left = torch.cat([p.grad.detach().flatten() for p in base.parameters() if p.grad is not None])
+    right = torch.cat(
+        [p.grad.detach().flatten() for p in stored.parameters() if p.grad is not None]
+    )
+    cosine = torch.nn.functional.cosine_similarity(left, right, dim=0)
+    assert float(cosine) > 0.99

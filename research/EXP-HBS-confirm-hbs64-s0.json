@@ -1,0 +1,41 @@
+{
+ "arm": "hbs64",
+ "seed": 0,
+ "steps": 2809,
+ "tokens": 23011328,
+ "params": 1380429935,
+ "eval_batches": 64,
+ "eval_tokens": 131072,
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "heldout_bpb": 2.001081,
+ "heldout_loss": 6.366211,
+ "last_train_loss": 3.999286,
+ "wall_s": 12512.23,
+ "peak_gib": 8.751,
+ "dropped": 0,
+ "expert_hit_load_max_ratio": 1.834163390126693,
+ "expert_dead_zero_max": 0,
+ "lowbit_flops": 0,
+ "lowbit_flops_per_token": 0.0,
+ "route_stats": {
+  "load_max_ratio": 1.786432500347947,
+  "load_min_ratio": 0.9709298278776535,
+  "dead": 0
+ },
+ "config": {
+  "moe_experts": 64,
+  "moe_shared": 0,
+  "moe_expert_ffn": 768,
+  "moe_capacity": 0,
+  "moe_dispatch": "eager",
+  "moe_hbs": true,
+  "cuda_graph": false,
+  "lr": 1e-05,
+  "warmup": 0.02,
+  "schedule": "wsd",
+  "min_lr_ratio": 0.1,
+  "grad_checkpoint": true,
+  "optimizer": "adamw8bit",
+  "shadow_dtype": "bf16"
+ }
+}

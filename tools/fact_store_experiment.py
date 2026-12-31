@@ -57,10 +57,9 @@ import numpy as np
 import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
+from dormouse_train.model.coded_facts import CodedFacts
 from torch import nn
 from torch.nn import functional as F
-
-from dormouse_train.model.coded_facts import CodedFacts
 
 __all__ = ["main"]
 

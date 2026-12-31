@@ -146,13 +146,13 @@ def _e2m1_code(magnitude: torch.Tensor) -> torch.Tensor:
     """Nearest non-negative E2M1 level index, enumerated from the grid's midpoints."""
     code = torch.zeros_like(magnitude, dtype=torch.long)
     for centre in E2M1_CENTRES:
-        code += (magnitude >= centre).long()
+        code += (magnitude > centre).long()
     return code
 
 
-def _fp4_scale(row: torch.Tensor) -> float:
-    """`max(amax/6, 1e-8)` rounded to e4m3, then floored at 2^-9, as the format does."""
-    step = max(float(row.abs().max()) / 6.0, 1e-8)
+def _fp4_scale(block: torch.Tensor) -> float:
+    """`max(amax/6, 1e-8)` rounded to e4m3, then floored at 2^-9, per 16-value block."""
+    step = max(float(block.abs().max()) / 6.0, 1e-8)
     rounded = torch.tensor(step, dtype=torch.float32).to(torch.float8_e4m3fn)
     return max(float(rounded.to(torch.float32)), 0.001953125)
 
@@ -192,12 +192,16 @@ def test_nvfp4_matches_the_enumerated_e2m1_grid() -> None:
     want_sign = torch.empty(rows, width, dtype=torch.bool, device=device)
     want_value = torch.empty(rows, width, dtype=torch.float32, device=device)
     for row in range(rows):
-        row_values = x[row]
-        sf = _fp4_scale(row_values)
-        normalised = row_values / sf
-        want_index[row] = _e2m1_code(normalised.abs())
-        want_sign[row] = normalised < 0
-        want_value[row] = torch.sign(normalised) * E2M1_GRID.to(device)[want_index[row]] * sf
+        for group in range(width // 16):
+            span = slice(group * 16, (group + 1) * 16)
+            block = x[row, span]
+            sf = _fp4_scale(block)
+            normalised = block / sf
+            want_index[row, span] = _e2m1_code(normalised.abs())
+            want_sign[row, span] = normalised < 0
+            want_value[row, span] = (
+                torch.sign(normalised) * E2M1_GRID.to(device)[want_index[row, span]] * sf
+            )
 
     assert torch.equal(level_index, want_index)
     assert torch.equal(sign, want_sign)

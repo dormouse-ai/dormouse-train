@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 import torch
 from dormouse_core.counters import Counters
+from dormouse_core.errors import LoudError
 from torch.nn import functional as F
 
 from dormouse_train.config import ModelConfig, expand_pattern
@@ -166,6 +167,29 @@ def test_the_fused_path_stays_eager_on_cpu(monkeypatch: pytest.MonkeyPatch) -> N
     # No CUDA tensor, so no FLA call; the eager counters are the proof.
     assert counters.counts["kda_fwd"] == 2 * SEQ
     assert counters.counts["kda_fla"] == 0
+
+
+def test_the_kernel_gate_floor_is_the_alpha_floor_in_log_space() -> None:
+    """The FLA gate path clamps raw logits; it must land on the same alpha floor."""
+    import math
+
+    layer = kda_layer()
+    x = torch.randn(2, SEQ, D_MODEL, dtype=torch.float64)
+    work = layer._decay_work(x)
+    assert not bool(work.amax() > layer._decay_wmax)
+    assert math.isclose(
+        -math.log(layer.alpha_floor),
+        float(F.softplus(work.new_tensor(layer._decay_wmax))),
+        rel_tol=1e-9,
+        abs_tol=1e-12,
+    )
+    with torch.no_grad():
+        layer.a_bias.fill_(30.0)
+    work = layer._decay_work(x)
+    assert bool(work.amax() > layer._decay_wmax)
+    log_alpha = -F.softplus(work.clamp_max(layer._decay_wmax))
+    alpha = torch.exp(-F.softplus(work)).clamp_min(layer.alpha_floor)
+    assert torch.allclose(torch.exp(log_alpha), alpha, atol=1e-12, rtol=1e-12)
 
 
 def test_gqa_heads_share_one_state_through_the_broadcast() -> None:
@@ -671,3 +695,149 @@ def test_the_chunk_loop_does_not_select_per_chunk() -> None:
     names = _backward_nodes(out.sum() + state.sum())
     #: Only `a[..., -1, :]` outside the loop is a select; the loop contributes none.
     assert names.count("SelectBackward0") <= 1
+
+
+def test_grouped_decay_broadcasts_within_each_group() -> None:
+    """SDA group-16 form: one learned gate per group, constant over its channels."""
+    layer = kda_layer(decay_groups=2)
+    assert layer.a_up.out_features == HEADS * 2
+    assert layer.a_bias.shape == (HEADS, 2)
+    x = torch.randn(2, SEQ, D_MODEL, dtype=torch.float64)
+    work = layer._decay_work(x).reshape(2, SEQ, HEADS, 2, HEAD_DIM // 2)
+    assert torch.equal(work[..., :, 0:1].expand_as(work), work)
+    _, _, _, alpha, _ = layer._project(x)
+    grouped = alpha.reshape(2, SEQ, HEADS, 2, HEAD_DIM // 2)
+    assert torch.equal(grouped[..., :, 0:1].expand_as(grouped), grouped)
+
+
+def test_grouped_decay_chunk_matches_the_recurrent_rule() -> None:
+    layer = kda_layer(decay_groups=4)
+    x = torch.randn(2, SEQ, D_MODEL, dtype=torch.float64)
+    q, k, v, alpha, beta = layer._project(x)
+    groups = HEADS // KV_HEADS
+    k = k.repeat_interleave(groups, dim=2)
+    v = v.repeat_interleave(groups, dim=2)
+    chunked, chunk_state = layer._chunkwise(
+        q.transpose(1, 2),
+        k.transpose(1, 2),
+        v.transpose(1, 2),
+        alpha.transpose(1, 2),
+        beta.transpose(1, 2),
+    )
+    looped, loop_state = layer.recurrent(
+        q.transpose(1, 2),
+        k.transpose(1, 2),
+        v.transpose(1, 2),
+        alpha.transpose(1, 2),
+        beta.transpose(1, 2),
+    )
+    assert torch.allclose(chunked, looped, atol=1e-10, rtol=1e-10)
+    assert torch.allclose(chunk_state, loop_state, atol=1e-10, rtol=1e-10)
+
+
+def test_grouped_decay_keeps_paired_init_weights_aligned() -> None:
+    """The smaller grouped a_up must not shift the RNG stream for shared params."""
+    torch.manual_seed(3)
+    plain = kda_layer()
+    torch.manual_seed(3)
+    grouped = kda_layer(decay_groups=2)
+    for name in ("a_down", "gate", "beta", "proj"):
+        left = getattr(plain, name).weight
+        right = getattr(grouped, name).weight
+        assert torch.equal(left, right), name
+    assert torch.equal(plain.conv.weight, grouped.conv.weight)
+    assert torch.equal(plain.head_norm, grouped.head_norm)
+
+
+def test_grouped_decay_refuses_a_non_divisor() -> None:
+    with pytest.raises(LoudError):
+        kda_layer(decay_groups=3)
+
+
+def test_the_bf16_fla_path_is_default_with_an_env_escape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dormouse_train.model.kda import _bf16_fla_requested
+
+    monkeypatch.delenv("DORMOUSE_KDA_BF16", raising=False)
+    assert _bf16_fla_requested() is True
+    monkeypatch.setenv("DORMOUSE_KDA_BF16", "0")
+    assert _bf16_fla_requested() is False
+    monkeypatch.setenv("DORMOUSE_KDA_BF16", "1")
+    assert _bf16_fla_requested() is True
+
+
+def test_broadcast_log_decay_gradient_sums_each_group() -> None:
+    from dormouse_train.model.kda import _BroadcastLogDecay
+
+    raw = torch.randn(2, 5, 3, 4, dtype=torch.float64, requires_grad=True)
+    want_input = raw.detach().clone().requires_grad_(True)
+    want = (-F.softplus(want_input)).repeat_interleave(4, dim=-1)
+    got = _BroadcastLogDecay.apply(raw, 4)
+    assert torch.allclose(got, want, atol=1e-12, rtol=1e-12)
+    grad = torch.randn_like(want)
+    (got_grad,) = torch.autograd.grad(got, raw, grad)
+    (want_grad,) = torch.autograd.grad(want, want_input, grad)
+    assert torch.allclose(got_grad, want_grad, atol=1e-10, rtol=1e-10)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="RMS gate kernel needs CUDA")
+def test_rms_gate_backward_fuses_weight_gradient() -> None:
+    """The fused dx/dgate/weight backward matches the explicit bf16-rounded formula."""
+    from dormouse_train.model.kda import _RmsGate
+
+    torch.manual_seed(5)
+    device = torch.device("cuda")
+    batch, seq, heads, dim = 1, 8, 4, 64
+    out = torch.randn(
+        batch, seq, heads, dim, device=device, dtype=torch.bfloat16, requires_grad=True
+    )
+    gate = torch.randn_like(out, requires_grad=True)
+    weight = torch.randn(dim, device=device, dtype=torch.float32, requires_grad=True)
+    dy = torch.randn_like(out)
+    got = _RmsGate.apply(out, gate, weight, 1e-6)
+    got.backward(dy)
+    x = out.float()
+    g = gate.float()
+    w = weight.float()
+    d = dy.float()
+    r = 1.0 / torch.sqrt((x * x).mean(-1, keepdim=True) + 1e-6)
+    n = x * r * w
+    nb = n.bfloat16().float()
+    s = torch.sigmoid(g)
+    sb = s.bfloat16().float()
+    dn = d * sb
+    want_dg = d * nb * sb * (1.0 - sb)
+    dot = (dn * n).sum(-1, keepdim=True)
+    want_dx = r * w * dn - (r * r * x / dim) * dot
+    want_dw = (dn * x * r).sum(dim=(0, 1, 2))
+    assert torch.equal(got, (nb * sb).bfloat16())
+    assert torch.allclose(out.grad.float(), want_dx, atol=2e-2, rtol=2e-2)
+    assert torch.allclose(gate.grad.float(), want_dg, atol=2e-2, rtol=2e-2)
+    assert torch.allclose(weight.grad.float(), want_dw, atol=2e-2, rtol=2e-2)
+
+
+def test_conv_carry_matches_one_full_window() -> None:
+    """KDA `state0` + `conv0` carry across chunks equals one forward over both."""
+    torch.manual_seed(41)
+    layer = KDA(D_MODEL, HEADS, HEAD_DIM, n_kv_heads=KV_HEADS, c_lat=8, chunk=CHUNK)
+    layer.train()
+    x = torch.randn(2, SEQ * 2, D_MODEL, requires_grad=True)
+    width = layer.conv.kernel_size[0] - 1
+    full, full_state = layer.run(x)
+    first, state = layer.run(x[:, :SEQ])
+    conv = layer.project(x[:, :SEQ])[:, -width:]
+    second, carried = layer.run(x[:, SEQ:], None, state, conv)
+    got = torch.cat((first, second), dim=1)
+    assert torch.allclose(got, full, atol=1e-10, rtol=1e-10)
+    assert torch.allclose(carried, full_state, atol=1e-10, rtol=1e-10)
+    weight = torch.randn_like(full)
+    got_grads = torch.autograd.grad(
+        (got * weight).sum(), [x, *layer.parameters()], allow_unused=True
+    )
+    full_grads = torch.autograd.grad(
+        (full * weight).sum(), [x, *layer.parameters()], allow_unused=True
+    )
+    for a, b in zip(got_grads, full_grads, strict=True):
+        if a is not None and b is not None:
+            assert torch.allclose(a, b, atol=2e-4, rtol=2e-4)

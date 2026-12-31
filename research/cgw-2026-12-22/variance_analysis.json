@@ -1,0 +1,59 @@
+{
+ "arm_path": "/dev/shm/cgw_runs/variance/eval_windows.json",
+ "cgw_info": {
+  "mode": "variance",
+  "H_path": "/dev/shm/cgw_work/H_train.bin",
+  "shuffle": false,
+  "shuffle_seed": 12345,
+  "positions": 32768000,
+  "H_mean": 1.8082315609326314,
+  "H_min": 5.967350637063606e-13,
+  "H_max": 8.019712448120117,
+  "H_p50": 1.7258810997009277,
+  "H_p99": 5.018184185028076,
+  "eps": 1.0,
+  "w_mean": 1.0,
+  "w_min": 0.14709997871446726,
+  "w_max": 2.9506833540634565,
+  "row_mean_max_abs_err": 4.440892098500626e-16,
+  "zero_weight_frac": 0.0
+ },
+ "streams": {
+  "agentic": {
+   "windows": 16,
+   "tokens": 32768,
+   "baseline_bpb": 3.210864315184511,
+   "arm_bpb": 3.2969905731867475,
+   "delta_bpb": 0.08612625800223661,
+   "paired_delta_bpb": 0.08612625800223674,
+   "paired_se_bpb": 0.013990032226034782,
+   "paired_ci95": [
+    0.05870579483920856,
+    0.1135467211652649
+   ],
+   "paired_t": 6.156258728408064,
+   "windows_better": 0,
+   "baseline_nats": 6.48046875,
+   "arm_nats": 6.654296875,
+   "delta_nats": 0.173828125
+  },
+  "contract64": {
+   "windows": 64,
+   "tokens": 131072,
+   "baseline_bpb": 1.929771172764364,
+   "arm_bpb": 1.9267014659755874,
+   "delta_bpb": -0.003069706788776605,
+   "paired_delta_bpb": -0.0030697067887765278,
+   "paired_se_bpb": 0.0030540748257447824,
+   "paired_ci95": [
+    -0.0090556934472363,
+    0.0029162798696832455
+   ],
+   "paired_t": -1.0051183955612264,
+   "windows_better": 25,
+   "baseline_nats": 6.13916015625,
+   "arm_nats": 6.12939453125,
+   "delta_nats": -0.009765625
+  }
+ }
+}

@@ -50,33 +50,44 @@ COLROW_EPS = 1e-7
 
 
 def spectral_bound(x: torch.Tensor, iters: int = NS_POWER_ITERS) -> torch.Tensor:
-    """Lower bound on sigma_max(x) from a block power iteration (no device sync)."""
-    if x.ndim != 2:
+    """Lower bound on sigma_max(x) from a block power iteration (no device sync).
+
+    Batched over leading dims: a 3-D stacked-expert tensor is E matrices.
+    """
+    if x.ndim < 2:
         raise LoudError(
-            f"spectral_bound takes a matrix, got shape {tuple(x.shape)}", "one matrix at a time"
+            f"spectral_bound takes matrices, got shape {tuple(x.shape)}",
+            "one stack at a time, [..., rows, cols]",
         )
-    count = min(NS_BLOCK, x.shape[0], x.shape[1])
+    count = min(NS_BLOCK, x.shape[-2], x.shape[-1])
     if count == 0:
-        return x.new_zeros(())
-    block, _ = torch.linalg.qr(x[x.norm(dim=-1).topk(count).indices].transpose(-2, -1))
+        return x.new_zeros(x.shape[:-2])
+    norm_idx = x.norm(dim=-1).topk(count, dim=-1).indices
+    gather_idx = norm_idx.unsqueeze(-1).expand(*x.shape[:-2], count, x.shape[-1])
+    block = torch.gather(x, -2, gather_idx).transpose(-2, -1)
+    block = block / block.norm(dim=-2, keepdim=True).clamp_min(1e-30)
     for _ in range(max(iters, 1)):
-        block, _ = torch.linalg.qr(x.transpose(-2, -1) @ (x @ block))
+        block = x.transpose(-2, -1) @ (x @ block)
+        block = block / block.norm(dim=-2, keepdim=True).clamp_min(1e-30)
     projected = x @ block
-    gram = projected.transpose(-2, -1) @ projected
-    return cast(torch.Tensor, torch.linalg.eigvalsh(gram)[-1].clamp_min(0.0).sqrt())
+    return cast(torch.Tensor, projected.norm(dim=-2).max(dim=-1).values)
 
 
 def polar(x: torch.Tensor, steps: int = NS_STEPS) -> torch.Tensor:
-    """Orthogonal factor of `x` on the short side, fp32 (fp64 downcast)."""
+    """Orthogonal factor of each matrix in `x` on the short side, fp32 (fp64 downcast)."""
     if steps < 1:
         raise LoudError(f"polar ns steps={steps} runs no iteration", "5 is the recipe's")
-    if x.ndim != 2:
-        raise LoudError(f"polar takes a matrix, got shape {tuple(x.shape)}", "one matrix at a time")
+    if x.ndim < 2:
+        raise LoudError(
+            f"polar takes matrices, got shape {tuple(x.shape)}",
+            "one stack at a time, [..., rows, cols]",
+        )
     # smax < NS_EPS: the clamp undershoots and NS stops partway (pinned by test_wave1b_m6).
-    work = x.to(torch.float32) / spectral_bound(x.to(torch.float32)).clamp_min(NS_EPS)
-    transposed = work.shape[0] > work.shape[1]
+    bound = spectral_bound(x.to(torch.float32)).clamp_min(NS_EPS).unsqueeze(-1).unsqueeze(-1)
+    work = x.to(torch.float32) / bound
+    transposed = work.shape[-2] > work.shape[-1]
     if transposed:
-        work = work.transpose(-2, -1)
+        work = work.transpose(-2, -1).contiguous()
     a, b, c = NS_COEFFS
     for _ in range(steps):
         gram = work @ work.transpose(-2, -1)
@@ -85,9 +96,9 @@ def polar(x: torch.Tensor, steps: int = NS_STEPS) -> torch.Tensor:
 
 
 def colrow(x: torch.Tensor, eps: float = COLROW_EPS) -> torch.Tensor:
-    """Scale columns to unit norm, then rows, in place."""
-    x.div_(x.norm(dim=0, keepdim=True) + eps)
-    x.div_(x.norm(dim=1, keepdim=True) + eps)
+    """Scale columns to unit norm, then rows, in place (per matrix in a stack)."""
+    x.div_(x.norm(dim=-2, keepdim=True) + eps)
+    x.div_(x.norm(dim=-1, keepdim=True) + eps)
     return x
 
 
@@ -103,6 +114,19 @@ def route(name: str, param: torch.Tensor) -> str:
         f"{name} has shape {tuple(param.shape)}, which neither arm claims",
         "Muon is 2-D matrices and AdamW is vectors and tables (3-D KDA conv refused)",
     )
+
+
+def _arm(name: str, param: torch.Tensor) -> str:
+    """Builder routing: Muon owns 2-D matrices and 3-D stacked experts; rest AdamW."""
+    if name.startswith(("embed.", "head.")) or name.endswith(("embed.weight", "head.weight")):
+        return "adamw"
+    if param.ndim == 2:
+        return "muon"
+    # Stacked routed experts [E, f, in]: one 2-D matrix per expert, polar batched over E.
+    if param.ndim == 3 and "experts_list" in name:
+        return "muon"
+    # 3-D/4-D auxiliary tensors (KDA depthwise conv, AttnRes gates) and vectors go to AdamW.
+    return "adamw"
 
 
 def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = None) -> Optimizer:
@@ -130,7 +154,7 @@ def build_optimizer(model: nn.Module, config: Config, total_steps: int | None = 
     for name, param in model.named_parameters():
         if id(param) not in live:  # a frozen param owns no optimizer state
             continue
-        (muon_params if route(name, param) == "muon" else adamw_params).append(param)
+        (muon_params if _arm(name, param) == "muon" else adamw_params).append(param)
     if not muon_params:
         raise LoudError(
             "no parameter routed to Muon", "a stack of matrices needs one 2-D non-table weight"
@@ -186,6 +210,8 @@ class Muon(Optimizer):
                 "use_muon": False,
             },
         )
+        #: Per-group fused Triton plan and workspaces; rebuilt if params or state buffers change.
+        self._fused_plans: dict[int, tuple[Any, Any]] = {}
 
     @torch.no_grad()
     def step(self, closure: Any = None) -> Any:
@@ -200,19 +226,70 @@ class Muon(Optimizer):
     def _muon_step(self, group: dict[str, Any]) -> None:
         group.setdefault("weight_decay", 0.0)  # same loaded-group default as the AdamW arm
         lr, mu, decay, steps = group["lr"], group["momentum"], group["weight_decay"], group["steps"]
+        active: list[torch.Tensor] = []
         for param in group["params"]:
             if param.grad is None:
                 continue
-            if param.ndim != 2:
+            if param.ndim not in (2, 3):
                 raise LoudError(
                     f"a Muon group holds a {param.ndim}-D parameter of shape {tuple(param.shape)}",
-                    "route vectors and tables to the AdamW group",
+                    "route vectors, tables and auxiliary tensors to the AdamW group",
                 )
             state = self.state[param]
             if "momentum" not in state:
                 state["momentum"] = torch.zeros_like(param)
-            buffer = state["momentum"]
+            active.append(param)
+        if not active:
+            return
+        if self._fused_step(group, active, lr=lr, mu=mu, decay=decay, steps=steps):
+            return
+        for param in active:
+            assert param.grad is not None
+            buffer = self.state[param]["momentum"]
             buffer.mul_(mu).add_(param.grad, alpha=1.0 - mu)
             if decay:
                 param.mul_(1.0 - lr * decay)
-            param.add_(colrow(polar(buffer, steps=steps)), alpha=-lr * param.shape[1] ** 0.5)
+            param.add_(colrow(polar(buffer, steps=steps)), alpha=-lr * param.shape[-1] ** 0.5)
+
+    def _fused_step(
+        self,
+        group: dict[str, Any],
+        active: list[torch.Tensor],
+        *,
+        lr: float,
+        mu: float,
+        decay: float,
+        steps: int,
+    ) -> bool:
+        """Run the fused Triton path when the group is fp32 contiguous CUDA; else False."""
+        if not torch.cuda.is_available():
+            return False
+        device = active[0].device
+        if device.type != "cuda" or any(param.device != device for param in active):
+            return False
+        try:
+            from . import muon_triton
+        except ImportError:
+            return False
+        momenta = {id(param): self.state[param]["momentum"] for param in active}
+        key = tuple((id(param), id(momenta[id(param)])) for param in active)
+        gid = id(group)
+        cached = self._fused_plans.get(gid)
+        if cached is not None and cached[0] == key:
+            plan = cached[1]
+        else:
+            plan = muon_triton.build_plan(active, momenta, device)
+            self._fused_plans[gid] = (key, plan)
+        if plan is None:
+            return False
+        muon_triton.run(
+            plan,
+            lr=lr,
+            momentum=mu,
+            decay=decay,
+            steps=steps,
+            ns_coeffs=NS_COEFFS,
+            bound_eps=NS_EPS,
+            colrow_eps=COLROW_EPS,
+        )
+        return True

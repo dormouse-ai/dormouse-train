@@ -23,12 +23,12 @@ import torch
 from dormouse_core.counters import Counters
 from dormouse_core.errors import LoudError
 
-from ..model import fused, hbit, lowbit_mm, quant
+from ..model import fused, hbit, lowbit_mm, moe, quant
 from ..model.kda import KDA
 from ..model.model import DormouseModel
 from ..optim.eightbit import AdamW8Bit, take_8bit_steps
-from .gradclip import PerParamClip
-from .step import StepResult
+from .gradclip import PerParamClip, scrub_grads
+from .step import StepResult, _clip_grads_
 
 __all__ = ["GraphStep"]
 
@@ -129,17 +129,7 @@ def _refuse(model: DormouseModel, *, distributed: bool = False) -> None:
             "disable cuda_graph or launch single-rank",
         )
     config = model.config
-    if config.lowbit_backward in ("dx", "both"):
-        raise LoudError(
-            f"cuda_graph cannot capture lowbit_backward={config.lowbit_backward!r}: the fp4 "
-            "dx backward segfaults cuGraphLaunch on replay at production shapes (12 layers, "
-            ">=3584 tokens/step, grad checkpointing on); dw-only and dense backward capture "
-            "clean. The crash moves with pool layout changes and no kernel fault reproduces "
-            "under compute-sanitizer, so it is refused rather than captured",
-            "set lowbit_backward='dw' or 'off' with cuda_graph, or run dx/both eager "
-            "(cuda_graph=false)",
-        )
-    if config.weight_qat not in ("none", "ternary_native", "int4_native"):
+    if config.weight_qat not in ("none", "ternary_native", "int4_native", "nvfp4"):
         raise LoudError(
             f"cuda_graph cannot report weight_qat={config.weight_qat!r}",
             "only the shadow arms know their per-replay backward count by construction",
@@ -239,6 +229,14 @@ class GraphStep:
         self.batch = batch
         self.seq_len = seq_len
         self.tokens = batch * seq_len
+        self._defer_clip = bool(
+            body_only
+            and param_clip is not None
+            and isinstance(optimizer, AdamW8Bit)
+            and optimizer.mode == "triton"
+        )
+        self._clip_groups: list[tuple[torch.dtype, torch.Tensor, list[torch.Tensor]]] | None = None
+        self._clip_coef = torch.zeros((), dtype=torch.float32, device=device)
         if not body_only:
             self.lr_tensor = lr
             self.lr_tensors = [group["lr"] for group in optimizer.param_groups]
@@ -308,31 +306,51 @@ class GraphStep:
 
     def _body(self) -> None:  # pragma: no cover - runs inside a capture or a replay
         """The eager step's arithmetic, with no host read: what the graph records."""
-        self.optimizer.zero_grad(set_to_none=not self.body_only)
+        if self.body_only and isinstance(self.optimizer, AdamW8Bit):
+            self.optimizer.zero_grad(set_to_none=False, skip_overwrite=True)
+        else:
+            self.optimizer.zero_grad(set_to_none=not self.body_only)
         loss = self._forward()
         with quant.deferred_scale():
             loss.backward()  # type: ignore[no-untyped-call]
             self.scales_per_replay = quant.scale_grads(self.model)
+        grads = [p.grad for p in self.model.parameters() if p.grad is not None]
         # F1 Option A (same order as the eager step): cap FIRST, so a seeded
         # cap rescues an inf gradient per-parameter before the mask is decided.
         if self.param_clip is not None:
             self.param_clip()
+        tail = None if self.param_clip is None else self.param_clip.take_tail(grads)
+        norms = None
+        scale_parts = None
+        if tail is not None:
+            grad_ok, norms, scale_parts = tail
+        else:
+            grad_ok = (
+                scrub_grads(grads)
+                if grads
+                else torch.ones((), dtype=torch.bool, device=loss.device)
+            )
         # F2 unified bad definition: loss non-finite OR any (post-cap)
         # gradient non-finite -- the same producer contract as the eager
         # arm's bad_steps. Decided BEFORE the scrub (nan_to_num_ would hide
         # a bad batch), kept on device; boundary_values reports the delta.
-        grads = [p.grad for p in self.model.parameters() if p.grad is not None]
-        finite_bool = torch.isfinite(loss)
-        for grad in grads:
-            finite_bool = finite_bool & torch.isfinite(grad).all()
+        finite_bool = torch.isfinite(loss) & grad_ok
+        # The fused tail scrubbed in place (nan_to_num_ semantics on the device).
         bad = (~finite_bool).to(torch.int64)
         self._bad.copy_(bad)
         self._nan_steps.add_(bad)
         finite = finite_bool.to(loss.dtype)
-        for grad in grads:
-            torch.nan_to_num_(grad, nan=0.0, posinf=0.0, neginf=0.0)
-            grad.mul_(finite)
-        norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.clip)
+        defer = self.body_only and self._defer_clip
+        norm = _clip_grads_(
+            grads,
+            self.clip,
+            finite,
+            norms,
+            scale_parts,
+            coef_out=self._clip_coef if defer else None,
+        )
+        if defer and self.param_clip is not None and scale_parts is not None:
+            self._clip_groups = self.param_clip._tail_groups
         self.loss.copy_(loss.detach())
         self.norm.copy_(norm.detach())
         if not self.body_only:
@@ -357,33 +375,39 @@ class GraphStep:
         # Body-only does not cache codes: one bf16 copy of the ternary body
         # would not fit beside the 8-bit state on the production card.
         set_code_cache(not self.body_only)
-        stream = torch.cuda.Stream(device=self.device)  # type: ignore[no-untyped-call]
-        stream.wait_stream(torch.cuda.current_stream(self.device))
-        with torch.cuda.stream(stream):
-            for _ in range(WARMUP):
+        #: Direct expert overwrite is on for the warmups too: skip_overwrite in
+        #: zero_grad and the captured backward check the same flag.
+        moe.set_direct_grad(True)
+        try:
+            stream = torch.cuda.Stream(device=self.device)  # type: ignore[no-untyped-call]
+            stream.wait_stream(torch.cuda.current_stream(self.device))
+            with torch.cuda.stream(stream):
+                for _ in range(WARMUP):
+                    self._body()
+            torch.cuda.current_stream(self.device).wait_stream(stream)
+            torch.cuda.synchronize(self.device)
+            take_ste_backward()  # reset: the warmups above ran the same body
+            hbit.take_rotations()  # same reset: warmup rotations are phantom
+            lowbit_mm.set_stats(lowbit_mm.enabled())
+            if self.body_only:
+                assert isinstance(self.optimizer, AdamW8Bit)
+                self.optimizer.materialize()
+            torch.cuda.empty_cache()
+            #: The eager warmups rebind every buffer a module assigns inside its
+            #: forward (KDA's `_alpha_floor_hit/_seen = ... | hit`), so the capture
+            #: reads the identities live NOW. After capture the module points at the
+            #: graph's own output and drops these; their blocks return to the
+            #: allocator, and `empty_cache` below can unmap a fully free segment while
+            #: the exec still reads it (measured: an illegal address on replay, the
+            #: read faulting in the KDA flag kernel). At 600M the same fault came
+            #: from small tensors in module dict/list caches that `buffers()`
+            #: misses, so hold every reachable small tensor (see
+            #: `_reachable_cuda_tensors`) until this GraphStep dies.
+            pinned = _reachable_cuda_tensors(self.model)
+            with torch.cuda.graph(self.graph):
                 self._body()
-        torch.cuda.current_stream(self.device).wait_stream(stream)
-        torch.cuda.synchronize(self.device)
-        take_ste_backward()  # reset: the warmups above ran the same body
-        hbit.take_rotations()  # same reset: warmup rotations are phantom
-        lowbit_mm.set_stats(lowbit_mm.enabled())
-        if self.body_only:
-            assert isinstance(self.optimizer, AdamW8Bit)
-            self.optimizer.materialize()
-        torch.cuda.empty_cache()
-        #: The eager warmups rebind every buffer a module assigns inside its
-        #: forward (KDA's `_alpha_floor_hit/_seen = ... | hit`), so the capture
-        #: reads the identities live NOW. After capture the module points at the
-        #: graph's own output and drops these; their blocks return to the
-        #: allocator, and `empty_cache` below can unmap a fully free segment while
-        #: the exec still reads it (measured: an illegal address on replay, the
-        #: read faulting in the KDA flag kernel). At 600M the same fault came
-        #: from small tensors in module dict/list caches that `buffers()`
-        #: misses, so hold every reachable small tensor (see
-        #: `_reachable_cuda_tensors`) until this GraphStep dies.
-        pinned = _reachable_cuda_tensors(self.model)
-        with torch.cuda.graph(self.graph):
-            self._body()
+        finally:
+            moe.set_direct_grad(False)
         self._pinned = pinned
         self.ste_per_replay = take_ste_backward()
         # Rotations are a Python-side counter, like ste: measured once here
@@ -519,7 +543,14 @@ class GraphStep:
         self.host_y.copy_(y)
         self.graph.replay()
         if self.body_only:
-            self.optimizer.step()
+            if self._defer_clip and self._clip_groups is not None:
+                self.optimizer._grad_scale = (self._clip_groups, self._clip_coef)  # type: ignore[attr-defined]
+                try:
+                    self.optimizer.step()
+                finally:
+                    self.optimizer._grad_scale = None  # type: ignore[attr-defined]
+            else:
+                self.optimizer.step()
         if self.counters is not None:
             self._report_replay(self.counters)
         return StepResult(

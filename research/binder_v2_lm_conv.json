@@ -1,0 +1,83 @@
+{
+ "task": "lm",
+ "cfg": {
+  "task": "lm",
+  "arm": "conv",
+  "vocab": 256,
+  "d": 512,
+  "layers": 4,
+  "heads": 8,
+  "max_len": 256,
+  "tie_embeddings": true,
+  "mlp_hidden": 3584,
+  "binder_D": 1024,
+  "conv_k": 4,
+  "local_mix": "conv",
+  "cleanup": "both",
+  "dict_size": 64,
+  "pos_bind": "none",
+  "layer_kinds": [
+   "attn",
+   "attn",
+   "attn",
+   "attn"
+  ]
+ },
+ "args": {
+  "task": "lm",
+  "arm": "conv",
+  "device": "cuda",
+  "steps": 3000,
+  "batch": 32,
+  "lr": 0.0003,
+  "wd": 0.01,
+  "warmup": 100,
+  "seed": 0,
+  "eval_batch": 64,
+  "log_every": 500,
+  "eval_at": [
+   1000,
+   2000,
+   3000
+  ],
+  "n_pairs": 4,
+  "out": "research/binder_v2_lm_conv.json"
+ },
+ "params": 19149312,
+ "macs_per_token": {
+  "attn_per_layer": 4852224,
+  "total_layers": 19408896,
+  "lm_head": 131072,
+  "total": 19539968
+ },
+ "eval": [
+  {
+   "heldout_bytes": 601856,
+   "windows": 2351,
+   "ce_nats": 1.771999987071243,
+   "bpb": 2.5564555938029896,
+   "ppl": 5.882606741589016,
+   "step": 1000,
+   "elapsed_s": 76.05424571037292
+  },
+  {
+   "heldout_bytes": 601856,
+   "windows": 2351,
+   "ce_nats": 1.4933444258001498,
+   "bpb": 2.1544405974410528,
+   "ppl": 4.451959898286873,
+   "step": 2000,
+   "elapsed_s": 151.29694414138794
+  },
+  {
+   "heldout_bytes": 601856,
+   "windows": 2351,
+   "ce_nats": 1.4085989546035513,
+   "bpb": 2.032178726407922,
+   "ppl": 4.090220802764675,
+   "step": 3000,
+   "elapsed_s": 227.21564865112305
+  }
+ ],
+ "wall_s": 227.21570873260498
+}

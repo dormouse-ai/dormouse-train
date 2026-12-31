@@ -1,0 +1,118 @@
+{
+ "arm": "dense",
+ "seed": 0,
+ "seq": 8192,
+ "steps": 2000,
+ "tokens": 16384000,
+ "top_k": 16,
+ "kl_coeff": 0.1,
+ "msa2_layers": [],
+ "params_total": 202553777,
+ "params_blocks": 198259761,
+ "flops": {
+  "gqa_proj": 2752512.0,
+  "gqa_attn": 25165824.0,
+  "gqa_total": 27918336.0,
+  "msa_proj": 3342336.0,
+  "msa_main": 2752512.0,
+  "msa_index": 2097152.0,
+  "msa_total": 8192000.0
+ },
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 16,
+ "final_eval_tokens": 131072,
+ "final_loss": 7.047334,
+ "final_bpb": 2.215178,
+ "evals_16": [
+  {
+   "step": 499,
+   "bpb": 2.567512,
+   "loss": 8.168245
+  },
+  {
+   "step": 999,
+   "bpb": 2.387686,
+   "loss": 7.596149
+  },
+  {
+   "step": 1499,
+   "bpb": 2.84798,
+   "loss": 9.060522
+  },
+  {
+   "step": 1999,
+   "bpb": 2.215178,
+   "loss": 7.047334
+  }
+ ],
+ "niah": {
+  "seq_len": 8192,
+  "trials": 20,
+  "exact": 0,
+  "accuracy": 0.0,
+  "mean_nll": 9.6768,
+  "mean_rank": 4210.8,
+  "depths": [
+   0.1,
+   0.3,
+   0.5,
+   0.75,
+   0.9
+  ],
+  "sample": [
+   {
+    "depth": 0.1,
+    "word": "cons",
+    "ok": false,
+    "rank": 1994,
+    "logprob": -9.4614
+   },
+   {
+    "depth": 0.1,
+    "word": "need",
+    "ok": false,
+    "rank": 5074,
+    "logprob": -11.0593
+   },
+   {
+    "depth": 0.1,
+    "word": "should",
+    "ok": false,
+    "rank": 371,
+    "logprob": -7.9716
+   },
+   {
+    "depth": 0.1,
+    "word": "high",
+    "ok": false,
+    "rank": 365,
+    "logprob": -7.9156
+   },
+   {
+    "depth": 0.3,
+    "word": "only",
+    "ok": false,
+    "rank": 13,
+    "logprob": -5.4442
+   },
+   {
+    "depth": 0.3,
+    "word": "develop",
+    "ok": false,
+    "rank": 5131,
+    "logprob": -10.7344
+   }
+  ]
+ },
+ "median_step_s_last200": 0.1112,
+ "mean_step_s_last200": 0.1114,
+ "wall_s": 241.31,
+ "peak_gib": 2.183,
+ "cuda_graph": true,
+ "grad_checkpoint": true,
+ "counter_msa2_last_eval": null,
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

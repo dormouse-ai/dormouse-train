@@ -1,0 +1,58 @@
+{
+ "label": "p8_rest_gpu",
+ "checkpoint": "runs/sft_posttrain_fix3/ckpt.pt",
+ "config": "configs/sft_posttrain_fix3.toml",
+ "split": "heldout",
+ "tasks": 29,
+ "samples": 8,
+ "temperature": 0.8,
+ "max_steps": 8,
+ "episodes": 232,
+ "resolved": 45,
+ "pass_at_1": 0.1939655172413793,
+ "families": {
+  "create": {
+   "episodes": 16,
+   "resolved": 8,
+   "tasks": 2,
+   "tasks_resolved_any": 1
+  },
+  "csv": {
+   "episodes": 8,
+   "resolved": 5,
+   "tasks": 1,
+   "tasks_resolved_any": 1
+  },
+  "fix_test": {
+   "episodes": 16,
+   "resolved": 0,
+   "tasks": 2,
+   "tasks_resolved_any": 0
+  },
+  "regex": {
+   "episodes": 24,
+   "resolved": 8,
+   "tasks": 3,
+   "tasks_resolved_any": 1
+  },
+  "rename": {
+   "episodes": 40,
+   "resolved": 24,
+   "tasks": 5,
+   "tasks_resolved_any": 4
+  },
+  "shell": {
+   "episodes": 120,
+   "resolved": 0,
+   "tasks": 15,
+   "tasks_resolved_any": 0
+  },
+  "sort": {
+   "episodes": 8,
+   "resolved": 0,
+   "tasks": 1,
+   "tasks_resolved_any": 0
+  }
+ },
+ "seconds": 682.3
+}

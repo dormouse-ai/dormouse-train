@@ -1,0 +1,28 @@
+{
+  "shape": {
+    "batch": 4,
+    "seq": 2048
+  },
+  "results": [
+    {
+      "groups": 0,
+      "decay_groups": 0,
+      "eager_ms": 18.867,
+      "graph_ms": 17.106,
+      "reps": 30,
+      "params": 3737437,
+      "speedup_eager": 1.0,
+      "speedup_graph": 1.0
+    },
+    {
+      "groups": 4,
+      "decay_groups": 4,
+      "eager_ms": 14.302,
+      "graph_ms": 12.375,
+      "reps": 30,
+      "params": 3659437,
+      "speedup_eager": 1.319,
+      "speedup_graph": 1.382
+    }
+  ]
+}

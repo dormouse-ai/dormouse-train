@@ -26,8 +26,11 @@ SMALL = ModelConfig(
 )
 
 
-def test_a_pretrain_config_reads_the_token_bin() -> None:
+def test_a_pretrain_config_reads_the_token_bin(tmp_path: Path) -> None:
     config = load_config(Path("configs/train_100m_loop2.toml"))
+    heldout = tmp_path / "heldout.bin"
+    heldout.write_bytes(b"\0" * 16)
+    object.__setattr__(config.data, "heldout", heldout)
     assert type(cli.heldout_loader(config)).__name__ == "TokenBin"
 
 

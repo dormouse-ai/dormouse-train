@@ -20,14 +20,14 @@ from pathlib import Path
 from typing import Any
 
 import torch
+from dormouse_sandbox.hybrid_ffn import HybridFFN, gate_stats
+from dormouse_sandbox.memory_ffn import MemoryFFN, usage_stats
 
 from dormouse_train.config_load import load_config
 from dormouse_train.data.bin import TokenBin
 from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token
 from dormouse_train.model.bits import buckets_of, file_size_mb
 from dormouse_train.model.block import Block
-from dormouse_train.model.hybrid_ffn import HybridFFN, gate_stats
-from dormouse_train.model.memory_ffn import MemoryFFN, usage_stats
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.model.moe import MoEFFN
 from dormouse_train.optim import build_optimizer

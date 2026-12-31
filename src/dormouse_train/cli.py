@@ -12,6 +12,7 @@ from dormouse_core.errors import LoudError
 
 from dormouse_train.config import Config
 from dormouse_train.config_load import load_config
+from dormouse_train.config_validate import check_data_paths
 
 __all__ = ["main"]
 
@@ -212,6 +213,8 @@ def _dispatch(args: argparse.Namespace) -> int:
 
         return preflight(args.config, yes=args.yes, allow_dirty=args.allow_dirty)
     config = load_config(args.config)
+    if args.command in ("smoke", "train", "eval"):
+        check_data_paths(config)
     if args.command == "plan":
         print(json.dumps(dataclasses.asdict(config), default=str, indent=2))
         return 0

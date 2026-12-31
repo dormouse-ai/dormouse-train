@@ -221,11 +221,12 @@ def test_set_lr_fills_every_group_tensor() -> None:
 # ---------------------------------------------------------------- F8 body_only
 
 
-def test_body_only_refuses_a_tensor_lr_at_load() -> None:
-    """F8: tensor lr + body_only would sync in the eager 8-bit step; refuse early."""
+def test_body_only_folds_a_scalar_tensor_lr_once_at_load() -> None:
+    """F8: a resumed scalar tensor lr folds to float before capture, so replay stays sync-free."""
     model = _model()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=torch.tensor(1e-3), capturable=True)
-    with pytest.raises(LoudError, match="body_only needs a Python-float"):
+    params = list(model.parameters())
+    optimizer = AdamW8Bit([{"params": params, "lr": torch.tensor(1e-3)}])
+    with pytest.raises(LoudError, match="needs a CUDA device"):
         GraphStep(
             model,
             optimizer,
@@ -235,6 +236,8 @@ def test_body_only_refuses_a_tensor_lr_at_load() -> None:
             device=torch.device("cpu"),
             body_only=True,
         )
+    assert isinstance(optimizer.param_groups[0]["lr"], float)
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(1e-3)
 
 
 def test_body_only_refuses_a_non_8bit_optimizer_at_load() -> None:
@@ -253,18 +256,18 @@ def test_body_only_refuses_a_non_8bit_optimizer_at_load() -> None:
         )
 
 
-def test_body_only_refuses_a_tensor_lr_in_any_group() -> None:
-    """F8 microfix: the float-lr refusal scans every group, not just group 0."""
+def test_body_only_refuses_a_non_scalar_tensor_lr_in_any_group() -> None:
+    """F8: a non-scalar tensor lr has no float reading and is refused in any group."""
     model = _model()
     params = list(model.parameters())
     for first, second in [
-        (1e-3, torch.tensor(1e-3)),
-        (torch.tensor(1e-3), 1e-3),
+        (1e-3, torch.tensor([1e-3, 2e-3])),
+        (torch.tensor([1e-3, 2e-3]), 1e-3),
     ]:
         optimizer = AdamW8Bit(
             [{"params": params[:1], "lr": first}, {"params": params[1:], "lr": second}]
         )
-        with pytest.raises(LoudError, match="body_only needs a Python-float"):
+        with pytest.raises(LoudError, match="body_only needs a scalar learning rate"):
             GraphStep(
                 model,
                 optimizer,
@@ -274,6 +277,25 @@ def test_body_only_refuses_a_tensor_lr_in_any_group() -> None:
                 device=torch.device("cpu"),
                 body_only=True,
             )
+    # Scalar tensor lr folds in every group and stops at the CPU device check.
+    for first, second in [
+        (1e-3, torch.tensor(2e-3)),
+        (torch.tensor(1e-3), 2e-3),
+    ]:
+        optimizer = AdamW8Bit(
+            [{"params": params[:1], "lr": first}, {"params": params[1:], "lr": second}]
+        )
+        with pytest.raises(LoudError, match="needs a CUDA device"):
+            GraphStep(
+                model,
+                optimizer,
+                batch=1,
+                seq_len=SMALL.seq_len,
+                clip=1.0,
+                device=torch.device("cpu"),
+                body_only=True,
+            )
+        assert all(isinstance(group["lr"], float) for group in optimizer.param_groups)
     # All-float passes both body_only refusals and stops at the CPU device check.
     optimizer = AdamW8Bit([{"params": params[:1], "lr": 1e-3}, {"params": params[1:], "lr": 2e-3}])
     with pytest.raises(LoudError, match="needs a CUDA device"):

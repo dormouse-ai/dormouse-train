@@ -1,0 +1,198 @@
+{
+  "config": "/home/sehaxe/dormouse2/train/configs/pretrain_v3_650m.toml",
+  "kind": "recompute_probe",
+  "measured_steps": 1,
+  "runs": [
+    {
+      "build_s": 6.62,
+      "config": "/home/sehaxe/dormouse2/train/configs/pretrain_v3_650m.toml",
+      "elapsed_s": 13.33,
+      "gpu": "NVIDIA GeForce RTX 5070 Ti",
+      "gpu_total_gib": 15.527,
+      "grad_checkpoint": false,
+      "kind": "recompute_probe",
+      "memory": {
+        "after_build": {
+          "allocated_gib": 1.269,
+          "free_gib": 10.619,
+          "peak_allocated_gib": 2.553,
+          "peak_reserved_gib": 2.584,
+          "reserved_gib": 2.584
+        },
+        "after_warmup": {
+          "allocated_gib": 5.869,
+          "free_gib": 3.805,
+          "peak_allocated_gib": 9.137,
+          "peak_reserved_gib": 9.295,
+          "reserved_gib": 9.295
+        },
+        "steady_peak": {
+          "allocated_gib": 5.942,
+          "free_gib": 0.99,
+          "peak_allocated_gib": 11.642,
+          "peak_reserved_gib": 12.078,
+          "reserved_gib": 12.078
+        }
+      },
+      "model_seq_len": 2048,
+      "pack_docs": 1,
+      "seq_len": 2048,
+      "stage": "done",
+      "status": "ok",
+      "steps_requested": 1,
+      "timing_ms": {
+        "phases_median_ms": {
+          "backward": 130.321,
+          "clip_norm": 5.116,
+          "finite": 2.279,
+          "forward": 84.91,
+          "optimizer": 9.267,
+          "param_clip": 21.688,
+          "prepare": 41.513,
+          "scale_grads": 3.173,
+          "scrub": 4.15,
+          "total": 304.313,
+          "zero_grad": 1.895
+        },
+        "step_wall_ms": [
+          304.352
+        ]
+      },
+      "tokens": 2048,
+      "torch": "2.15.0+cu132",
+      "warmup": 1
+    },
+    {
+      "build_s": 6.64,
+      "config": "/home/sehaxe/dormouse2/train/configs/pretrain_v3_650m.toml",
+      "elapsed_s": 15.86,
+      "gpu": "NVIDIA GeForce RTX 5070 Ti",
+      "gpu_total_gib": 15.527,
+      "grad_checkpoint": false,
+      "kind": "recompute_probe",
+      "memory": {
+        "after_build": {
+          "allocated_gib": 1.269,
+          "free_gib": 11.125,
+          "peak_allocated_gib": 2.553,
+          "peak_reserved_gib": 2.584,
+          "reserved_gib": 2.584
+        },
+        "at_oom": {
+          "allocated_gib": 13.421,
+          "free_gib": 0.103,
+          "peak_allocated_gib": 13.43,
+          "peak_reserved_gib": 13.52,
+          "reserved_gib": 13.52
+        }
+      },
+      "model_seq_len": 2048,
+      "oom_message": "CUDA out of memory. Tried to allocate 40.00 MiB. GPU 0 has a total capacity of 15.53 GiB of which 105.62 MiB is free. Process 3862 has 6.28 MiB memory in use. Process 171254 has 155.75 MiB memory in use. Process 171420 has 48.41 MiB memory in use. Process 1027739 has 528.42 MiB memory in use. Including non-PyTorch memory, this process has 13.86 GiB memory in use. Of the allocated memory 13.42 GiB is allocated by PyTorch, and 100.91 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation. See documentation for Memory Management (https://docs.pytorch.org/docs/stable/notes/cuda.ht",
+      "pack_docs": 2,
+      "seq_len": 4096,
+      "stage": "warmup[0]",
+      "status": "oom",
+      "steps_requested": 1,
+      "timing_ms": {},
+      "tokens": 4096,
+      "torch": "2.15.0+cu132",
+      "warmup": 1
+    },
+    {
+      "build_s": 6.776,
+      "config": "/home/sehaxe/dormouse2/train/configs/pretrain_v3_650m.toml",
+      "elapsed_s": 13.1,
+      "gpu": "NVIDIA GeForce RTX 5070 Ti",
+      "gpu_total_gib": 15.527,
+      "grad_checkpoint": false,
+      "kind": "recompute_probe",
+      "memory": {
+        "after_build": {
+          "allocated_gib": 1.269,
+          "free_gib": 11.094,
+          "peak_allocated_gib": 2.553,
+          "peak_reserved_gib": 2.584,
+          "reserved_gib": 2.584
+        },
+        "at_oom": {
+          "allocated_gib": 13.305,
+          "free_gib": 0.093,
+          "peak_allocated_gib": 13.347,
+          "peak_reserved_gib": 13.416,
+          "reserved_gib": 13.357
+        }
+      },
+      "model_seq_len": 2048,
+      "oom_message": "CUDA out of memory. Tried to allocate 120.00 MiB. GPU 0 has a total capacity of 15.53 GiB of which 94.94 MiB is free. Process 3862 has 6.28 MiB memory in use. Process 171254 has 155.75 MiB memory in use. Process 171420 has 48.41 MiB memory in use. Process 1027739 has 528.42 MiB memory in use. Including non-PyTorch memory, this process has 13.70 GiB memory in use. Process 1555739 has 154.11 MiB memory in use. Of the allocated memory 13.31 GiB is allocated by PyTorch, and 53.28 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation. See documentation for Memory Management (https",
+      "pack_docs": 4,
+      "seq_len": 8192,
+      "stage": "warmup[0]",
+      "status": "oom",
+      "steps_requested": 1,
+      "timing_ms": {},
+      "tokens": 8192,
+      "torch": "2.15.0+cu132",
+      "warmup": 1
+    },
+    {
+      "build_s": 6.456,
+      "config": "/home/sehaxe/dormouse2/train/configs/pretrain_v3_650m.toml",
+      "elapsed_s": 14.44,
+      "gpu": "NVIDIA GeForce RTX 5070 Ti",
+      "gpu_total_gib": 15.527,
+      "grad_checkpoint": true,
+      "kind": "recompute_probe",
+      "memory": {
+        "after_build": {
+          "allocated_gib": 1.269,
+          "free_gib": 10.886,
+          "peak_allocated_gib": 2.553,
+          "peak_reserved_gib": 2.584,
+          "reserved_gib": 2.584
+        },
+        "after_warmup": {
+          "allocated_gib": 5.889,
+          "free_gib": 6.965,
+          "peak_allocated_gib": 6.337,
+          "peak_reserved_gib": 6.613,
+          "reserved_gib": 6.613
+        },
+        "steady_peak": {
+          "allocated_gib": 5.927,
+          "free_gib": 4.278,
+          "peak_allocated_gib": 8.671,
+          "peak_reserved_gib": 9.301,
+          "reserved_gib": 9.301
+        }
+      },
+      "model_seq_len": 2048,
+      "pack_docs": 4,
+      "seq_len": 8192,
+      "stage": "done",
+      "status": "ok",
+      "steps_requested": 1,
+      "timing_ms": {
+        "phases_median_ms": {
+          "backward": 638.855,
+          "clip_norm": 4.984,
+          "finite": 2.486,
+          "forward": 156.568,
+          "optimizer": 10.122,
+          "param_clip": 22.807,
+          "prepare": 39.948,
+          "scale_grads": 3.187,
+          "scrub": 3.453,
+          "total": 884.224,
+          "zero_grad": 1.812
+        },
+        "step_wall_ms": [
+          884.32
+        ]
+      },
+      "tokens": 8192,
+      "torch": "2.15.0+cu132",
+      "warmup": 1
+    }
+  ],
+  "warmup": 1
+}

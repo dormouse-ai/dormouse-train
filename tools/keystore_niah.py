@@ -31,9 +31,10 @@ sys.path.insert(0, "/home/sehaxe/dormouse2/train/src")
 sys.path.insert(0, "/home/sehaxe/dormouse2/core/src")
 sys.path.insert(0, "/home/sehaxe/dormouse2/dormouse-kernels/src")
 
+from dormouse_train.model.keystore import KeyStore
+
 from dormouse_train.config_load import load_config
 from dormouse_train.eval.bpb import heldout_bytes_per_token
-from dormouse_train.model.keystore import KeyStore
 from dormouse_train.model.loops import pass_stream
 from dormouse_train.model.model import DormouseModel
 

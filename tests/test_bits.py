@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import torch
+from torch import nn
+
 from dormouse_train.config import ModelConfig
 from dormouse_train.model.bits import bits_per_parameter, buckets_of, file_size_mb
 from dormouse_train.model.model import DormouseModel
@@ -42,6 +45,21 @@ def test_ternary_never_goes_below_two_bits_per_parameter() -> None:
     """Two bits is the packed ternary floor; a lower number means the accounting is wrong."""
     design = buckets_of(DormouseModel(ModelConfig(**BASE)))
     assert bits_per_parameter(design, weight_bits=2, factor_bits=2, embed_bits=2) >= 2.0
+
+
+def test_stacked_three_dimensional_experts_count_as_ternary_weights() -> None:
+    """A stacked MoE expert tensor `[E, ffn, dim]` is a matrix weight, not 16-bit scalar."""
+
+    class Stacked(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.gate_weight = nn.Parameter(torch.empty(4, 8, 16))
+            self.gate_scale = nn.Parameter(torch.empty(4, 1, 1))
+
+    design = buckets_of(Stacked())
+    assert design.ternary == 4 * 8 * 16
+    assert design.other == 4
+    assert design.stored == 4 * 8 * 16 + 4
 
 
 def test_a_factored_embedding_is_rank_times_vocab_plus_d_model() -> None:

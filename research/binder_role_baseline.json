@@ -1,0 +1,86 @@
+{
+ "task": "role",
+ "cfg": {
+  "task": "role",
+  "arm": "baseline",
+  "vocab": 65,
+  "d": 128,
+  "layers": 2,
+  "heads": 4,
+  "max_len": 48,
+  "tie_embeddings": true,
+  "mlp_hidden": 512
+ },
+ "args": {
+  "task": "role",
+  "arm": "baseline",
+  "device": "cuda",
+  "steps": 10000,
+  "batch": 64,
+  "lr": 0.001,
+  "wd": 0.01,
+  "warmup": 100,
+  "seed": 0,
+  "eval_batch": 64,
+  "log_every": 1000,
+  "eval_at": [
+   1000,
+   2000,
+   4000,
+   6000,
+   8000,
+   10000
+  ],
+  "n_pairs": 4,
+  "out": "research/binder_role_baseline.json"
+ },
+ "params": 408320,
+ "macs_per_token": {
+  "attn_proj": 65536,
+  "attn_core_causal": 1792.0,
+  "mlp": 131072,
+  "lm_head": 8320,
+  "total": 405120.0
+ },
+ "n_pairs": 4,
+ "seq_len": 13,
+ "eval": [
+  {
+   "step": 1000,
+   "acc": 0.249755859375,
+   "acc_ood_n2x": 0.1220703125,
+   "elapsed_s": 12.430737972259521
+  },
+  {
+   "step": 2000,
+   "acc": 0.980712890625,
+   "acc_ood_n2x": 0.4638671875,
+   "elapsed_s": 24.209193229675293
+  },
+  {
+   "step": 4000,
+   "acc": 0.992919921875,
+   "acc_ood_n2x": 0.493896484375,
+   "elapsed_s": 47.251694440841675
+  },
+  {
+   "step": 6000,
+   "acc": 0.999755859375,
+   "acc_ood_n2x": 0.508544921875,
+   "elapsed_s": 71.04119992256165
+  },
+  {
+   "step": 8000,
+   "acc": 1.0,
+   "acc_ood_n2x": 0.516357421875,
+   "elapsed_s": 95.34678244590759
+  },
+  {
+   "step": 10000,
+   "acc": 1.0,
+   "acc_ood_n2x": 0.513427734375,
+   "elapsed_s": 118.59932923316956
+  }
+ ],
+ "wall_s": 118.59936118125916
+}

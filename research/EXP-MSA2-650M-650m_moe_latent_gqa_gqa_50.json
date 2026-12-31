@@ -1,0 +1,31 @@
+{
+ "config": "configs/650m_moe_latent_gqa.toml",
+ "tag": "gqa_50",
+ "steps": 50,
+ "attn_pattern": [
+  "kda",
+  "kda",
+  "gqa"
+ ],
+ "layers_msa2": 0,
+ "params_total": 651914817,
+ "final_loss": 10.130474,
+ "final_bpb": 3.184296,
+ "final_eval_batches": 1,
+ "median_step_s_last": 0.1926,
+ "ms_per_step": 192.65,
+ "mean_step_s": 0.186,
+ "wall_s": 32.99,
+ "peak_gib": 6.634,
+ "cuda_graph": true,
+ "grad_checkpoint": true,
+ "counters_last_eval": {
+  "bwd": 409600,
+  "ckpt_blocks": 750,
+  "fwd": 409600,
+  "graph_replay": 50
+ },
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

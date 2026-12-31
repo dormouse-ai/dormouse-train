@@ -69,13 +69,18 @@ def validate(config: Config) -> None:
         m.lowbit_backward in ("off", "dx", "dw", "both"),
         f"lowbit_backward={m.lowbit_backward!r} invalid",
     )
-    # The fp4 dx backward segfaults cuGraphLaunch on replay at production shapes; dw-only
-    # and dense capture clean, and no kernel fault reproduces under compute-sanitizer.
-    if t.cuda_graph and m.lowbit_backward in ("dx", "both"):
-        raise LoudError(
-            f"cuda_graph cannot capture lowbit_backward={m.lowbit_backward!r}",
-            "set lowbit_backward='dw' or 'off' with cuda_graph, or run dx/both eager",
-        )
+    selector_cases: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+        ("unckpt_mlp", m.unckpt_mlp, ("kda", "gqa", "msa2")),
+        ("unckpt_attn", m.unckpt_attn, ("kda", "gqa", "msa2")),
+    )
+    for field_name, value, allowed_kinds in selector_cases:
+        spec = value.strip().lower()
+        if spec and spec not in ("all", "none", "off"):
+            tokens = [part.strip() for part in spec.split(",") if part.strip()]
+            _need(
+                bool(tokens) and all(token.isdigit() or token in allowed_kinds for token in tokens),
+                f"model.{field_name}={value!r} must be all or comma layer indices/kinds",
+            )
     _need(
         m.activation_store in ("bf16", "fp8", "fp4"),
         f"activation_store={m.activation_store!r} invalid",
@@ -188,6 +193,24 @@ def validate(config: Config) -> None:
         t.optimizer in ("adamw", "muon", "adamw8bit"),
         f"train.optimizer must be adamw, muon or adamw8bit, got {t.optimizer!r}",
     )
+    _need(
+        t.adamw_state_bits in (4, 8),
+        f"train.adamw_state_bits must be 4 or 8, got {t.adamw_state_bits}",
+    )
+    if t.adamw_state_bits == 4:
+        _need(
+            t.optimizer == "adamw8bit",
+            "train.adamw_state_bits=4 needs optimizer='adamw8bit'",
+        )
+    if t.adamw_v_factored:
+        _need(
+            t.optimizer == "adamw8bit",
+            "train.adamw_v_factored needs optimizer='adamw8bit'",
+        )
+        _need(
+            t.adamw_state_bits == 8,
+            "train.adamw_v_factored stores 8-bit m; set adamw_state_bits=8",
+        )
     # A name with no storage path would run fp32 under a bf16 label.
     _need(
         t.shadow_dtype in ("fp32", "bf16"),
@@ -200,21 +223,33 @@ def validate(config: Config) -> None:
         "shadow_dtype='bf16' needs optimizer='adamw8bit'",
     )
     _need(
-        m.moe_dispatch in ("eager", "capacity"),
-        f"moe_dispatch={m.moe_dispatch!r} is not eager or capacity",
+        m.moe_dispatch in ("eager", "capacity", "stacked", "overflow"),
+        f"moe_dispatch={m.moe_dispatch!r} is not eager, capacity, stacked or overflow",
     )
     # There is no routed dispatch to make fixed-shape.
     _need(
-        not (m.moe_dispatch == "capacity" and not m.moe_experts),
-        "moe_dispatch='capacity' needs moe_experts > 0",
+        not (m.moe_dispatch in ("capacity", "stacked", "overflow") and not m.moe_experts),
+        f"moe_dispatch={m.moe_dispatch!r} needs moe_experts > 0",
     )
     _need(m.moe_capacity >= 0, f"model.moe_capacity must be >= 0, got {m.moe_capacity}")
-    # The eager MoE gathers exact rows with nonzero shapes; a captured graph freezes one.
-    if t.cuda_graph and m.moe_experts and m.moe_dispatch != "capacity":
+    if m.moe_dispatch in ("stacked", "overflow") and m.weight_bits_schedule:
         raise LoudError(
-            f"cuda_graph needs moe_dispatch='capacity', got {m.moe_dispatch!r}",
+            "moe_dispatch='stacked' bakes its ternary expert read",
+            "use capacity/eager dispatch for weight_bits_schedule, or drop the schedule",
+        )
+    # The eager MoE gathers exact rows with nonzero shapes; a captured graph freezes one.
+    if (
+        t.cuda_graph
+        and m.moe_experts
+        and not m.ffn_wide_swiglu
+        and m.moe_dispatch not in ("capacity", "stacked", "overflow")
+    ):
+        raise LoudError(
+            f"cuda_graph needs moe_dispatch='capacity', 'stacked' or 'overflow', got "
+            f"{m.moe_dispatch!r}",
             "the eager MoE gathers each expert's exact rows with nonzero, so a captured "
-            "graph freezes one routing shape; use capacity dispatch or turn the graph off",
+            "graph freezes one routing shape; use capacity/stacked dispatch or turn the "
+            "graph off",
         )
     # At 1 the evidence never takes a new gradient and no flip can happen.
     _need(0.0 <= t.flip_gamma < 1.0, f"train.flip_gamma={t.flip_gamma} is not in [0, 1)")
@@ -228,12 +263,18 @@ def validate(config: Config) -> None:
     _need(t.lr_adamw > 0, f"train.lr_adamw must be > 0, got {t.lr_adamw}")
     _need(t.omega >= 0, f"train.omega must be >= 0, got {t.omega}")
     _need(m.hbit_bits in (0, 4), f"model.hbit_bits must be 0 or 4, got {m.hbit_bits}")
-    if m.weight_qat not in ("ternary_native", "int4_native"):
+    if m.weight_qat not in ("ternary_native", "int4_native", "nvfp4"):
         raise LoudError(
             f"model.weight_qat={m.weight_qat!r} is not a product mode",
-            "the product builds ternary_native (2-bit) or int4_native (4-bit) weights",
+            "the product builds ternary_native (2-bit), int4_native (4-bit) or "
+            "nvfp4 (4-bit per-16 E4M3) weights",
         )
-    if m.weight_qat == "int4_native":
+    if m.hi_precision_qat not in ("int4_native", "nvfp4"):
+        raise LoudError(
+            f"model.hi_precision_qat={m.hi_precision_qat!r} is not a four-bit format",
+            "use int4_native (group-32 bf16 scale) or nvfp4 (per-16 E4M3 scale)",
+        )
+    if m.weight_qat in ("int4_native", "nvfp4"):
         # lowbit_mode drives the ternary codes' GEMM, which a four-bit body never calls.
         if m.lowbit_mode != "off":
             raise LoudError(
@@ -249,7 +290,7 @@ def validate(config: Config) -> None:
         # The four-bit body reads its FFN factor pair at four bits.
         if m.ffn_tsct_rank and m.factor_bits != 4:
             raise LoudError(
-                f"factor_bits={m.factor_bits}, int4_native, ffn_tsct_rank={m.ffn_tsct_rank}",
+                f"factor_bits={m.factor_bits}, {m.weight_qat}, ffn_tsct_rank={m.ffn_tsct_rank}",
                 "set factor_bits=4, or train the pair with weight_qat=ternary_native",
             )
     if m.weight_bits_schedule:
@@ -287,11 +328,83 @@ def validate(config: Config) -> None:
     )
     _need(m.moe_shared in (0, 1), f"moe_shared must be 0 or 1, got {m.moe_shared}")
     _need(m.moe_expert_ffn >= 0, f"moe_expert_ffn must be >= 0, got {m.moe_expert_ffn}")
+    if m.moe_latent:
+        _need(
+            m.moe_latent > 0,
+            f"moe_latent must be > 0 when set (0 disables it), got {m.moe_latent}",
+        )
+        _need(
+            m.moe_latent <= m.d_model,
+            f"moe_latent={m.moe_latent} cannot exceed d_model={m.d_model}",
+        )
+        _need(m.moe_experts > 0, "moe_latent needs moe_experts > 0")
+        _need(m.moe_sg_top1, "moe_latent needs moe_sg_top1=true for the QB controller")
+        _need(m.moe_topk == 1, f"moe_latent is top-1: set moe_topk=1, got {m.moe_topk}")
+        _need(
+            m.moe_shared == 1,
+            f"moe_latent needs the always-on shared expert: set moe_shared=1, got {m.moe_shared}",
+        )
+        _need(
+            m.moe_expert_ffn > 0,
+            f"moe_latent needs moe_expert_ffn > 0 (routed width in latent space), "
+            f"got {m.moe_expert_ffn}",
+        )
+        _need(not m.moe_hbs, "moe_latent cannot use static HBS routing")
+    _need(
+        0.0 <= m.moe_aux_alpha < float("inf"),
+        f"moe_aux_alpha must be finite and >= 0, got {m.moe_aux_alpha}",
+    )
+    _need(
+        m.moe_aux_alpha == 0.0 or m.moe_sg_top1,
+        "moe_aux_alpha needs moe_sg_top1=true for the SG-Top1 auxiliary loss",
+    )
+    if m.moe_hbs:
+        _need(m.moe_experts > 0, "moe_hbs needs moe_experts > 0")
+        _need(m.moe_topk == 1, f"moe_hbs is top-1: set moe_topk=1, got {m.moe_topk}")
+        _need(
+            m.moe_shared == 0, f"moe_hbs has no shared expert: set moe_shared=0, got {m.moe_shared}"
+        )
+        _need(
+            (m.moe_expert_ffn or m.d_ffn) > 0,
+            f"moe_hbs needs F_e > 0, got {m.moe_expert_ffn}",
+        )
+        _need(not m.moe_sg_top1, "moe_hbs is static routing, not SG-Top1")
+        _need(m.moe_aux_alpha == 0.0, "moe_hbs has no aux loss; set moe_aux_alpha=0")
+    if m.moe_sg_top1:
+        _need(
+            m.moe_experts >= 64,
+            f"moe_sg_top1 needs moe_experts >= 64, got {m.moe_experts}",
+        )
+        _need(
+            m.moe_topk in (1, 2),
+            f"moe_sg_top1 supports top-1 or top-2: set moe_topk=1 or 2, got {m.moe_topk}",
+        )
+        _need(
+            m.moe_shared == 1,
+            f"moe_sg_top1 needs the always-on shared expert: set moe_shared=1, got {m.moe_shared}",
+        )
+        _need(m.d_ffn > 0, f"moe_sg_top1 needs F_s=d_ffn > 0, got {m.d_ffn}")
+        _need(
+            (m.moe_expert_ffn or m.d_ffn) > 0,
+            f"moe_sg_top1 needs F_e > 0, got {m.moe_expert_ffn}",
+        )
     # Without routed experts the dense FFN at d_ffn would silently ignore the split width.
     if m.moe_expert_ffn and not m.moe_experts:
         raise LoudError(
             f"moe_expert_ffn={m.moe_expert_ffn} needs moe_experts > 0",
             "set moe_experts > 0 for a fine-grained MoE, or moe_expert_ffn=0",
+        )
+    if m.ffn_wide_swiglu:
+        _need(
+            m.moe_experts == 1 and m.moe_topk == 1 and m.moe_shared == 1,
+            "ffn_wide_swiglu collapses the shared + one routed SwiGLU pair: needs "
+            f"moe_experts=1, moe_topk=1, moe_shared=1, got "
+            f"{m.moe_experts}/{m.moe_topk}/{m.moe_shared}",
+        )
+        _need(
+            not m.ffn_tsct_rank,
+            f"ffn_wide_swiglu needs ffn_tsct_rank=0, got {m.ffn_tsct_rank}: "
+            "a factor pair at doubled width does not keep the two-SwiGLU parameter count",
         )
     short = min(m.d_model, m.d_ffn)
     _need(
@@ -299,6 +412,11 @@ def validate(config: Config) -> None:
         f"ffn_tsct_rank={m.ffn_tsct_rank} exceeds min(d_model, d_ffn)={short}",
     )
     _need(1 <= m.loop_passes <= 1024, f"loop_passes must be in [1, 1024], got {m.loop_passes}")
+    _need(
+        not (m.moe_sg_top1 and m.loop_passes > 1),
+        f"moe_sg_top1 with loop_passes={m.loop_passes} is not supported: pending router "
+        "mean/margins keep only the last pass; set loop_passes=1",
+    )
     _need(
         not (m.attnres and m.loop_scan),
         "attnres refuses loop_scan: a scan pass reads a different slice, the loop "
@@ -309,8 +427,9 @@ def validate(config: Config) -> None:
         "loop_anchor frames the AttnRes cross-loop message; it needs attnres=true",
     )
     _need(
-        not (m.attnres and m.sleep_chunks > 0),
-        "attnres refuses sleep_chunks: per-pass KDA state resets are the design",
+        not (m.attnres and m.sleep_chunks > 0 and m.loop_passes > 1),
+        "attnres with loop_passes>1 refuses sleep_chunks: per-pass KDA state resets "
+        "are the design; use loop_passes=1 for carried attnres chunks",
     )
     if m.loop_pass_ce_weights:
         try:
@@ -333,13 +452,51 @@ def validate(config: Config) -> None:
         f"loop_start_frac must be < loop_end_frac, got [{m.loop_start_frac}, {m.loop_end_frac}]",
     )
     kinds = expand_pattern(m.attn_pattern, m.layers)
+    if "msa2" in kinds:
+        _need(
+            m.d_model % 256 == 0,
+            f"msa2 needs d_model divisible by head_dim=256, got {m.d_model}",
+        )
+        _need(
+            m.seq_len % 64 == 0,
+            f"msa2 needs seq_len divisible by block_size=64, got {m.seq_len}",
+        )
+        _msa2_top_k = m.msa2_top_k or (8 if m.seq_len <= 4096 else 16)
+        _need(
+            m.msa2_top_k >= 0,
+            f"msa2_top_k must be >= 0 (0 = auto), got {m.msa2_top_k}",
+        )
+        _need(
+            1 <= _msa2_top_k <= m.seq_len // 64,
+            f"msa2_top_k={_msa2_top_k} must be in [1, {m.seq_len // 64}] at seq_len={m.seq_len}",
+        )
+        _need(
+            m.msa2_kl_coeff >= 0.0 and m.msa2_kl_coeff < float("inf"),
+            f"msa2_kl_coeff={m.msa2_kl_coeff} must be finite and >= 0",
+        )
+        _need(
+            not m.loop_scan and int(m.loop_passes) == 1,
+            "msa2 slots need loop_scan=false and loop_passes=1",
+        )
+        _need(m.gqa_window == 0, "msa2 slots do not support a sliding window (gqa_window=0)")
+        _need(not m.vision, "msa2 slots do not support a vision prefix/mask")
+        _need(not m.hbit_bits, "msa2 slots do not support hbit_bits")
     _need(0 <= m.c_lat <= m.d_model, f"c_lat must be in [0, d_model], got {m.c_lat}")
     _need(m.kda_chunk >= 1, f"kda_chunk must be > 0, got {m.kda_chunk}")
+    _need(
+        m.kda_decay_groups >= 0,
+        f"kda_decay_groups must be >= 0, got {m.kda_decay_groups}",
+    )
+    _need(
+        not m.kda_decay_groups or m.head_dim % m.kda_decay_groups == 0,
+        f"kda_decay_groups={m.kda_decay_groups} does not divide head_dim={m.head_dim}",
+    )
     _need(
         not ("kda" in kinds and m.seq_len % m.kda_chunk),
         f"seq_len={m.seq_len} not a multiple of kda_chunk={m.kda_chunk}",
     )
     _need(m.sleep_chunks >= 0, f"model.sleep_chunks must be >= 0, got {m.sleep_chunks}")
+    _need(m.gqa_window >= 0, f"model.gqa_window must be >= 0, got {m.gqa_window}")
     if m.sleep_chunks:
         _need("kda" in kinds, f"sleep_chunks needs a kda layer to carry S, got {m.sleep_chunks}")
         _need(
@@ -351,6 +508,99 @@ def validate(config: Config) -> None:
             sleep_chunk % m.kda_chunk == 0,
             f"sleep chunk {sleep_chunk} does not tile kda_chunk={m.kda_chunk}",
         )
+        if "msa2" in kinds:
+            _need(
+                sleep_chunk % 64 == 0,
+                f"msa2 sleep chunk {sleep_chunk} does not tile block_size=64",
+            )
+            _need(
+                m.sleep_detach,
+                "msa2 sleep_chunks>1 carries the past KV cache outside the chunk graph; "
+                "set model.sleep_detach=true (truncated BPTT across chunks)",
+            )
+            _need(
+                t.grad_checkpoint,
+                "msa2 sleep_chunks>1 needs train.grad_checkpoint=true so chunk activations "
+                "are recomputed instead of held for all windows",
+            )
+    _need(m.ngram_ple_rows >= 1, f"ngram_ple_rows must be >= 1, got {m.ngram_ple_rows}")
+    _need(m.ngram_ple_dim >= 0, f"ngram_ple_dim must be >= 0, got {m.ngram_ple_dim}")
+    _need(m.ngram_ple_n >= 1, f"ngram_ple_n must be >= 1, got {m.ngram_ple_n}")
+    _need(
+        m.ngram_ple_init_std > 0.0 and m.ngram_ple_init_std < float("inf"),
+        f"ngram_ple_init_std={m.ngram_ple_init_std} must be finite and > 0",
+    )
+    if m.ngram_ple:
+        from .model.ngram_ple import selected_layers
+
+        try:
+            ple_layers = selected_layers(m.ngram_ple_layers, m.layers)
+        except ValueError as error:
+            raise ValueError(str(error)) from None
+        _need(bool(ple_layers), f"ngram_ple_layers={m.ngram_ple_layers!r} selects no layer")
+        _need(
+            not m.loop_scan,
+            "ngram_ple refuses loop_scan: the scan re-slices a window, so keys would "
+            "follow a slice rather than the document",
+        )
+        _need(
+            not m.sleep_chunks,
+            "ngram_ple refuses sleep_chunks: the chunked carry path does not pass token ids",
+        )
+        _need(
+            m.attnres or m.loop_passes == 1,
+            f"ngram_ple is not wired through run_loop (loop_passes={m.loop_passes}); "
+            "use loop_passes=1 or attnres=true",
+        )
+    _need(m.vision_dim > 0, f"model.vision_dim must be > 0, got {m.vision_dim}")
+    _need(m.vision_patch > 0, f"model.vision_patch must be > 0, got {m.vision_patch}")
+    _need(
+        m.vision_image_size > 0, f"model.vision_image_size must be > 0, got {m.vision_image_size}"
+    )
+    _need(
+        m.vision_image_size % m.vision_patch == 0,
+        f"vision_image_size={m.vision_image_size} is not a multiple of "
+        f"vision_patch={m.vision_patch}",
+    )
+    _need(m.vision_layers >= 0, f"model.vision_layers must be >= 0, got {m.vision_layers}")
+    if m.vision:
+        _need(
+            "gqa" in kinds,
+            "vision needs at least one gqa layer: visual patches mix bidirectionally only "
+            "in a full-attention block (kda is text-only)",
+        )
+        _need(
+            not m.attnres,
+            "vision is not wired through attnres: the depth readers bypass the block mask",
+        )
+        _need(
+            not m.loop_scan,
+            "vision refuses loop_scan: a scan pass reads a different slice, the image "
+            "prefix is one sequence",
+        )
+        _need(
+            m.loop_passes == 1,
+            f"vision is not wired through loop_passes={m.loop_passes}; use loop_passes=1",
+        )
+        _need(
+            not m.sleep_chunks,
+            "vision refuses sleep_chunks: the image prefix cannot be split across chunks",
+        )
+        _need(
+            not m.ngram_ple,
+            "vision refuses ngram_ple: the n-gram keys are built from text ids only, "
+            "one key per visual token is undefined",
+        )
+        _need(
+            not m.moe_hbs,
+            "vision refuses moe_hbs: the static map is indexed by text token ids, "
+            "visual positions have no vocab row",
+        )
+
+
+def check_data_paths(config: Config) -> None:
+    """Refuse missing data or tokenizer files; schema validation stays file-free."""
+    d = config.data
     for label, path in (
         ("data.train", d.train),
         ("data.heldout", d.heldout),
@@ -401,9 +651,8 @@ _MOVED_MODEL: dict[str, str] = {
     ),
     "the tape": "tape_address_mode tape_cells tape_read_alpha tape_read_mode",
     "token merging": "token_merge_ratio token_merge_window",
-    "the vision interface": (
-        "vision vision_encoder vision_encoder_dim vision_encoder_layers "
-        "vision_image_size vision_marker vision_patch vision_tokens"
+    "the placeholder vision interface": (
+        "vision_encoder vision_encoder_dim vision_encoder_layers vision_marker vision_tokens"
     ),
 }
 MOVED_TO_SANDBOX: dict[tuple[str, str], str] = {

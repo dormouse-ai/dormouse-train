@@ -1,0 +1,139 @@
+{
+  "args": {
+    "data": "/home/sehaxe/dormouse2/train/data-desktop-use/desktop_use.jsonl",
+    "out": "/home/sehaxe/dormouse2/wt-v3/research/vision/ocr_result.json",
+    "checkpoint": "/home/sehaxe/dormouse2/wt-v3/research/vision/ocr_checkpoint.pt",
+    "resume": true,
+    "device": "cpu",
+    "threads": 16,
+    "seed": 7,
+    "steps": 800,
+    "batch": 64,
+    "lr": 0.0003,
+    "warmup": 50,
+    "weight_decay": 0.05,
+    "log_every": 50,
+    "eval_every": 200,
+    "eval_batch": 64,
+    "gen_eval": true,
+    "max_new": 16,
+    "limit_train": 0,
+    "limit_eval": 400,
+    "eval_image_fraction": 0.125,
+    "max_train_per_image": 12,
+    "max_eval_per_image": 8,
+    "workers": 8,
+    "margin": 0.1,
+    "image_size": 96,
+    "patch_size": 16,
+    "d_model": 384,
+    "heads": 6,
+    "layers": 8,
+    "d_ffn": 2176,
+    "max_text_len": 64
+  },
+  "prompt": "ocr:",
+  "params": 25154688,
+  "config": {
+    "image_size": 96,
+    "patch_size": 16,
+    "d_model": 384,
+    "n_heads": 6,
+    "layers": 8,
+    "d_ffn": 2176,
+    "vocab": 109,
+    "max_text_len": 64,
+    "cls_token": false,
+    "use_vision": true
+  },
+  "counts": {
+    "train": 12304,
+    "eval": 315,
+    "unique_images": 1238
+  },
+  "baselines": {
+    "n": 315,
+    "mode": {
+      "label": "for",
+      "exact_match": 0.0063,
+      "char_accuracy": 0.0682
+    },
+    "positional_majority": {
+      "label": "Soreeeesseen",
+      "exact_match": 0.0,
+      "char_accuracy": 0.1329
+    }
+  },
+  "history": [
+    {
+      "step": 200,
+      "train_loss": 2.8207,
+      "eval_loss": 2.4834,
+      "eval_token_acc": 0.3024
+    },
+    {
+      "step": 400,
+      "train_loss": 2.0941,
+      "eval_loss": 1.9506,
+      "eval_token_acc": 0.4624
+    },
+    {
+      "step": 600,
+      "train_loss": 1.4562,
+      "eval_loss": 1.7319,
+      "eval_token_acc": 0.5345
+    },
+    {
+      "step": 800,
+      "train_loss": 1.0109,
+      "eval_loss": 1.6797,
+      "eval_token_acc": 0.5651
+    }
+  ],
+  "train_seconds": 553.0,
+  "final": {
+    "train_loss_tail": 0.9391,
+    "eval_loss": 1.6797,
+    "eval_token_acc": 0.5651
+  },
+  "generation": {
+    "n": 315,
+    "exact_match": 0.1302,
+    "char_accuracy": 0.2593,
+    "samples": [
+      {
+        "target": "using",
+        "predicted": "using"
+      },
+      {
+        "target": "Share",
+        "predicted": "come"
+      },
+      {
+        "target": "margins,",
+        "predicted": "Podcastive,"
+      },
+      {
+        "target": "Pull",
+        "predicted": "from"
+      },
+      {
+        "target": "facebook",
+        "predicted": "facebook"
+      },
+      {
+        "target": "WIKIPEDIA",
+        "predicted": "Welcome"
+      },
+      {
+        "target": "The",
+        "predicted": "for"
+      },
+      {
+        "target": "Geographie.",
+        "predicted": "Community"
+      }
+    ]
+  },
+  "total_seconds": 574.1
+}

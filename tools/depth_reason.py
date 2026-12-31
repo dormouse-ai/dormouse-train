@@ -569,11 +569,7 @@ def train_one(
                     "tape_cells": tape_cells,
                     "tape_read_mode": tape_read_mode,
                     "tape_read_alpha": tape_read_alpha,
-                    "tape_alphas": (
-                        [float(value) for value in model.tape_alpha.detach().cpu()]
-                        if model.tape_alpha is not None
-                        else None
-                    ),
+                    "tape_alphas": None,
                     "curve": curve,
                 },
                 ckpt,
@@ -584,11 +580,7 @@ def train_one(
         "tape_cells": tape_cells,
         "tape_read_mode": tape_read_mode,
         "tape_read_alpha": tape_read_alpha,
-        "tape_alphas": (
-            [float(value) for value in model.tape_alpha.detach().cpu()]
-            if model.tape_alpha is not None
-            else None
-        ),
+        "tape_alphas": None,
         "steps": steps,
         "batch": batch,
         "seed": seed,

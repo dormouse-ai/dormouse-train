@@ -1,0 +1,27 @@
+{
+ "files": 99,
+ "resolved_docs": 50,
+ "unique_new_tokens": 29533,
+ "repeat": 4,
+ "added_tokens": 118132,
+ "base_tokens": 1054420,
+ "total_tokens": 1172552,
+ "supervised_tokens": 548408,
+ "supervised_fraction": 0.4677,
+ "new_token_share": 0.1007,
+ "solved_tasks": 50,
+ "solved_families": {
+  "create": 6,
+  "csv": 9,
+  "json": 3,
+  "regex": 8,
+  "rename": 23,
+  "sort": 1
+ },
+ "skipped": {
+  "files": 99,
+  "unresolved": 49
+ },
+ "manifest_ok": true,
+ "sftbin_ok": true
+}

@@ -1,0 +1,70 @@
+{
+ "tasks": 99,
+ "resolved": 50,
+ "pass_at_1": 0.5050505050505051,
+ "timing_s": {
+  "model_load_and_warmup_etc": null,
+  "episode_seconds_sum": 368.8
+ },
+ "families": {
+  "create": {
+   "tasks": 9,
+   "resolved": 6
+  },
+  "csv": {
+   "tasks": 9,
+   "resolved": 9
+  },
+  "fix_test": {
+   "tasks": 9,
+   "resolved": 0
+  },
+  "json": {
+   "tasks": 10,
+   "resolved": 3
+  },
+  "regex": {
+   "tasks": 9,
+   "resolved": 8
+  },
+  "rename": {
+   "tasks": 24,
+   "resolved": 23
+  },
+  "shell": {
+   "tasks": 20,
+   "resolved": 0
+  },
+  "sort": {
+   "tasks": 9,
+   "resolved": 1
+  }
+ },
+ "build_report": {
+  "files": 99,
+  "resolved_docs": 50,
+  "unique_new_tokens": 29533,
+  "repeat": 4,
+  "added_tokens": 118132,
+  "base_tokens": 1054420,
+  "total_tokens": 1172552,
+  "supervised_tokens": 548408,
+  "supervised_fraction": 0.4677,
+  "new_token_share": 0.1007,
+  "solved_tasks": 50,
+  "solved_families": {
+   "create": 6,
+   "csv": 9,
+   "json": 3,
+   "regex": 8,
+   "rename": 23,
+   "sort": 1
+  },
+  "skipped": {
+   "files": 99,
+   "unresolved": 49
+  },
+  "manifest_ok": true,
+  "sftbin_ok": true
+ }
+}

@@ -92,7 +92,9 @@ def heldout_loss(
                 for index in range(batches):
                     x, y = tokens.eval_batch(index, batch, seq_len)
                     x, y = x.to(target), y.to(target)
-                    total += float(model.loss(x, y)) * x.numel()
+                    #: fp32 CE: bf16 logits quantise a batch mean to 1/32 (1/512
+                    #: over 16 eval batches); the eval metric must not sit on that grid.
+                    total += float(model.loss(x, y, fp32_ce=True)) * x.numel()
                     seen += x.numel()
         finally:
             model.train(was_training)  # may be called mid-run: report the caller's mode back

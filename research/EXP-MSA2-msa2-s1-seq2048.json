@@ -1,0 +1,143 @@
+{
+ "arm": "msa2",
+ "seed": 1,
+ "seq": 2048,
+ "steps": 4000,
+ "tokens": 32768000,
+ "top_k": 16,
+ "kl_coeff": 0.1,
+ "msa2_layers": [
+  2,
+  5,
+  8,
+  11
+ ],
+ "params_total": 203733685,
+ "params_blocks": 199439669,
+ "flops": {
+  "gqa_proj": 2752512.0,
+  "gqa_attn": 6291456.0,
+  "gqa_total": 9043968.0,
+  "msa_proj": 3342336.0,
+  "msa_main": 2752512.0,
+  "msa_index": 524288.0,
+  "msa_total": 6619136.0
+ },
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 64,
+ "final_eval_tokens": 131072,
+ "final_loss": 6.503248,
+ "final_bpb": 2.044156,
+ "evals_16": [
+  {
+   "step": 499,
+   "bpb": 2.634519,
+   "loss": 8.381421
+  },
+  {
+   "step": 999,
+   "bpb": 2.403893,
+   "loss": 7.647711
+  },
+  {
+   "step": 1499,
+   "bpb": 2.337914,
+   "loss": 7.437805
+  },
+  {
+   "step": 1999,
+   "bpb": 2.229719,
+   "loss": 7.093596
+  },
+  {
+   "step": 2499,
+   "bpb": 2.178796,
+   "loss": 6.931592
+  },
+  {
+   "step": 2999,
+   "bpb": 2.144591,
+   "loss": 6.822772
+  },
+  {
+   "step": 3499,
+   "bpb": 2.11548,
+   "loss": 6.730157
+  },
+  {
+   "step": 3999,
+   "bpb": 2.054983,
+   "loss": 6.537695
+  }
+ ],
+ "niah": {
+  "seq_len": 2048,
+  "trials": 20,
+  "exact": 0,
+  "accuracy": 0.0,
+  "mean_nll": 11.1114,
+  "mean_rank": 7269.5,
+  "depths": [
+   0.1,
+   0.3,
+   0.5,
+   0.75,
+   0.9
+  ],
+  "sample": [
+   {
+    "depth": 0.1,
+    "word": "through",
+    "ok": false,
+    "rank": 306,
+    "logprob": -7.633
+   },
+   {
+    "depth": 0.1,
+    "word": "pres",
+    "ok": false,
+    "rank": 7020,
+    "logprob": -11.5437
+   },
+   {
+    "depth": 0.1,
+    "word": "cent",
+    "ok": false,
+    "rank": 7654,
+    "logprob": -11.7662
+   },
+   {
+    "depth": 0.1,
+    "word": "count",
+    "ok": false,
+    "rank": 1029,
+    "logprob": -8.8787
+   },
+   {
+    "depth": 0.3,
+    "word": "help",
+    "ok": false,
+    "rank": 503,
+    "logprob": -8.1476
+   },
+   {
+    "depth": 0.3,
+    "word": "where",
+    "ok": false,
+    "rank": 619,
+    "logprob": -8.2687
+   }
+  ]
+ },
+ "median_step_s_last200": 0.184,
+ "mean_step_s_last200": 0.1852,
+ "wall_s": 732.73,
+ "peak_gib": 4.424,
+ "cuda_graph": true,
+ "grad_checkpoint": true,
+ "counter_msa2_last_eval": null,
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

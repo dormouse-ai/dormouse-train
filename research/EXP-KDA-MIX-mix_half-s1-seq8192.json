@@ -1,0 +1,92 @@
+{
+ "arm": "mix_half",
+ "seed": 1,
+ "seq": 8192,
+ "steps": 2000,
+ "tokens": 16384000,
+ "top_k": 16,
+ "kl_coeff": 0.1,
+ "msa2_layers": [
+  1,
+  4,
+  7,
+  10
+ ],
+ "layers_kda": 4,
+ "layers_gqa": 4,
+ "layers_msa2": 4,
+ "params_total": 203410801,
+ "params_blocks": 199116785,
+ "params_attention": 18017903,
+ "flops": {
+  "kda_total_layer": 3106816.0,
+  "gqa_total_layer": 27918336.0,
+  "msa_total_layer": 8192000.0,
+  "gqa_proj": 2752512.0,
+  "gqa_attn": 25165824.0,
+  "msa_proj": 3342336.0,
+  "msa_main": 2752512.0,
+  "msa_index": 2097152.0,
+  "arm_kda": 12427264.0,
+  "arm_gqa": 111673344.0,
+  "arm_msa2": 32768000.0,
+  "arm_total": 156868608.0
+ },
+ "state": {
+  "counts": {
+   "kda": 4,
+   "gqa": 4,
+   "msa2": 4
+  },
+  "kda_state_bytes_per_layer": 202752.0,
+  "kda_state_bytes_total": 811008.0,
+  "kv_bytes_per_token_seq": 4224.0,
+  "kv_state_bytes_at_seq": 35414016.0,
+  "kv_state_mib_at_seq": 33.773
+ },
+ "heldout": "/home/sehaxe/dormouse2/train/data-eval-contract/heldout.bin",
+ "bytes_per_token": 4.5897693997071745,
+ "final_eval_batches": 16,
+ "final_eval_tokens": 131072,
+ "final_loss": 7.044869,
+ "final_bpb": 2.214403,
+ "evals_16": [
+  {
+   "step": 499,
+   "bpb": 2.608481,
+   "loss": 8.298584
+  },
+  {
+   "step": 999,
+   "bpb": 2.372799,
+   "loss": 7.548788
+  },
+  {
+   "step": 1499,
+   "bpb": 2.340583,
+   "loss": 7.446297
+  },
+  {
+   "step": 1999,
+   "bpb": 2.214403,
+   "loss": 7.044869
+  }
+ ],
+ "median_step_s_last200": 0.1495,
+ "mean_step_s_last200": 0.1503,
+ "ms_per_step_last200": 149.5,
+ "wall_s": 312.24,
+ "peak_gib": 3.465,
+ "cuda_graph": true,
+ "grad_checkpoint": true,
+ "counter_msa2_last_eval": 65536000,
+ "counters_last_eval_mix": {
+  "bwd": 16384000,
+  "fwd": 16384000,
+  "graph_replay": 2000,
+  "msa2_fwd": 65536000
+ },
+ "code": {
+  "trainer_head": "ed9e76dc92becf4ccfffd8b96e791012ddc6e396"
+ }
+}

@@ -1,0 +1,29 @@
+{
+ "files": 438,
+ "resolved_docs": 228,
+ "unique_new_tokens": 111080,
+ "repeat": 2,
+ "added_tokens": 222160,
+ "base_tokens": 1172552,
+ "total_tokens": 1394712,
+ "supervised_tokens": 625050,
+ "supervised_fraction": 0.4482,
+ "new_token_share": 0.1593,
+ "solved_tasks": 228,
+ "solved_families": {
+  "create": 15,
+  "csv": 22,
+  "fix_test": 44,
+  "json": 4,
+  "regex": 20,
+  "rename": 58,
+  "shell": 60,
+  "sort": 5
+ },
+ "skipped": {
+  "files": 438,
+  "unresolved": 210
+ },
+ "manifest_ok": true,
+ "sftbin_ok": true
+}

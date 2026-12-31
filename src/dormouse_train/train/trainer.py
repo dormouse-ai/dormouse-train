@@ -212,6 +212,8 @@ class Trainer:
         model = DormouseModel(
             config.model,
             grad_checkpoint=config.train.grad_checkpoint,
+            init_seed=config.train.seed,
+            paired_init=config.train.paired_init,
         ).to(self.device)
         if config.train.shadow_dtype == "bf16":
             #: The master weight itself is bf16, not a bf16 copy of an fp32 master: the
@@ -243,6 +245,12 @@ class Trainer:
         from .freeze import apply as _freeze
 
         self.trainable_params, self.frozen_params = _freeze(model, config.train.trainable)
+        #: SG-Top1 freeze-router diagnostic, explicit in train.freeze_router.
+        if config.train.freeze_router:
+            for name, param in model.named_parameters():
+                if name.endswith(".mlp.router.weight"):
+                    param.requires_grad_(False)
+            self.trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
         optimizer: torch.optim.Optimizer
         body_only_graph = config.train.cuda_graph and config.train.optimizer == "adamw8bit"
         if config.train.cuda_graph and not body_only_graph:
@@ -461,6 +469,30 @@ class Trainer:
             cuda_graph=config.train.cuda_graph,
             init_from=None if initial is None else str(initial),
             weight_bits_schedule=config.model.weight_bits_schedule or None,
+            moe_controller={
+                name: getattr(config.model, name)
+                for name in (
+                    "moe_router_mean_beta",
+                    "moe_sg_controller",
+                    "moe_sinkhorn_t",
+                    "moe_sinkhorn_iters",
+                    "moe_sg_cosine",
+                    "moe_sg_no_ln",
+                    "moe_sg_temp",
+                    "moe_qb_ema",
+                    "moe_qb_every",
+                    "moe_sign_eta",
+                    "moe_sign_eta_min",
+                    "moe_eta_decay_steps",
+                    "moe_eta_sqrt_scale",
+                    "moe_bias_soft",
+                    "moe_bias_decay",
+                    "moe_floor_alpha",
+                    "moe_floor_kick",
+                    "moe_floor_ema",
+                )
+            }
+            | {"freeze_router": config.train.freeze_router},
         )
         journal.write("code_identity", **identity)
         self.code = {

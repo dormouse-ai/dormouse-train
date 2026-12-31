@@ -14,9 +14,13 @@ means at least one gate row failed.
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
-from dormouse_train.eval.abstention import (
+# The abstention eval moved to the sandbox package at the repository root.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sandbox"))
+
+from dormouse_sandbox.abstention import (
     check_gates,
     evaluate,
     load_predictions,

@@ -113,10 +113,17 @@ def _chunk_sum(
     targets: torch.Tensor,
     weights: torch.Tensor | None,
     counters: Counters | None,
+    fp32_ce: bool = False,
 ) -> torch.Tensor:
-    """One chunk's summed CE; a checkpoint recomputes its logits in the backward."""
+    """One chunk's summed CE; a checkpoint recomputes its logits in the backward.
+
+    With `fp32_ce`, bf16/fp16 logits are widened before CE so an eval mean is not
+    quantised to the logit dtype's grid (bf16 logits put a per-batch mean on 1/32).
+    """
     logits = cast(torch.Tensor, head(hidden))
-    if logits.is_cuda and logits.dtype == torch.float32:
+    if fp32_ce and logits.dtype != torch.float32:
+        logits = logits.float()
+    if logits.is_cuda and logits.dtype in (torch.float32, torch.bfloat16):
         fused = _fused_ce()
         if counters is not None:
             #: One per launch: a checkpoint's recompute launches it a second time.
@@ -144,12 +151,14 @@ def chunked_loss(
     weights: torch.Tensor | None = None,
     chunk: int = LOSS_CHUNK,
     counters: Counters | None = None,
+    fp32_ce: bool = False,
 ) -> torch.Tensor:
     """Mean cross-entropy of `targets` under `head(hidden)`, summed in chunks.
 
     With `weights`, the mean is over the weighted targets instead of every token.
     `counters`, when given, records `loss_ce_fused` once per fused kernel launch; a
-    CPU chunk never launches it, so its counter stays absent.
+    CPU chunk never launches it, so its counter stays absent. `fp32_ce` widens the
+    logits to fp32 before CE (eval metric path; training keeps the model's dtype).
 
     THE LOGITS OF EVERY CHUNK WOULD OTHERWISE STAY ALIVE UNTIL THE BACKWARD. Autograd
     keeps each chunk's `[chunk, vocab]` fp32 logits, so the loss is O(tokens x vocab):
@@ -166,10 +175,10 @@ def chunked_loss(
         weight = None if weights is None else weights[start : start + chunk]
         if replay:
             total = total + checkpoint(
-                _chunk_sum, head, piece, target, weight, counters, use_reentrant=False
+                _chunk_sum, head, piece, target, weight, counters, fp32_ce, use_reentrant=False
             )
         else:
-            total = total + _chunk_sum(head, piece, target, weight, counters)
+            total = total + _chunk_sum(head, piece, target, weight, counters, fp32_ce)
     if weights is None:
         return total / hidden.shape[0]
     supervised = weights.sum()

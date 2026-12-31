@@ -19,14 +19,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 import torch
 
+# The addressed FFN moved to the sandbox package at the repository root.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sandbox"))
+
+from dormouse_sandbox.memory_ffn import usage_stats
+
 from dormouse_train.config_load import load_config
 from dormouse_train.data.bin import TokenBin
-from dormouse_train.model.memory_ffn import usage_stats
 from dormouse_train.model.model import DormouseModel
 from dormouse_train.train.checkpoint import load
 

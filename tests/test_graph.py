@@ -408,6 +408,13 @@ def test_capture_refuses_the_sleep_arm() -> None:
         _refuse(model)
 
 
+def test_capture_accepts_fp4_dx_and_both_arms() -> None:
+    """The module-owned dx pack removed the cuGraphLaunch refusal; all arms are capturable."""
+    for backward in ("off", "dx", "dw", "both"):
+        model = DormouseModel(dataclasses.replace(SMALL, lowbit_backward=backward))
+        _refuse(model)
+
+
 def test_capture_refuses_a_device_without_cuda() -> None:
     torch.manual_seed(15)
     model = DormouseModel(SMALL)

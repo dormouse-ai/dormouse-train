@@ -45,7 +45,6 @@ from protocol import (  # noqa: E402
     render_tool_result,
     serialize_tool_call,
 )
-from sandbox import Sandbox  # noqa: E402
 from sft import _encode as encode_chat  # noqa: E402
 
 from dormouse_train.config_load import load_config  # noqa: E402
@@ -53,6 +52,7 @@ from dormouse_train.data.sft import render_chat  # noqa: E402
 from dormouse_train.model import quant  # noqa: E402
 from dormouse_train.model.decode import DecodeSession  # noqa: E402
 from dormouse_train.model.model import DormouseModel  # noqa: E402
+from sandbox import Sandbox  # noqa: E402
 
 TASKS = ROOT / "data-agentic" / "tasks" / "tasks.jsonl"
 OUT = ROOT / "runs" / "sft_agent"

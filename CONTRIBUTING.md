@@ -24,6 +24,7 @@ at `../dormouse-kernels` and run `make install-kernels`.
 - `tools/anti_slop.py`: no `.item()` or `data_ptr` in the training path.
 - `ruff check`, `ruff format --check`, and strict `mypy`.
 - `pytest` with an 80% coverage floor.
+- `tools/repro.py`: synthetic CPU reproduction (5 optimizer steps and one eval).
 
 Do not weaken, delete, or skip a test to make a gate pass. If a test encodes a wrong
 invariant, fix the code or the test and explain why in the commit. A raised limit, a blanket

@@ -1,0 +1,423 @@
+--- /home/sehaxe/dormouse2/wt-phase0-snap/src/dormouse_train/model/loss.py	2026-12-16 03:34:10.000000000 +0300
++++ /dev/shm/cgw_work/src/dormouse_train/model/loss.py	2026-12-22 03:43:58.165523673 +0300
+@@ -113,10 +113,11 @@
+     targets: torch.Tensor,
+     weights: torch.Tensor | None,
+     counters: Counters | None,
++    graph_safe: bool = False,
+ ) -> torch.Tensor:
+     """One chunk's summed CE; a checkpoint recomputes its logits in the backward."""
+     logits = cast(torch.Tensor, head(hidden))
+-    if logits.is_cuda and logits.dtype == torch.float32:
++    if logits.is_cuda and logits.dtype == torch.float32 and not (weights is not None and graph_safe):
+         fused = _fused_ce()
+         if counters is not None:
+             #: One per launch: a checkpoint's recompute launches it a second time.
+@@ -136,6 +137,25 @@
+     return (F.cross_entropy(logits, targets, reduction="none") * weights).sum()
+ 
+ 
++def _chunk_excess(
++    head: nn.Module,
++    hidden: torch.Tensor,
++    targets: torch.Tensor,
++    h_rows: torch.Tensor,
++    counters: Counters | None,
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """One chunk of CGW excess-weight CE: r = relu(detach(ce) - H), sum(r*ce), sum(r).
++
++    r is detached, so the gradient is sum(r * d ce) / sum(r): the per-batch weights
++    w = r / mean(r) (mean weight 1) applied to CE, recomputed from the current model's
++    per-token CE at every step instead of a stale 500-step snapshot. No host reads.
++    """
++    logits = cast(torch.Tensor, head(hidden))
++    ce = F.cross_entropy(logits, targets, reduction="none")
++    r = torch.relu(ce.detach() - h_rows)
++    return (r * ce).sum(), r.sum()
++
++
+ def chunked_loss(
+     head: nn.Module,
+     hidden: torch.Tensor,
+@@ -144,6 +164,8 @@
+     weights: torch.Tensor | None = None,
+     chunk: int = LOSS_CHUNK,
+     counters: Counters | None = None,
++    fixed_mass: float | None = None,
++    cgw_h: torch.Tensor | None = None,
+ ) -> torch.Tensor:
+     """Mean cross-entropy of `targets` under `head(hidden)`, summed in chunks.
+ 
+@@ -160,16 +182,46 @@
+     """
+     total = hidden.new_zeros((), dtype=torch.float32)
+     replay = torch.is_grad_enabled() and hidden.requires_grad
++    if cgw_h is not None:
++        if weights is not None or fixed_mass is not None:
++            raise LoudError(
++                "cgw_h cannot be combined with weights/fixed_mass",
++                "pass either CGW excess H rows or CGW variance weights",
++            )
++        den = hidden.new_zeros((), dtype=torch.float32)
++        for start in range(0, hidden.shape[0], chunk):
++            piece = hidden[start : start + chunk]
++            target = targets[start : start + chunk]
++            h_piece = cgw_h[start : start + chunk]
++            if replay:
++                n_k, d_k = checkpoint(
++                    _chunk_excess, head, piece, target, h_piece, counters, use_reentrant=False
++                )
++            else:
++                n_k, d_k = _chunk_excess(head, piece, target, h_piece, counters)
++            total = total + n_k
++            den = den + d_k.detach()
++        return total / den.clamp_min(1e-12)
++    graph_safe = fixed_mass is not None
+     for start in range(0, hidden.shape[0], chunk):
+         piece = hidden[start : start + chunk]
+         target = targets[start : start + chunk]
+         weight = None if weights is None else weights[start : start + chunk]
+         if replay:
+             total = total + checkpoint(
+-                _chunk_sum, head, piece, target, weight, counters, use_reentrant=False
++                _chunk_sum,
++                head,
++                piece,
++                target,
++                weight,
++                counters,
++                graph_safe,
++                use_reentrant=False,
+             )
+         else:
+-            total = total + _chunk_sum(head, piece, target, weight, counters)
++            total = total + _chunk_sum(head, piece, target, weight, counters, graph_safe)
++    if fixed_mass is not None:
++        return total / fixed_mass
+     if weights is None:
+         return total / hidden.shape[0]
+     supervised = weights.sum()
+--- /home/sehaxe/dormouse2/wt-phase0-snap/src/dormouse_train/model/model.py	2026-12-18 15:50:26.361091058 +0300
++++ /dev/shm/cgw_work/src/dormouse_train/model/model.py	2026-12-22 03:43:58.165721030 +0300
+@@ -348,6 +348,8 @@
+         mask: torch.Tensor | None = None,
+         chunk: int | None = None,
+         counters: Counters | None = None,
++        fixed_mass: float | None = None,
++        cgw_h: torch.Tensor | None = None,
+     ) -> torch.Tensor:
+         """AttnRes arms score every pass through coda+head; others defer to LossMixin.
+ 
+@@ -359,12 +361,27 @@
+         start equal to the final CE, making the normalised value that CE.
+         """
+         if not self.config.attnres or int(self.config.sleep_chunks) > 1:
+-            return super().loss(x, y, mask=mask, chunk=chunk, counters=counters)
++            return super().loss(
++                x,
++                y,
++                mask=mask,
++                chunk=chunk,
++                counters=counters,
++                fixed_mass=fixed_mass,
++                cgw_h=cgw_h,
++            )
+         chunk = self.loss_chunk if chunk is None else chunk
+         weights = self._target_weights(mask)
+         hidden = self._hidden(x, counters).reshape(-1, self.config.d_model)
+         value = chunked_loss(
+-            self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk, counters=counters
++            self.head,
++            hidden,
++            y.reshape(-1),
++            weights=weights,
++            chunk=chunk,
++            counters=counters,
++            fixed_mass=fixed_mass,
++            cgw_h=cgw_h,
+         )
+         pass_weights = self._pass_ce_weights()
+         self._pass_ce = []
+@@ -379,6 +396,8 @@
+                 weights=weights,
+                 chunk=chunk,
+                 counters=counters,
++                fixed_mass=fixed_mass,
++                cgw_h=cgw_h,
+             )
+             pass_ces.append(ce)
+             self._pass_ce.append(ce.detach())
+--- /home/sehaxe/dormouse2/wt-phase0-snap/src/dormouse_train/model/model_loss.py	2026-12-16 03:34:10.000000000 +0300
++++ /dev/shm/cgw_work/src/dormouse_train/model/model_loss.py	2026-12-22 03:43:58.165588005 +0300
+@@ -38,6 +38,8 @@
+         mask: torch.Tensor | None = None,
+         chunk: int | None = None,
+         counters: Counters | None = None,
++        fixed_mass: float | None = None,
++        cgw_h: torch.Tensor | None = None,
+     ) -> torch.Tensor:
+         """Mean token-level cross-entropy of `y` under the stack, logits in chunks.
+ 
+@@ -54,7 +56,14 @@
+         else:
+             hidden = self._hidden(x, counters).reshape(-1, self.config.d_model)
+             value = chunked_loss(
+-                self.head, hidden, y.reshape(-1), weights=weights, chunk=chunk, counters=counters
++                self.head,
++                hidden,
++                y.reshape(-1),
++                weights=weights,
++                chunk=chunk,
++                counters=counters,
++                fixed_mass=fixed_mass,
++                cgw_h=cgw_h,
+             )
+             auxes = self._aux
+         if self.training:
+--- /home/sehaxe/dormouse2/wt-phase0-snap/src/dormouse_train/train/graph.py	2026-12-16 03:34:10.000000000 +0300
++++ /dev/shm/cgw_work/src/dormouse_train/train/graph.py	2026-12-22 03:44:20.650849879 +0300
+@@ -170,6 +170,7 @@
+         param_clip: PerParamClip | None = None,
+         body_only: bool = False,
+         distributed: bool = False,
++        cgw_mode: str = "none",
+     ) -> None:
+         """Warm up, capture, and put the model and optimizer back where they were."""
+         if math.isnan(clip):
+@@ -183,6 +184,12 @@
+                 "use the loss-unit ceiling (1.0 in this recipe) or math.inf for none",
+             )
+         self.body_only = body_only
++        if cgw_mode not in ("none", "variance", "excess"):
++            raise LoudError(
++                f"unknown cgw_mode={cgw_mode!r}",
++                "use 'variance' (precomputed w), 'excess' (online H-excess) or 'none'",
++            )
++        self.cgw_mode = cgw_mode
+         lr = optimizer.param_groups[0]["lr"]
+         if body_only:
+             # The eager step after the replay reads a Python rate: a tensor
+@@ -279,6 +286,16 @@
+         self.host_y = torch.zeros(self.batch, self.seq_len, dtype=torch.int64, pin_memory=True)
+         self.x = torch.zeros(self.batch, self.seq_len, dtype=torch.int64, device=self.device)
+         self.y = torch.zeros(self.batch, self.seq_len, dtype=torch.int64, device=self.device)
++        if self.cgw_mode != "none":
++            self.host_cgw = torch.zeros(
++                self.batch, self.seq_len, dtype=torch.float32, pin_memory=True
++            )
++            self.cgw = torch.zeros(
++                self.batch, self.seq_len, dtype=torch.float32, device=self.device
++            )
++        else:
++            self.host_cgw = None
++            self.cgw = None
+         self.loss = torch.zeros((), device=self.device)
+         self.norm = torch.zeros((), device=self.device)
+         self._bad = torch.zeros((), dtype=torch.int64, device=self.device)
+@@ -293,6 +310,9 @@
+         """
+         self.x.copy_(self.host_x, non_blocking=True)
+         self.y.copy_(self.host_y, non_blocking=True)
++        if self.cgw_mode != "none":
++            assert self.cgw is not None and self.host_cgw is not None
++            self.cgw.copy_(self.host_cgw, non_blocking=True)
+         # Codes are rebuilt inside the graph once per replay: the weights move
+         # on every replay, so a frozen pack would go stale immediately.
+         self._code_builds = quant.prepare(self.model)
+@@ -302,7 +322,12 @@
+             self.hooks(),
+             quant.deferred_scale(),
+         ):
+-            loss = self.model.loss(self.x, self.y)
++            if self.cgw_mode == "variance":
++                loss = self.model.loss(self.x, self.y, mask=self.cgw, fixed_mass=float(self.tokens))
++            elif self.cgw_mode == "excess":
++                loss = self.model.loss(self.x, self.y, cgw_h=self.cgw.reshape(-1))
++            else:
++                loss = self.model.loss(self.x, self.y)
+         self._fp4_store = self.model.fp4_store_used
+         return loss
+ 
+@@ -500,6 +525,7 @@
+         y: torch.Tensor,
+         *,
+         lr: float,
++        cgw: torch.Tensor | None = None,
+     ) -> StepResult:  # pragma: no cover - replays a captured graph
+         """Replay one recorded step on `x`/`y [batch, seq]`; results stay on device.
+ 
+@@ -517,6 +543,14 @@
+         self.set_lr(lr)
+         self.host_x.copy_(x)
+         self.host_y.copy_(y)
++        if self.cgw_mode != "none":
++            if cgw is None:
++                raise LoudError(
++                    f"cuda_graph CGW mode {self.cgw_mode!r} needs per-step weights/H",
++                    "pass cgw=[batch, seq] float32 every replay",
++                )
++            assert self.host_cgw is not None
++            self.host_cgw.copy_(cgw.reshape(self.batch, self.seq_len))
+         self.graph.replay()
+         if self.body_only:
+             self.optimizer.step()
+--- /home/sehaxe/dormouse2/wt-phase0-snap/src/dormouse_train/train/step.py	2026-12-16 03:34:10.000000000 +0300
++++ /dev/shm/cgw_work/src/dormouse_train/train/step.py	2026-12-22 03:44:20.650943552 +0300
+@@ -72,6 +72,8 @@
+     sync_checks: bool = False,
+     param_clip: PerParamClip | None = None,
+     dist: GradSync | None = None,
++    fixed_mass: float | None = None,
++    cgw_h: torch.Tensor | None = None,
+ ) -> StepResult:
+     """One optimizer step on `x`/`y`, shaped `[batch, seq]` or `[accum, batch, seq]`.
+ 
+@@ -146,6 +148,8 @@
+                     y[micro],
+                     mask=None if mask is None else mask[micro],
+                     counters=counters,
++                    fixed_mass=fixed_mass,
++                    cgw_h=cgw_h,
+                 )
+             if masses is None:
+                 share = 1.0 / accum
+--- /home/sehaxe/dormouse2/wt-phase0-snap/src/dormouse_train/train/trainer.py	2026-12-16 03:34:10.000000000 +0300
++++ /dev/shm/cgw_work/src/dormouse_train/train/trainer.py	2026-12-22 03:44:42.748993616 +0300
+@@ -428,6 +428,75 @@
+                     "budget; a design that misses the budget is wrong before training starts",
+                 )
+         counters = wire(config, model, engine=engine, clip=clip, device=self.device)
++        cgw_mode = (os.environ.get("CGW_MODE") or "none").strip().lower()
++        cgw_weights = None
++        cgw_H = None
++        self.cgw_info: dict[str, Any] = {"mode": cgw_mode}
++        if cgw_mode != "none":
++            if cgw_mode not in ("variance", "excess"):
++                raise LoudError(
++                    f"unknown CGW_MODE={cgw_mode!r}",
++                    "use 'variance' (w ~ 1/(eps+H)) or 'excess' (w ~ relu(CE-H))",
++                )
++            import numpy as _np
++
++            hpath = os.environ.get("CGW_H", "")
++            if not hpath or not Path(hpath).exists():
++                raise LoudError(
++                    f"CGW_MODE={cgw_mode} needs CGW_H pointing at H_train.bin, got {hpath!r}",
++                    "build H_train.bin (float32 [steps*span]) with tools/cgw_train_ppm",
++                )
++            span_h = config.model.seq_len * config.train.pack_docs
++            arr = _np.fromfile(hpath, dtype=_np.float32)
++            need = int(total) * span_h
++            if arr.size < need:
++                raise LoudError(
++                    f"CGW_H holds {arr.size} floats, need {need} for {total} steps x {span_h}",
++                    "rebuild H for the full budget",
++                )
++            H = _np.array(arr[:need].reshape(int(total), span_h), dtype=_np.float64)
++            shuffled = bool(os.environ.get("CGW_SHUFFLE", ""))
++            if shuffled:
++                rng = _np.random.default_rng(int(os.environ.get("CGW_SHUFFLE_SEED", "12345")))
++                perm = rng.permutation(span_h)
++                H = H[:, perm]
++            self.cgw_info.update(
++                {
++                    "H_path": hpath,
++                    "shuffle": shuffled,
++                    "shuffle_seed": int(os.environ.get("CGW_SHUFFLE_SEED", "12345")),
++                    "positions": need,
++                    "H_mean": float(H.mean()),
++                    "H_min": float(H.min()),
++                    "H_max": float(H.max()),
++                    "H_p50": float(_np.percentile(H, 50)),
++                    "H_p99": float(_np.percentile(H, 99)),
++                }
++            )
++            if cgw_mode == "variance":
++                eps = float(os.environ.get("CGW_EPS", "1.0"))
++                W = 1.0 / (eps + H)
++                W = W / W.mean(axis=1, keepdims=True)
++                cgw_weights = torch.from_numpy(W.astype(_np.float32))
++                self.cgw_info.update(
++                    {
++                        "eps": eps,
++                        "w_mean": float(W.mean()),
++                        "w_min": float(W.min()),
++                        "w_max": float(W.max()),
++                        "row_mean_max_abs_err": float(_np.abs(W.mean(axis=1) - 1.0).max()),
++                        "zero_weight_frac": float((W == 0.0).mean()),
++                    }
++                )
++                del W
++            else:
++                cgw_H = torch.from_numpy(H.astype(_np.float32))
++            del H, arr
++            counters.enable(
++                "cgw",
++                counter="cgw_steps",
++                why=f"each training step must apply CGW {cgw_mode} weights",
++            )
+         #: Identity of the token stream, taken once, journalled and checkpointed. A rebuild in
+         #: place keeps the path and changes every window, so a path is not an identity.
+         corpus = corpus_stamp(config.data.train)
+@@ -487,6 +556,7 @@
+                 param_clip=clip,
+                 body_only=config.train.optimizer == "adamw8bit",
+                 distributed=self.topology.world_size > 1,
++                cgw_mode=cgw_mode,
+             )
+ 
+         sft = config.data.kind == "sft"
+@@ -665,20 +735,41 @@
+             mask = (
+                 None if not masks else (masks[0] if config.train.accum == 1 else torch.stack(masks))
+             )
++            cgw_t = None
++            if cgw_mode == "variance":
++                assert cgw_weights is not None
++                cgw_t = cgw_weights[step]
++            elif cgw_mode == "excess":
++                assert cgw_H is not None
++                cgw_t = cgw_H[step]
+             if graph is not None:
+-                result = graph.step(x, y, lr=lr)
++                result = graph.step(x, y, lr=lr, cgw=cgw_t)
+             else:
++                eager_mask = None if mask is None else mask.to(self.device)
++                eager_fixed_mass = None
++                eager_h = None
++                if cgw_mode == "variance":
++                    assert cgw_t is not None
++                    eager_mask = cgw_t.reshape(x.shape[0], span).to(self.device)
++                    eager_fixed_mass = float(span)
++                elif cgw_mode == "excess":
++                    assert cgw_t is not None
++                    eager_h = cgw_t.to(self.device)
+                 result = train_step(
+                     model,
+                     optimizer,
+                     x.to(self.device),
+                     y.to(self.device),
+                     clip=config.train.grad_clip,
+-                    mask=None if mask is None else mask.to(self.device),
++                    mask=eager_mask,
+                     counters=counters,
+                     param_clip=clip,
+                     dist=self.grad_sync,
++                    fixed_mass=eager_fixed_mass,
++                    cgw_h=eager_h,
+                 )
++            if cgw_mode != "none":
++                counters.count("cgw_steps")
+             step_lowbit: dict[str, int] = {}
+             if graph is None:
+                 #: The eager step reports its own forward calls; the graph reports the
+@@ -829,7 +920,8 @@
+                 #: The journal reaches this step before the checkpoint does,
+                 #: so a resume never replays a step the journal lacks.
+                 _journal_call(journal, "flush")
+-                save_now(done, copy=True)
++                if not os.environ.get("CGW_SKIP_CKPT", ""):
++                    save_now(done, copy=True)
+         #: One line per run for the arithmetic: the share the low-bit projections
+         #: actually reached, and how many quantiser kernels paid for it. A run can
+         #: never silently use the wrong branch without this line disagreeing.

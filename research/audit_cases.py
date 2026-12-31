@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from dormouse_train.model.slots import SlotMemory
 from torch import nn
 
 from dormouse_train.config import ModelConfig
@@ -15,7 +16,6 @@ from dormouse_train.data.sft import SFTBin
 from dormouse_train.eval.bpb import bpb, heldout_bytes_per_token
 from dormouse_train.eval.sft import sft_heldout_loss
 from dormouse_train.model.model import DormouseModel
-from dormouse_train.model.slots import SlotMemory
 from dormouse_train.train.gradclip import PerParamClip
 
 

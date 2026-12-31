@@ -1,0 +1,64 @@
+# SG-Top2 short S2 E=256 F_e=23, causal prefix-mean + sign eta=0.05 (beta=0.2 via env),
+# explicit capacity=256 (4x mean 64), weight_average=0; 1000 steps / 8,192,000 tokens,
+# seed 0. total=193,710,427 active=32,182,429 (+3.8% vs E128 top-1). Iso-FLOPs
+# routed path: 2x23 = 46 active width; 256x23 = 128x46 routed params. The wider
+# 256-row router adds 1.18M active/total params (the rest of the delta).
+[model]
+layers = 12
+d_model = 768
+n_heads = 12
+n_kv_heads = 2
+head_dim = 64
+d_ffn = 256
+vocab = 32773
+seq_len = 2048
+attn_pattern = ["kda", "kda", "gqa"]
+c_lat = 64
+kda_chunk = 64
+weight_qat = "ternary_native"
+lowbit_mode = "nvfp4"
+hi_precision_blocks = 1
+factor_bits = 2
+embed_rank = 128
+ffn_tsct_rank = 0
+moe_experts = 256
+moe_topk = 2
+moe_shared = 1
+moe_expert_ffn = 23
+moe_sg_top1 = true
+moe_dispatch = "capacity"
+moe_capacity = 256
+loop_passes = 1
+loop_start_frac = 0.0
+loop_end_frac = 1.0
+activation_store = "bf16"
+
+[data]
+train = "/home/sehaxe/dormouse2/train/data-pretrain-bound/train.bin"
+heldout = "/home/sehaxe/dormouse2/train/data-agentic-special/heldout.bin"
+tokenizer = "/home/sehaxe/dormouse2/wt-v3/tokenizer32k_special.json"
+dtype = "uint16"
+
+[train]
+tokens = 8192000
+batch = 1
+pack_docs = 4
+lr = 1e-5
+warmup = 0.02
+schedule = "wsd"
+min_lr_ratio = 0.1
+seed = 0
+out = "/home/sehaxe/dormouse2/wt-v3/research/sgtop1/runs/e256_f23_top2"
+eval_batches = 16
+eval_every = 500
+ckpt_every = 1000
+grad_clip = 1.0
+param_clip = 4.0
+param_clip_decay = 0.99
+weight_average = 0.0
+bytes_per_token = 2.911783
+grad_checkpoint = true
+cuda_graph = true
+shadow_dtype = "bf16"
+optimizer = "adamw8bit"
+max_file_mb = 0.0

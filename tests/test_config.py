@@ -8,6 +8,7 @@ import pytest
 from dormouse_core.errors import LoudError
 
 from dormouse_train.config_load import load_config
+from dormouse_train.config_validate import check_data_paths
 
 
 def write_config(
@@ -151,6 +152,19 @@ def test_compile_and_graph_flags_are_optional(tmp_path: Path) -> None:
     assert (config.train.torch_compile, config.train.cuda_graph) == (True, True)
 
 
+def test_cuda_graph_accepts_fp4_dx_and_both_arms(tmp_path: Path) -> None:
+    """dx/both capture cleanly since the dx pack became module-owned; no config refusal."""
+    for backward in ("dx", "both"):
+        path = write_config(
+            tmp_path,
+            model={"lowbit_backward": f'"{backward}"', "lowbit_mode": '"fp4"'},
+            train={"cuda_graph": True},
+        )
+        config = load_config(path)
+        assert config.model.lowbit_backward == backward
+        assert config.train.cuda_graph is True
+
+
 def test_seq_len_zero_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="seq_len must be > 0"):
         load_config(write_config(tmp_path, seq_len=0))
@@ -175,8 +189,21 @@ def test_missing_data_path_is_refused(tmp_path: Path) -> None:
     config = config.replace("train.bin", "absent.bin")
     path = tmp_path / "missing.toml"
     path.write_text(config, encoding="utf-8")
+    loaded = load_config(path)
     with pytest.raises(ValueError, match=r"data\.train does not exist"):
-        load_config(path)
+        check_data_paths(loaded)
+
+
+def test_load_config_ignores_missing_data_paths(tmp_path: Path) -> None:
+    """Schema validation must work on a clean checkout with no data files."""
+    config = write_config(tmp_path).read_text(encoding="utf-8")
+    config = config.replace(str(tmp_path / "train.bin"), "/nonexistent/train.bin")
+    path = tmp_path / "absent-data.toml"
+    path.write_text(config, encoding="utf-8")
+    loaded = load_config(path)
+    assert loaded.data.train == Path("/nonexistent/train.bin")
+    with pytest.raises(ValueError, match=r"data\.train does not exist"):
+        check_data_paths(loaded)
 
 
 def test_missing_file_is_refused(tmp_path: Path) -> None:
@@ -486,6 +513,48 @@ def test_four_bit_weights_refuse_the_ternary_block_split(tmp_path: Path) -> None
 def test_four_bit_weights_load_alone(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, weight_qat="int4_native"))
     assert config.model.weight_qat == "int4_native"
+
+
+def test_nvfp4_weights_load_alone_and_refuse_the_ternary_forward(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, weight_qat="nvfp4"))
+    assert config.model.weight_qat == "nvfp4"
+    path = write_config(tmp_path, weight_qat="nvfp4", model={"lowbit_mode": '"nvfp4"'})
+    with pytest.raises(LoudError, match=r"lowbit_mode"):
+        load_config(path)
+
+
+def test_hi_precision_blocks_default_to_nvfp4_and_select_int4_on_request(
+    tmp_path: Path,
+) -> None:
+    from dormouse_train.model.lowbit import NativeInt4Linear, NativeNvfp4Linear
+    from dormouse_train.model.model import DormouseModel
+    from dormouse_train.train.resume import _RESUME_KEYS
+
+    assert ("model", "hi_precision_qat") in _RESUME_KEYS
+
+    config = load_config(
+        write_config(tmp_path, weight_qat="ternary_native", model={"hi_precision_blocks": 1})
+    )
+    assert config.model.hi_precision_qat == "nvfp4"
+    model = DormouseModel(config.model)
+    assert isinstance(model.blocks[0].attn.q_proj, NativeNvfp4Linear)
+    assert type(model.blocks[1].attn.q_proj).__name__ == "NativeTernaryLinear"
+    legacy = load_config(
+        write_config(
+            tmp_path,
+            weight_qat="ternary_native",
+            model={"hi_precision_blocks": 1, "hi_precision_qat": '"int4_native"'},
+        )
+    )
+    legacy_model = DormouseModel(legacy.model)
+    assert isinstance(legacy_model.blocks[0].attn.q_proj, NativeInt4Linear)
+    bad = write_config(
+        tmp_path,
+        weight_qat="ternary_native",
+        model={"hi_precision_blocks": 1, "hi_precision_qat": '"int8"'},
+    )
+    with pytest.raises(LoudError, match=r"hi_precision_qat"):
+        load_config(bad)
 
 
 def test_four_bit_weights_arm_no_ternary_code_cache(tmp_path: Path) -> None:

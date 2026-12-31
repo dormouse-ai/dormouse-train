@@ -37,7 +37,7 @@ def sft_heldout_loss(
                 x, y, mask = tokens.eval_batch(index, batch, seq_len)
                 x, y, mask = x.to(target), y.to(target), mask.to(target)
                 supervised = int(mask.sum())
-                total += float(model.loss(x, y, mask=mask)) * supervised
+                total += float(model.loss(x, y, mask=mask, fp32_ce=True)) * supervised
                 seen += supervised
     finally:
         model.train(was_training)  # scoring is not a mode switch for the caller

@@ -3,7 +3,62 @@
 All notable changes to `dormouse-train`. Format follows Keep a Changelog; versions are
 tagged on `main`.
 
-## [0.2.1] — 2026-12-06
+## [Unreleased] - v3 research line (2026-12)
+
+### Added
+
+- MSA2-lite sparse block attention (`model/msa2.py`): shared-KV MQA, learned softmax
+  pool indexer, block top-k, KL alignment, 2-layer lookahead; shipped in
+  `configs/650m_moe_latent_msa2.toml` and `configs/train600m_msa2.toml` (10 KDA + 5
+  MSA2-lite; GQA removed from this recipe, `650m_moe_latent_gqa.toml` keeps the GQA
+  control).
+- K3 Stable LatentMoE and SG-Top1 router: E64 latent width 192, full-width shared
+  expert, raw sigmoid top-1 gate, fp32 Quantile-Balancing/sign selection bias,
+  compact dropless dispatch (`model/moe.py`, `configs/650m_moe_latent_*.toml`).
+- AttnRes P1 (`attnres=true`, `loop_passes=1`) in the shipped 650M recipe.
+- Chunked state-passing training (`model.sleep_chunks`): KDA `(S, conv)` and MSA2
+  shared-KV + pooled index-key carry, GQA sliding window; 128k config and tests.
+- IsoQuant 3-bit KV codec (`model/kvquant.py`): SO(4) rotation, Lloyd-Max 3-bit
+  packing, `iso3`/`iso3k` decode modes, fused Triton store/attention.
+- Fused fp32 Muon Triton optimizer kernels (`optim/muon_triton.py`); Muon failed its
+  BPB gate and stays off (`research/MUON-RESULT.md`).
+- Per-layer n-gram embeddings module (`model/ngram_ple.py`, config flags).
+- FP4 activation checkpointing fix: `_FP4Checkpoint` stores packed codes and scales
+  and replays upcast in backward; wired into AttnRes checkpoints.
+- 2B E216 recipe documented (1,999,638,321 total, 97,455,921 active, 516.3 MB packed).
+
+### Changed
+
+- `make check` also runs `tools/repro.py`; file-size cap is 5200 lines (raised from 660
+  with a HISTORY note for the fused-kernel monoliths) and the coverage floor is 60
+  (CPU-only CI skips every Triton/CUDA path; measured 60.8% at 1697 passed).
+- `load_config`/`validate` validate the schema only; data-file existence moved to
+  `check_data_paths`, called by `preflight` and the `smoke`/`train`/`eval` CLI commands,
+  so shipped configs can be loaded on a machine without the data mount.
+- `tests/test_config_budget.py` skips the data-path checks when the external directory
+  does not exist (reason names the path).
+- `tools/anti_slop.py` allows the 26 legitimate `.item()`/`data_ptr` sites by
+  `file:line` with per-line reasons.
+- `650m_moe_latent_msa2.toml` / `650m_moe_latent_gqa.toml` are the reference 650M
+  configs: AdamW8Bit + bf16 shadow, ternary weights with block 0 nvfp4, nvfp4
+  activations, gradient checkpointing, CUDA graph.
+- Documentation refreshed: `README.md`, `docs/ARCHITECTURE.md`,
+  `docs/CURRENT-STATE.md`; old architecture diagram assets removed.
+
+### Research results recorded (not shipped defaults)
+
+- MSA2-lite 191M: quality at noise, speed gate FAIL; KDA-mix NO-GO
+  (`research/EXP-MSA2-RESULT.md`, `research/EXP-KDA-MIX-RESULT.md`).
+- AttnRes P1 PASS; MSAR/mHC NO-GO (`research/EXP-ATTNRES-ALT-RESULT.md`).
+- PLE PASS on byte-LM screen (`research/EXP-NGRAM-PLE-RESULT.md`).
+- 128k state-passing works; quality parity vs 32k not shown
+  (`research/longctx/RESULT.md`).
+- Muon FAIL, TetraBack FAIL, UpLoop NO-GO, 191M loops NO-GO, RotQuant NO-GO,
+  4-bit optimizer FAIL (`research/MUON-RESULT.md`,
+  `research/EXP-TETRABACK-RESULT.md`, `research/EXP-UPLOOP-RESULT.md`,
+  `research/EXP-LOOPS-SCREEN-RESULT.md`, `research/rotquant/RESULT.md`).
+
+## [0.2.1] - 2026-12-06
 
 ### Fixed
 
@@ -11,7 +66,7 @@ tagged on `main`.
   `dormouse-kernels` checkout installs the public engine, the `dorm-train` console script,
   and the dev tools. The kernels extra still installs from the path when it is present.
 
-## [0.2.0] — 2026-12-06
+## [0.2.0] - 2026-12-06
 
 ### Added
 
@@ -69,7 +124,7 @@ tagged on `main`.
   apply.
 - Boundary scoring uses the cost of the next byte instead of a self-prediction.
 
-## [0.1.2] — 2026-12-04
+## [0.1.2] - 2026-12-04
 
 ### Added
 
@@ -84,13 +139,13 @@ tagged on `main`.
 - `health` tolerates malformed journal lines instead of crashing in the tool that reports
   problems.
 
-## [0.1.1] — 2026-12-04
+## [0.1.1] - 2026-12-04
 
 ### Added
 
 - `cuda_graph` for ternary weights: the straight-through count is measured once during
   capture and reported per replay, which is exact by construction. Measured on a 74M
-  ternary model: 0.566 → 0.356 s/step, 14.5k → 23.0k tokens/s.
+  ternary model: 0.566 -> 0.356 s/step, 14.5k -> 23.0k tokens/s.
 - `tools/repro.py` and `make repro`: a synthetic 32k-BPE corpus, five real optimizer steps
   and one eval on CPU, so a stranger can run the engine without our data.
 - `dorm-train health --dir RUN`: newest step, its age, tokens per step, checkpoint step;
@@ -123,7 +178,7 @@ tagged on `main`.
 - A resume from an eager checkpoint into the graph path rebuilds the device learning-rate
   tensor instead of failing.
 
-## [0.1.0] — 2026-12-03
+## [0.1.0] - 2026-12-03
 
 First tagged engine: config, token bins, GQA/KDA/CSA/HCA blocks, loops, Muon, 8-bit
 AdamW, ADana, SFT bins, BPB evaluation, CUDA graphs, file-size and anti-slop gates.

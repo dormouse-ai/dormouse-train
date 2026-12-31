@@ -44,7 +44,7 @@ def _ce_fwd_kernel(  # type: ignore[no-untyped-def]
     for start in range(0, vocab, BLOCK):
         cols = start + tl.arange(0, BLOCK)
         keep = cols < vocab
-        x = tl.load(logits + row * stride_m + cols, mask=keep, other=-float("inf"))
+        x = tl.load(logits + row * stride_m + cols, mask=keep, other=-float("inf")).to(tl.float32)
         tile_max = tl.max(x, 0)
         new_max = tl.maximum(top, tile_max)
         total = total * tl.exp(top - new_max) + tl.sum(tl.exp(x - new_max), 0)
@@ -74,7 +74,7 @@ def _ce_bwd_kernel(  # type: ignore[no-untyped-def]
     for start in range(0, vocab, BLOCK):
         cols = start + tl.arange(0, BLOCK)
         keep = cols < vocab
-        x = tl.load(logits + row * stride_m + cols, mask=keep, other=-float("inf"))
+        x = tl.load(logits + row * stride_m + cols, mask=keep, other=-float("inf")).to(tl.float32)
         p = tl.exp(x - top)
         p = tl.where(cols == target, p - 1.0, p)
         tl.store(dlogits + row * stride_m + cols, p * scale, mask=keep)
@@ -94,7 +94,7 @@ class _FusedCE(torch.autograd.Function):
         lse = torch.empty(rows, device=logits.device, dtype=torch.float32)
         _ce_fwd_kernel[(rows,)](logits, lse, rows, vocab, logits.stride(0), BLOCK=BLOCK_V)
         #: The target logit is one element per row; gathering it costs a [rows] read.
-        picked = logits.gather(1, targets[:, None]).squeeze(1)
+        picked = logits.gather(1, targets[:, None]).squeeze(1).to(torch.float32)
         per_row = lse - picked
         mass = float(rows)
         if weights is not None:
@@ -109,11 +109,11 @@ class _FusedCE(torch.autograd.Function):
     def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None]:
         logits, targets, weights, lse = ctx.saved_tensors
         rows = ctx.rows
-        scale = grad / ctx.mass
+        scale = grad.float() / ctx.mass
         if weights is not None:
             scales = (weights * scale).to(torch.float32)
         else:
-            scales = torch.full((rows,), scale, device=logits.device, dtype=torch.float32)
+            scales = torch.ones(rows, device=logits.device, dtype=torch.float32) * scale
         dlogits = torch.empty_like(logits)
         _ce_bwd_kernel[(rows,)](
             logits,
@@ -135,8 +135,8 @@ def fused_ce(
     weights: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Mean cross-entropy of ``targets`` under ``logits [rows, vocab]``, one pass."""
-    if logits.dtype != torch.float32 or logits.stride(-1) != 1:
-        raise ValueError(f"fused_ce needs contiguous fp32 logits, got {logits.dtype}")
+    if logits.dtype not in (torch.float32, torch.bfloat16) or logits.stride(-1) != 1:
+        raise ValueError(f"fused_ce needs contiguous fp32/bf16 logits, got {logits.dtype}")
     loss: torch.Tensor = _FusedCE.apply(logits, targets, weights)
     return loss
 

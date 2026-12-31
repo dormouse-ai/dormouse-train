@@ -17,7 +17,86 @@ DEFAULT_ROOT = REPO / "src" / "dormouse_train"
 
 #: "path/to/file.py:line" -> why the sync point is legitimate. Add one entry per
 #: line with a reason; there is deliberately no blanket skip.
-ALLOWED: dict[str, str] = {}
+ALLOWED: dict[str, str] = {
+    "src/dormouse_train/model/fp4_bwd.py:543": (
+        "tpack cache key (address + numel) for alias lookup; host metadata, not a kernel arg"
+    ),
+    "src/dormouse_train/model/lowbit.py:42": (
+        "module-import bf16 rounding of 1e-8 on a CPU scalar tensor; not in a step"
+    ),
+    "src/dormouse_train/model/moe.py:1824": (
+        "module-import bf16 rounding of 1e-8 on a CPU scalar tensor; not in a step"
+    ),
+    "src/dormouse_train/model/moe.py:1843": (
+        "buffer-identity comparison to skip a self-copy into a module scratch buffer"
+    ),
+    "src/dormouse_train/model/moe.py:2917": (
+        "bf16 rounding of 1e-8 on a CPU scalar inside cached one-time decode pack"
+    ),
+    "src/dormouse_train/model/quant.py:336": (
+        "scale storage-identity key for tied-scale stash lookup; not a kernel arg"
+    ),
+    "src/dormouse_train/model/quant.py:339": (
+        "scale storage-identity key for tied-scale stash insertion; not a kernel arg"
+    ),
+    "src/dormouse_train/model/quant.py:403": (
+        "scale storage-identity key to consume a tied scale stash once; not a kernel arg"
+    ),
+    "src/dormouse_train/optim/eightbit_triton.py:261": (
+        "parameter pointer table (int64) read by the _update_batched Triton kernel"
+    ),
+    "src/dormouse_train/optim/eightbit_triton.py:262": (
+        "gradient pointer table (int64) read by the _update_batched Triton kernel"
+    ),
+    "src/dormouse_train/optim/eightbit_triton.py:263": (
+        "first-moment pointer table (int64) read by the _update_batched Triton kernel"
+    ),
+    "src/dormouse_train/optim/eightbit_triton.py:264": (
+        "second-moment pointer table (int64) read by the _update_batched Triton kernel"
+    ),
+    "src/dormouse_train/optim/eightbit_triton.py:265": (
+        "first-moment scale pointer table (int64) read by the _update_batched kernel"
+    ),
+    "src/dormouse_train/optim/eightbit_triton.py:266": (
+        "second-moment scale pointer table (int64) read by the _update_batched kernel"
+    ),
+    "src/dormouse_train/optim/eightbit_triton.py:268": (
+        "per-factor clip pointer table (int64) read by the _update_batched Triton kernel"
+    ),
+    "src/dormouse_train/optim/eightbit_triton.py:270": (
+        "fallback gradient pointer table for launches without per-factor scales"
+    ),
+    "src/dormouse_train/optim/muon_triton.py:554": (
+        "grad pointer + element offset packed into the chunk int64 table read by Triton"
+    ),
+    "src/dormouse_train/optim/muon_triton.py:645": (
+        "work_a scratch base address for the chunk int64 pointer table read by Triton"
+    ),
+    "src/dormouse_train/optim/muon_triton.py:646": (
+        "work_b scratch base address for the chunk int64 pointer table read by Triton"
+    ),
+    "src/dormouse_train/optim/muon_triton.py:653": (
+        "parameter pointer + element offset packed into the chunk int64 table read by Triton"
+    ),
+    "src/dormouse_train/optim/muon_triton.py:656": (
+        "momentum pointer + element offset packed into the chunk int64 table read by Triton"
+    ),
+    "src/dormouse_train/train/checkpoint.py:205": (
+        "storage identity (device, address) for shard alias dedup; host metadata only"
+    ),
+    "src/dormouse_train/train/gate.py:40": (
+        "held-out gate scalar norm readout for the host journal; periodic, not per step"
+    ),
+    "src/dormouse_train/train/gradclip.py:333": (
+        "gradient pointer table (int64) read by the fused gradclip Triton kernels"
+    ),
+    "src/dormouse_train/train/gradclip.py:481": (
+        "gradient pointer table (int64) read by the _tail_kernel Triton kernel"
+    ),
+    "src/dormouse_train/train/gradclip.py:728": (
+        "gradient pointer table (int64) read by the _peak_sq_kernel Triton kernel"
+    ),
+}
 
 
 def offenses(source: str, filename: str) -> list[tuple[int, str]]:

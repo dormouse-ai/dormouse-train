@@ -1,0 +1,67 @@
+{
+  "config": "/home/sehaxe/dormouse2/train/configs/pretrain_v3_650m.toml",
+  "kind": "recompute_probe",
+  "measured_steps": 1,
+  "runs": [
+    {
+      "build_s": 6.608,
+      "config": "/home/sehaxe/dormouse2/train/configs/pretrain_v3_650m.toml",
+      "elapsed_s": 13.55,
+      "gpu": "NVIDIA GeForce RTX 5070 Ti",
+      "gpu_total_gib": 15.527,
+      "grad_checkpoint": false,
+      "kind": "recompute_probe",
+      "memory": {
+        "after_build": {
+          "allocated_gib": 1.269,
+          "free_gib": 10.635,
+          "peak_allocated_gib": 2.552,
+          "peak_reserved_gib": 2.584,
+          "reserved_gib": 2.584
+        },
+        "after_warmup": {
+          "allocated_gib": 5.876,
+          "free_gib": 6.568,
+          "peak_allocated_gib": 6.285,
+          "peak_reserved_gib": 6.52,
+          "reserved_gib": 6.52
+        },
+        "steady_peak": {
+          "allocated_gib": 5.925,
+          "free_gib": 3.965,
+          "peak_allocated_gib": 8.778,
+          "peak_reserved_gib": 9.123,
+          "reserved_gib": 9.123
+        }
+      },
+      "model_seq_len": 1024,
+      "pack_docs": 1,
+      "seq_len": 1024,
+      "stage": "done",
+      "status": "ok",
+      "steps_requested": 1,
+      "timing_ms": {
+        "phases_median_ms": {
+          "backward": 78.841,
+          "clip_norm": 5.495,
+          "finite": 2.376,
+          "forward": 85.885,
+          "optimizer": 10.866,
+          "param_clip": 30.282,
+          "prepare": 40.701,
+          "scale_grads": 17.794,
+          "scrub": 3.765,
+          "total": 277.957,
+          "zero_grad": 1.951
+        },
+        "step_wall_ms": [
+          277.999
+        ]
+      },
+      "tokens": 1024,
+      "torch": "2.15.0+cu132",
+      "warmup": 1
+    }
+  ],
+  "warmup": 1
+}
