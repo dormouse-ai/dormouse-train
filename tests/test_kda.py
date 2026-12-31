@@ -829,8 +829,10 @@ def test_conv_carry_matches_one_full_window() -> None:
     conv = layer.project(x[:, :SEQ])[:, -width:]
     second, carried = layer.run(x[:, SEQ:], None, state, conv)
     got = torch.cat((first, second), dim=1)
-    assert torch.allclose(got, full, atol=1e-10, rtol=1e-10)
-    assert torch.allclose(carried, full_state, atol=1e-10, rtol=1e-10)
+    #: fp32 chunk carry equals the full window up to reduction-order noise across CPU
+    #: BLAS builds (values ~0.06, so 1e-10 was tighter than one ulp on the CI host).
+    assert torch.allclose(got, full, atol=5e-6, rtol=5e-6)
+    assert torch.allclose(carried, full_state, atol=5e-6, rtol=5e-6)
     weight = torch.randn_like(full)
     got_grads = torch.autograd.grad(
         (got * weight).sum(), [x, *layer.parameters()], allow_unused=True

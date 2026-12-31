@@ -8,6 +8,7 @@ import http.client
 import importlib.util
 import json
 import socket
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("serve_openai", ROOT / "tools" / "serve_openai.py")
 assert SPEC and SPEC.loader
 server_mod = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = server_mod
 SPEC.loader.exec_module(server_mod)
 Engine = server_mod.Engine
 PromptTooLong = server_mod.PromptTooLong
@@ -403,7 +405,11 @@ def test_a_deeply_nested_body_is_a_400_not_a_disconnect(
     depth = 100_000
     status, body = _post(host, port, b"[" * depth + b"]" * depth)
     assert status == 400
-    assert "nested" in body["error"]["message"]
+    # Python 3.15's json raises RecursionError; 3.14 decodes deep arrays iteratively
+    # and the object check fires instead. Either way the client gets a 400, not a
+    # disconnect.
+    message = body["error"]["message"]
+    assert "nested" in message or "JSON object" in message
     assert engine.calls == []
 
 
