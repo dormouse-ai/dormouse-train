@@ -605,8 +605,12 @@ def check_data_paths(config: Config) -> None:
         ("data.train", d.train),
         ("data.heldout", d.heldout),
         ("data.tokenizer", d.tokenizer),
+        ("data.replay", d.replay),
+        ("data.base_heldout", d.base_heldout),
     ):
-        _need(path.exists(), f"{label} does not exist: {path}")
+        if path is None:
+            continue
+        _need(path.is_file(), f"{label} does not exist: {path}")
 
 
 #: Fields the sandbox move removed from the schema, by mechanism family. An archive

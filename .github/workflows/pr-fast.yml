@@ -27,10 +27,10 @@ jobs:
       - name: siblings
         run: |
           if [ -d ../core/.git ]; then
-            git -C ../core fetch --depth 1 origin refs/tags/v0.1.0
+            git -C ../core fetch --depth 1 origin refs/tags/v0.1.2
             git -C ../core checkout --detach FETCH_HEAD
           else
-            git clone --depth 1 --branch v0.1.0 https://github.com/dormouse-ai/dormouse-core ../core
+            git clone --depth 1 --branch v0.1.2 https://github.com/dormouse-ai/dormouse-core ../core
           fi
       - name: install
         env:
