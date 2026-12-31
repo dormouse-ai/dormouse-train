@@ -198,9 +198,7 @@ def main():
     ap.add_argument("--rank", type=int, default=8)
     ap.add_argument("--steps", type=int, default=60)
     ap.add_argument("--lr", type=float, default=2e-5)
-    ap.add_argument(
-        "--out", default="../wt-v3/research/EXP-SSB-PAL-pal-oracle.json"
-    )
+    ap.add_argument("--out", default="../wt-v3/research/EXP-SSB-PAL-pal-oracle.json")
     args = ap.parse_args()
 
     t0 = time.time()

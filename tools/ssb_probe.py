@@ -190,9 +190,7 @@ class GQAAttnCapture:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--device", default="cuda")
-    ap.add_argument(
-        "--out", default="../wt-v3/research/EXP-SSB-PAL-ssb-probe.json"
-    )
+    ap.add_argument("--out", default="../wt-v3/research/EXP-SSB-PAL-ssb-probe.json")
     ap.add_argument("--windows", type=int, default=64)
     args = ap.parse_args()
 
