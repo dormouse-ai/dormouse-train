@@ -117,13 +117,16 @@ class _TernarySTE(torch.autograd.Function):
 
 
 def ternary_codes(shadow: torch.Tensor) -> torch.Tensor:
-    """Detached code in {-1,0,+1}: absmean RoundClip (BitNet b1.58)."""
-    return (
-        (shadow.detach() / _threshold(shadow))
-        .round()
-        .maximum(scalars.scalar(-1.0, shadow))
-        .minimum(scalars.scalar(1.0, shadow))
-    )
+    """Detached code in {-1,0,+1} as int8: absmean RoundClip (BitNet b1.58).
+
+    The three codes are exact integers, so int8 is the same value as the fp32 read at
+    a quarter of the bytes; the cache holds one code per weight for the whole step and
+    the STE saves it for the backward, so the dtype is a peak-memory decision.
+    """
+    code = shadow.detach() / _threshold(shadow)
+    code.round_()
+    code.clamp_(scalars.scalar(-1.0, shadow), scalars.scalar(1.0, shadow))
+    return code.to(torch.int8)
 
 
 def ternarized(shadow: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:

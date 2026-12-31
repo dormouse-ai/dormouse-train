@@ -282,8 +282,12 @@ def quantise(x: torch.Tensor, kind: str) -> tuple[torch.Tensor, torch.Tensor]:
 def weight_codes(t: torch.Tensor, kind: str) -> torch.Tensor:
     """Ternary int8 code -> _scaled_mm/_int_mm operand. Exact: {-1,0,+1} on every grid."""
     if kind == "fp4":
-        nib = ((t != 0).to(torch.uint8) << 1) | ((t < 0).to(torch.uint8) << 3)
-        return (nib[:, 0::2] | (nib[:, 1::2] << 4)).to(torch.uint8).view(torch.float4_e2m1fn_x2)
+        #: E2M1 nibble = level index in bits 0-2, sign in bit 3. For a ternary code the
+        #: index is 2 for |1| and the sign is 1 only for -1, so the int8 bit pattern
+        #: carries both (a 1/0/255 byte is 1/0/1 in bits 0 and 7): one cast, no compares.
+        u = t.to(torch.uint8)
+        nib = ((u & 1) << 1) | ((u >> 7) << 3)
+        return (nib[:, 0::2] | (nib[:, 1::2] << 4)).view(torch.float4_e2m1fn_x2)
     return t.contiguous()
 
 
