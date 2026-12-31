@@ -340,6 +340,44 @@ def validate(config: Config) -> None:
         f"seq_len={m.seq_len} not a multiple of kda_chunk={m.kda_chunk}",
     )
     _need(m.sleep_chunks >= 0, f"model.sleep_chunks must be >= 0, got {m.sleep_chunks}")
+    _need(
+        m.patcher_target_T > 1.0,
+        f"patcher_target_T={m.patcher_target_T} must be > 1 byte per patch",
+    )
+    _need(
+        m.patcher_start_T > 1.0,
+        f"patcher_start_T={m.patcher_start_T} must be > 1 byte per patch",
+    )
+    _need(
+        m.patcher_max_patch_len >= 2,
+        f"patcher_max_patch_len={m.patcher_max_patch_len} must be >= 2",
+    )
+    _need(
+        m.patcher_window_margin > 0.0,
+        f"patcher_window_margin={m.patcher_window_margin} must be > 0",
+    )
+    _need(
+        not m.patcher_first_byte_only or m.byte_patcher,
+        "patcher_first_byte_only needs byte_patcher=true",
+    )
+    if m.byte_patcher:
+        _need(m.vocab == 257, f"byte_patcher needs model.vocab=257, got {m.vocab}")
+        _need(d.kind == "pretrain", "byte_patcher refuses data.kind=sft")
+        _need(d.dtype == "uint8", f"byte_patcher needs data.dtype='uint8', got {d.dtype!r}")
+        _need(
+            not t.cuda_graph,
+            "byte_patcher refuses cuda_graph: patch counts and cut thresholds vary per step",
+        )
+        _need(
+            m.sleep_chunks == 0,
+            "byte_patcher refuses sleep_chunks: patches already cross the window",
+        )
+        _need(not m.loop_scan, "byte_patcher refuses loop_scan")
+        _need(not m.format_rank, "byte_patcher refuses format_rank")
+        _need(
+            not m.embed_rank,
+            "byte_patcher replaces the token table; set embed_rank=0",
+        )
     if m.sleep_chunks:
         _need("kda" in kinds, f"sleep_chunks needs a kda layer to carry S, got {m.sleep_chunks}")
         _need(

@@ -18,10 +18,12 @@ from dormouse_core.journal import Journal
 
 from ..config import Config
 from ..data.bin import TokenBin
+from ..data.bytes import ByteBin
 from ..data.replay import ReplayMix
 from ..data.sft import SFTBin
-from ..eval.bpb import bpb, heldout_bytes_per_token, heldout_loss
+from ..eval.bpb import bpb, byte_heldout_loss, heldout_bytes_per_token, heldout_loss
 from ..model import lowbit_mm, quant
+from ..model.byte_patch import byte_window_bytes, target_T_at
 from ..model.clamp import alpha_clamped, reset_alpha_clamped
 from ..model.model import DormouseModel
 from ..optim import ADAMW_BETAS, WEIGHT_DECAY, build_optimizer
@@ -490,9 +492,13 @@ class Trainer:
             )
 
         sft = config.data.kind == "sft"
-        train_bin: TokenBin | SFTBin | ReplayMix
-        heldout_bin: TokenBin | SFTBin
-        if sft:
+        byte_mode = config.model.byte_patcher
+        train_bin: TokenBin | SFTBin | ReplayMix | ByteBin
+        heldout_bin: TokenBin | SFTBin | ByteBin
+        if byte_mode:
+            train_bin = ByteBin(config.data.train)
+            heldout_bin = ByteBin(config.data.heldout)
+        elif sft:
             train_bin = SFTBin.from_tokenizer(
                 config.data.train, config.data.tokenizer, config.data.dtype
             )
@@ -523,7 +529,7 @@ class Trainer:
             heldout_bin = TokenBin(config.data.heldout, config.data.dtype)
         #: An SFT loss is per supervised token, so its BPB must divide by the bytes of
         #: those tokens; the stream's bytes per token is a denominator from another stream.
-        eval_bytes = self.heldout_bytes
+        eval_bytes = 1.0 if byte_mode else self.heldout_bytes
         if isinstance(heldout_bin, SFTBin):
             eval_bytes = heldout_bin.eval_bytes_per_token(
                 batches=config.train.eval_batches,
@@ -559,7 +565,28 @@ class Trainer:
         def quantised(stats: dict[str, int]) -> int:
             return sum(value for key, value in stats.items() if key.startswith("quantise_"))
 
+        byte_eval_stats: dict[str, Any] | None = None
+
         def score() -> float:
+            nonlocal byte_eval_stats
+            if byte_mode:
+                assert isinstance(heldout_bin, ByteBin)
+                value, _scored, stats = byte_heldout_loss(
+                    model,
+                    heldout_bin,
+                    batches=config.train.eval_batches,
+                    batch=config.train.batch,
+                    window_bytes=byte_window_bytes(
+                        config.model.seq_len,
+                        config.model.patcher_target_T,
+                        margin=config.model.patcher_window_margin,
+                    ),
+                    target_T=config.model.patcher_target_T,
+                    device=self.device,
+                )
+                byte_eval_stats = stats
+                return value
+            assert isinstance(heldout_bin, (TokenBin, SFTBin))
             return heldout_loss(
                 model,
                 heldout_bin,
@@ -573,6 +600,10 @@ class Trainer:
         def save_now(at: int, *, copy: bool = False) -> Path | None:
             """The one checkpoint write: rank0 only, journal already flushed."""
             if not rank0:
+                return None
+            if os.environ.get("DORMOUSE_SKIP_CKPT", "") == "1":
+                #: ponytail: smoke escape when the card has no disk budget for ckpt.pt;
+                #: resume and copy_to stay unavailable under this env flag.
                 return None
             return save(
                 checkpoint_path,
@@ -639,7 +670,23 @@ class Trainer:
             began = time.perf_counter()
             #: One packed window holds `pack_docs` documents laid end to end; the model
             #: cuts it at `seq_len`, so the loader reads the wider span.
-            span = config.model.seq_len * config.train.pack_docs
+            target_T: float | None = None
+            if byte_mode:
+                target_T = target_T_at(
+                    step,
+                    total,
+                    start_T=config.model.patcher_start_T,
+                    final_T=config.model.patcher_target_T,
+                )
+                model.set_patcher_target_T(target_T)
+                span = byte_window_bytes(
+                    config.model.seq_len,
+                    target_T,
+                    config.train.pack_docs,
+                    margin=config.model.patcher_window_margin,
+                )
+            else:
+                span = config.model.seq_len * config.train.pack_docs
             #: Ask the kernel for the NEXT step's windows before touching this one. The
             #: read is the same data either way; only its arrival time changes, so this
             #: cannot alter the objective and needs no parity gate.
@@ -753,6 +800,8 @@ class Trainer:
                 tokens=result.tokens,
                 lowbit_calls=step_lowbit.get("calls", 0) or None,
                 lowbit_quantise=quantised(step_lowbit) or None,
+                target_T=round(target_T, 4) if target_T is not None else None,
+                patcher=(model._last_patcher_stats if byte_mode else None),
             )
             if gate is not None and done % config.train.gate_every == 0:
                 gate.check(done, journal)
@@ -819,6 +868,7 @@ class Trainer:
                     activation_store=config.model.activation_store,
                     fp4_act_store=counters.counts.get("fp4_act_store", 0),
                     counters=counters.snapshot(),
+                    patcher_eval=byte_eval_stats,
                     peak_gib=(
                         round(torch.cuda.max_memory_allocated(self.device) / 2**30, 3)
                         if self.device.type == "cuda"

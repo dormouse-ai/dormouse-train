@@ -7,16 +7,24 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import torch
 from dormouse_core.errors import LoudError
 
 from ..data.bin import TokenBin
+from ..data.bytes import ByteBin
 from ..data.sft import SFTBin
 from ..model.model import DormouseModel
 from .sft import sft_heldout_loss
 
-__all__ = ["bpb", "heldout_bytes_per_token", "heldout_loss", "heldout_pass_curve"]
+__all__ = [
+    "bpb",
+    "byte_heldout_loss",
+    "heldout_bytes_per_token",
+    "heldout_loss",
+    "heldout_pass_curve",
+]
 
 #: Natural log of 2, so a nats-per-token loss becomes bits.
 LN2 = math.log(2.0)
@@ -97,6 +105,69 @@ def heldout_loss(
         finally:
             model.train(was_training)  # may be called mid-run: report the caller's mode back
         return total / seen
+
+
+def byte_heldout_loss(
+    model: DormouseModel,
+    tokens: ByteBin,
+    *,
+    batches: int,
+    batch: int,
+    window_bytes: int,
+    target_T: float,
+    device: torch.device | str = "cpu",
+) -> tuple[float, int, dict[str, Any]]:
+    """Byte BPB numerator: sum of real-byte CE nats and the exact scored denominator."""
+    if batches < 1:
+        raise LoudError(
+            f"batches={batches} evaluates nothing",
+            "evaluate at least one batch; BPB over zero bytes is not a measurement",
+        )
+    target = torch.device(device)
+    was_training = model.training
+    model.eval()
+    nats = 0.0
+    scored_total = 0
+    patches = 0
+    bytes_total = 0
+    min_len = 0
+    max_len = 0
+    hist: dict[str, int] = {}
+    try:
+        with torch.no_grad(), torch.autocast(device_type=target.type, enabled=False):
+            for index in range(batches):
+                x, _ = tokens.eval_batch(index, batch, window_bytes)
+                nats_t, scored_t, stats = model.byte_eval_batch(x.to(target), target_T=target_T)
+                nats += float(nats_t)
+                scored_total += int(scored_t)
+                patches += int(stats["patches"])
+                bytes_total += int(stats["bytes"])
+                low = int(stats["min_len"])
+                min_len = low if min_len == 0 else min(min_len, low)
+                max_len = max(max_len, int(stats["max_len"]))
+                raw_hist = stats["histogram"]
+                assert isinstance(raw_hist, dict)
+                for key, value in raw_hist.items():
+                    hist[str(key)] = hist.get(str(key), 0) + int(value)
+    finally:
+        model.train(was_training)
+    if scored_total <= 0:
+        raise LoudError(
+            "held-out byte pass scored zero bytes",
+            "check the byte window and the held-out file",
+        )
+    stats_out: dict[str, Any] = {
+        "target_T": round(float(target_T), 4),
+        "mean_T": round(bytes_total / max(1, patches), 4),
+        "patches": patches,
+        "bytes": bytes_total,
+        "min_len": min_len,
+        "max_len": max_len,
+        "histogram": hist,
+        "window_bytes": window_bytes,
+        "bytes_scored": scored_total,
+    }
+    return nats / scored_total, scored_total, stats_out
 
 
 def heldout_pass_curve(

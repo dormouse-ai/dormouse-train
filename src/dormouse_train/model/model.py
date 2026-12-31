@@ -23,6 +23,7 @@ from torch.utils.checkpoint import checkpoint
 from ..config import ModelConfig, expand_pattern
 from . import actstore, embed, fused, hbit, loops, lowbit_mm, scan
 from .block import Block, RMSNorm
+from .byte_patch import EOS, N_TABLE, BytePatcher
 from .delta import DeltaExperts, load_balance_loss
 from .format_head import FormatHead
 from .loops import AttnResLoop, LoopGates
@@ -105,7 +106,11 @@ class DormouseModel(LossMixin, nn.Module):
         self.norm = RMSNorm(config.d_model)
         self.embed: nn.Embedding | embed.FactoredEmbedding
         self.head: nn.Module
-        if config.embed_rank:
+        if config.byte_patcher:
+            #: The byte patcher owns its 257-row byte table; there is no token table.
+            self.embed = None  # type: ignore[assignment]
+            self.head = None  # type: ignore[assignment]
+        elif config.embed_rank:
             self.embed = embed.FactoredEmbedding(config.vocab, config.embed_rank, config.d_model)
             self.head = embed.FactoredHead(self.embed)
         else:
@@ -114,6 +119,7 @@ class DormouseModel(LossMixin, nn.Module):
             self.head = nn.Linear(config.d_model, config.vocab, bias=False)
             self.head.weight = self.embed.weight
         if config.format_rank:
+            assert self.head is not None
             #: The format correction wraps the tied head, so every scoring path
             #: carries it. The base head keeps its share outside the wrapper, so
             #: the checkpoint holds the shared table once.
@@ -135,6 +141,18 @@ class DormouseModel(LossMixin, nn.Module):
                 config.layers - self.loop_end,
                 anchor=config.loop_anchor,
             )
+        #: Byte patcher built last so trunk init draws match the token twin.
+        self.byte_patcher: BytePatcher | None = (
+            BytePatcher(
+                d_l=256,
+                d_model=config.d_model,
+                max_patch_len=config.patcher_max_patch_len,
+            )
+            if config.byte_patcher
+            else None
+        )
+        self._patcher_target_T = float(config.patcher_target_T)
+        self._last_patcher_stats: dict[str, Any] | None = None
 
     @property
     def _loop_end_at(self) -> int:
@@ -156,6 +174,12 @@ class DormouseModel(LossMixin, nn.Module):
         counters: Counters | None = None,
     ) -> torch.Tensor:
         """`x [batch, seq]` token ids -> `logits [batch, seq, vocab]`."""
+        if self.config.byte_patcher:
+            raise LoudError(
+                "a byte_patcher model has no token forward: score raw byte windows via loss()",
+                "set model.byte_patcher=false for token logits, or use byte_eval_batch",
+            )
+        assert self.head is not None
         return cast(torch.Tensor, self.head(self._hidden(x, counters)))
 
     def _update_balances(self) -> None:
@@ -273,11 +297,34 @@ class DormouseModel(LossMixin, nn.Module):
         batch = int(x.shape[0])
         if docs > 1:
             x = x.reshape(batch * docs, self.config.seq_len)
+        assert self.embed is not None
+        h = cast(torch.Tensor, self.embed(x))
+        return self._hidden_embedded(
+            h,
+            counters,
+            batch=batch,
+            docs=docs,
+            on_pass=on_pass,
+            state=state,
+            state_out=state_out,
+        )
+
+    def _hidden_embedded(
+        self,
+        h: torch.Tensor,
+        counters: Counters | None = None,
+        *,
+        batch: int,
+        docs: int,
+        on_pass: Callable[[int, torch.Tensor], None] | None = None,
+        state: list[torch.Tensor | None] | None = None,
+        state_out: list[torch.Tensor | None] | None = None,
+    ) -> torch.Tensor:
+        """The stack from already-embedded states `h [batch*docs, seq, d_model]`."""
         self._aux = []
         self._update_balances()
         if counters is not None:
             self._arm_counters(counters)
-        h = cast(torch.Tensor, self.embed(x))
         if self.config.attnres:
             if state is not None or state_out is not None:
                 raise LoudError(
@@ -358,6 +405,8 @@ class DormouseModel(LossMixin, nn.Module):
         `gamma == 0`, so passes 2..P recompute pass 1 exactly and their CEs
         start equal to the final CE, making the normalised value that CE.
         """
+        if self.config.byte_patcher:
+            return self.byte_loss(x, counters=counters)
         if not self.config.attnres or int(self.config.sleep_chunks) > 1:
             return super().loss(x, y, mask=mask, chunk=chunk, counters=counters)
         chunk = self.loss_chunk if chunk is None else chunk
@@ -396,6 +445,170 @@ class DormouseModel(LossMixin, nn.Module):
         for aux, coefficient in forward_aux:
             value = value + coefficient * aux
         return value
+
+    def set_patcher_target_T(self, target_T: float) -> None:
+        """Curriculum hook: the trainer sets this step's target mean patch length."""
+        self._patcher_target_T = float(target_T)
+
+    @staticmethod
+    def _patcher_stats(spans: list[list[tuple[int, int]]], target_T: float) -> dict[str, Any]:
+        """Patch-length histogram and calibration numbers for the journal."""
+        lengths = [end - start for row in spans for start, end in row]
+        total = sum(lengths)
+        hist: dict[str, int] = {}
+        for length in lengths:
+            key = str(length)
+            hist[key] = hist.get(key, 0) + 1
+        return {
+            "target_T": round(float(target_T), 4),
+            "mean_T": round(total / max(1, len(lengths)), 4),
+            "patches": len(lengths),
+            "bytes": total,
+            "min_len": min(lengths, default=0),
+            "max_len": max(lengths, default=0),
+            "distinct_lengths": len(hist),
+            "histogram": hist,
+        }
+
+    def _byte_forward(
+        self,
+        ids: torch.Tensor,
+        target_T: float,
+        counters: Counters | None,
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        list[list[tuple[int, int]]],
+    ]:
+        """Raw bytes -> encoder -> patches -> trunk -> next-patch decoder CE terms."""
+        patcher = self.byte_patcher
+        if patcher is None:
+            raise LoudError("byte_patcher is off", "set model.byte_patcher = true")
+        if ids.dim() != 2:
+            raise LoudError(
+                f"byte window must be [batch, bytes], got {tuple(ids.shape)}",
+                "pass a 2-D byte tensor",
+            )
+        batch, width = ids.shape
+        h = patcher.encode(ids)
+        if counters is not None:
+            counters.count("patcher_enc_fwd", int(ids.numel()))
+            if h.requires_grad:
+                h.register_hook(  # type: ignore[no-untyped-call]
+                    lambda grad: counters.count("patcher_enc_bwd", int(grad.numel()))
+                )
+        b_logits = patcher.boundary_logits(h)
+        if counters is not None:
+            counters.count("patcher_boundary_fwd", int(b_logits.numel()))
+            if b_logits.requires_grad:
+                b_logits.register_hook(  # type: ignore[no-untyped-call]
+                    lambda grad: counters.count("patcher_boundary_bwd", int(grad.numel()))
+                )
+        cut_probs = torch.sigmoid(b_logits.detach().float())
+        limit = int(self.config.seq_len)
+        #: Rate quantile plus max-length forced cuts can land below target_T; rescale
+        #: the threshold until the actual mean patch length is within 5% of target.
+        effective_T = float(target_T)
+        spans = patcher.make_patches(ids, cut_probs, target_T=effective_T)
+        for _ in range(3):
+            if any(len(row) > limit for row in spans):
+                #: ponytail: cap patches at the trunk window; overflow bytes stay unscored.
+                spans = [row[:limit] for row in spans]
+            lengths = [end - start for row in spans for start, end in row]
+            mean_T = sum(lengths) / max(1, len(lengths))
+            if abs(mean_T / target_T - 1.0) <= 0.05:
+                break
+            effective_T = max(1.05, effective_T * target_T / max(mean_T, 1e-6))
+            spans = patcher.make_patches(ids, cut_probs, target_T=effective_T)
+        if any(len(row) > limit for row in spans):
+            spans = [row[:limit] for row in spans]
+        b_targets = patcher.boundary_targets(h, target_T, ids=ids)
+        b_loss = torch.nn.functional.binary_cross_entropy_with_logits(
+            b_logits.float(), b_targets.float()
+        )
+        z, _flat = patcher.pool_embeddings(
+            h, spans, first_byte_only=bool(self.config.patcher_first_byte_only)
+        )
+        counts = [len(row_spans) for row_spans in spans]
+        max_m = max(counts, default=0)
+        chunk = int(self.config.kda_chunk)
+        padded = ((max(1, max_m) + chunk - 1) // chunk) * chunk
+        rows_z: list[torch.Tensor] = []
+        offset = 0
+        for count in counts:
+            piece = z[offset : offset + count]
+            offset += count
+            rows_z.append(torch.nn.functional.pad(piece, (0, 0, 0, padded - count)))
+        z_batched = torch.stack(rows_z, dim=0)
+        if counters is not None and z_batched.requires_grad:
+            z_batched.register_hook(  # type: ignore[no-untyped-call]
+                lambda grad: counters.count("patcher_trunk_bwd", int(grad.numel()))
+            )
+        u = self._hidden_embedded(z_batched, counters, batch=batch, docs=1)
+        if counters is not None:
+            counters.count("patcher_trunk_fwd", int(batch * max_m))
+        nxt_targets, nxt_mask, meta = patcher.next_patch_targets(ids, spans)
+        nxt_targets = nxt_targets.to(ids.device)
+        nxt_mask = nxt_mask.to(ids.device)
+        d_model = int(self.config.d_model)
+        u_flat = u.reshape(batch * padded, d_model)
+        indices = [0 if slot == 0 else 1 + row * padded + (slot - 1) for row, slot in meta]
+        index_t = torch.tensor(indices, dtype=torch.long, device=ids.device)
+        u_ext = torch.cat([patcher.u0.unsqueeze(0), u_flat], dim=0)
+        u_cond = u_ext[index_t]
+        logits = patcher.decode(u_cond, nxt_targets, mask=nxt_mask)
+        if counters is not None:
+            counters.count("patcher_decoder_fwd", int(nxt_targets.numel()))
+            if logits.requires_grad:
+                logits.register_hook(  # type: ignore[no-untyped-call]
+                    lambda grad: counters.count("patcher_decoder_bwd", int(grad.numel()))
+                )
+        ce = torch.nn.functional.cross_entropy(
+            logits.reshape(-1, N_TABLE),
+            nxt_targets.reshape(-1).clamp(min=0, max=EOS),
+            reduction="none",
+        ).reshape(nxt_targets.shape)
+        real_mask = nxt_mask & (nxt_targets <= 255)
+        eos_mask = nxt_mask & (nxt_targets == EOS)
+        nats_real = (ce * real_mask.to(ce.dtype)).sum()
+        scored_real = real_mask.sum().clamp_min(1)
+        eos_ce = (ce * eos_mask.to(ce.dtype)).sum() / eos_mask.sum().clamp_min(1)
+        local_loss = patcher.local_lm_loss(h, ids)
+        if counters is not None:
+            counters.count("patched_bytes", int(ids.numel()))
+            n_patches = max(1, sum(counts))
+            mean_T = batch * width / n_patches
+            counters.count("mean_T", round(mean_T * 1000))
+        return nats_real, scored_real, eos_ce, b_loss, local_loss, spans
+
+    def byte_loss(
+        self,
+        ids: torch.Tensor,
+        *,
+        target_T: float | None = None,
+        counters: Counters | None = None,
+    ) -> torch.Tensor:
+        """Composite training loss: real-byte CE + EOS aux + boundary BCE + local LM."""
+        target = self._patcher_target_T if target_T is None else float(target_T)
+        nats_real, scored, eos_ce, b_loss, local_loss, spans = self._byte_forward(
+            ids, target, counters
+        )
+        self._last_patcher_stats = self._patcher_stats(spans, target)
+        return nats_real / scored + eos_ce + b_loss + local_loss
+
+    def byte_eval_batch(
+        self,
+        ids: torch.Tensor,
+        *,
+        target_T: float | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
+        """Held-out real-byte CE nats, scored byte count and patch stats."""
+        target = self._patcher_target_T if target_T is None else float(target_T)
+        nats_real, scored, _eos, _b, _local, spans = self._byte_forward(ids, target, None)
+        return nats_real, scored, self._patcher_stats(spans, target)
 
     def _accum_gamma(self, gamma: torch.Tensor | None) -> None:
         """Device-side `sum|gamma|`/`max|gamma|` accumulation (no host read)."""

@@ -110,6 +110,29 @@ def wire(
             counter="scan_carry",
             why="a scan whose carry never crosses a seam is a short-window model with extra steps",
         )
+    if config.model.byte_patcher:
+        patcher_counters = (
+            ("patcher_enc_fwd", "patcher_enc_fwd", "the local byte encoder must run"),
+            ("patcher_enc_bwd", "patcher_enc_bwd", "the encoder must train"),
+            (
+                "patcher_boundary_fwd",
+                "patcher_boundary_fwd",
+                "the boundary head must run",
+            ),
+            (
+                "patcher_boundary_bwd",
+                "patcher_boundary_bwd",
+                "the boundary head must train",
+            ),
+            ("patcher_decoder_fwd", "patcher_decoder_fwd", "the local decoder must run"),
+            ("patcher_decoder_bwd", "patcher_decoder_bwd", "the decoder must train"),
+            ("patcher_trunk_fwd", "patcher_trunk_fwd", "the trunk must run on patches"),
+            ("patcher_trunk_bwd", "patcher_trunk_bwd", "the trunk must train"),
+            ("patcher_bytes", "patched_bytes", "patched bytes must be counted"),
+            ("patcher_mean_T", "mean_T", "mean patch length must be calibrated"),
+        )
+        for mechanism, counter, why in patcher_counters:
+            counters.enable(mechanism, counter=counter, why=why)
     if engine == "AdamW8Bit":
         # The torch 8-bit engine reports its own step; `optim_steps` is every
         # optimizer's count and cannot prove this one ran. bitsandbytes owns its

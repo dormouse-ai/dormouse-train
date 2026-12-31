@@ -92,6 +92,14 @@ class ModelConfig:
     kda_chunk: int = 64
     kda_gamma: int = 0
     sleep_chunks: int = 0
+    #: SurprisePatch: raw byte ids -> causal encoder + boundary head + full-patch
+    #: pool -> unchanged trunk -> conditioned local byte decoder (BYTE-PATCHER-SPEC).
+    byte_patcher: bool = False
+    patcher_target_T: float = 4.5
+    patcher_start_T: float = 24.0
+    patcher_max_patch_len: int = 64
+    patcher_window_margin: float = 0.85
+    patcher_first_byte_only: bool = False
 
     @property
     def loop_factor(self) -> float:
