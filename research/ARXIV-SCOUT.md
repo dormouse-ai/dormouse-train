@@ -479,3 +479,6 @@ capacity-at-fixed-FLOPs (n-gram PLE / PKM); остальное — точечн�
 - EchoQuant (2612.48228): low-bit reuse between loops for looped models — только если лупы пойдут.
 - WaveFit (2612.48034): INT4 decode attention kernel, 2.87× kernel speedup over FOSCAR on mixed-length batches — kernel-level, для длинного контекста.
 - Binary Attention (2612.48556): binary-search attention — ранняя стадия.
+
+## 2026-12-31 late — скан 2026-12-31..2027-01-02: пусто
+- `cat:cs.LG`, `cat:cs.CL`, `all:LLM` за 31 дек – 2 янв → 0 записей (arXiv не публикует на праздниках). Последние разобранные — 29–30 дек (TetraBack, ZeroLattice, Toner, LeapStep/ROLM, Switch aux loss, Reprise, MambaMolt, Foresighter).
