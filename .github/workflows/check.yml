@@ -50,23 +50,23 @@ jobs:
           fi
 
       - name: lint
-        run: uv run ruff check .
+        run: uv run --no-sync ruff check .
 
       - name: format
-        run: uv run ruff format --check .
+        run: uv run --no-sync ruff format --check .
 
       - name: types
-        run: uv run mypy src
+        run: uv run --no-sync mypy src
 
       # The three gates that catch what a linter cannot: a file that grew without a seam, an
       # assumption hidden in an AST pattern, and a suite with a hole in it.
       - name: ratchets
         run: |
           bash tools/file-size.sh
-          uv run python tools/anti_slop.py
+          uv run --no-sync python tools/anti_slop.py
 
       - name: tests
-        run: uv run python -m pytest --cov --cov-report=term-missing
+        run: uv run --no-sync python -m pytest --cov --cov-report=term-missing
 
       - name: reproducibility
         run: make repro
@@ -101,4 +101,4 @@ jobs:
             echo "KERNELS_TOKEN absent: the kernels-backed tests will skip"
           fi
       - name: gpu tests
-        run: uv run python -m pytest tests -m gpu
+        run: uv run --no-sync python -m pytest tests -m gpu
