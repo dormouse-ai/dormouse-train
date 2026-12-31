@@ -83,7 +83,7 @@ def _chunk_kda_fla(
             "put dormouse-kernels/src on PYTHONPATH, or set DORMOUSE_KDA_FLA=0 "
             "to run the eager chunk core",
         ) from exc
-    return chunk_kda_fla(
+    result: tuple[torch.Tensor, torch.Tensor] = chunk_kda_fla(
         q,
         k,
         v,
@@ -95,3 +95,4 @@ def _chunk_kda_fla(
         use_gate_in_kernel=use_gate_in_kernel,
         disable_recompute=disable_recompute,
     )
+    return result
