@@ -668,7 +668,7 @@ class BytePatcher(nn.Module):
         ids: torch.Tensor,
         spans: Sequence[Sequence[tuple[int, int]]],
     ) -> tuple[torch.Tensor, torch.Tensor, list[tuple[int, int]]]:
-        """Next-patch alignment: slot k predicts patch k+1; slot M predicts EOS.
+        """Patch alignment: slot k predicts patch k; the trailing slot predicts EOS.
 
         Slot `k` on row `r` expects conditioning `u` = `u_0` for `k=0` and the
         trunk state after patch `k-1` for `k>=1`. Meta returns `(row, slot)` in
