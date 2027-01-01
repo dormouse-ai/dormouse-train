@@ -482,3 +482,33 @@ capacity-at-fixed-FLOPs (n-gram PLE / PKM); остальное — точечн�
 
 ## 2026-12-31 late — скан 2026-12-31..2027-01-02: пусто
 - `cat:cs.LG`, `cat:cs.CL`, `all:LLM` за 31 дек – 2 янв → 0 записей (arXiv не публикует на праздниках). Последние разобранные — 29–30 дек (TetraBack, ZeroLattice, Toner, LeapStep/ROLM, Switch aux loss, Reprise, MambaMolt, Foresighter).
+
+## 2027-01-01 — скан 2026-12-31 (cs.LG 211, cs.CL 100): 4 кандидата
+
+### 1. Spark-Regroup: From Adjacency to Similarity — mitigating periodic weak spots in compressed sparse attention indexers — arXiv:2612.50290 (31 дек 2026)
+- **Механизм**: компрессия соседних ключей в один index-key даёт периодические слабые места: качество зависит от того, где внутри чанка лежит критичная информация (промахи у конца чанка). Причина — signal dilution (двусторонние границы для within-group logit variance). Spark-Regroup группирует ключи по query-aware сходству (nested temporal + feature-space bisections в полностью видимых query-key прямоугольниках), группы могут пересекать границы чанков. Qwen3.6-35B-A3B, NIAH 256K.
+- **Множитель**: качество sparse-attention/indexer на длинном контексте без обучения; прямо про наш MSA2-lite softmax-pool ключей (сейчас позиционное 4× пулирование).
+- **Гейт ≤2 GPU-ч**: 191M MSA2-lite: позиционный pool (текущий) vs similarity-regroup pool; замер BPB на 8192 и NIAH-успех на 32k.
+- **Почему лучше**: наш MSA2-lite пулирует позиционно (4×); это ровно тот источник периодических промахов, что описан в статье.
+
+### 2. HyBridge: Share the Cache, Rewrite the State — Early-Exit Prefill for Hybrid Linear-Attention LLMs — arXiv:2612.50393 (31 дек 2026)
+- **Механизм**: в гибридах (linear attention + full attention) prefill прогоняет все токены через все слои. Cross-layer cache sharing для early-exit prefill: full-attention слои делят KV-кэш (билинейный readout absorbs KV-разницу), а linear-attention слои независимо переписывают своё состояние (lossy compression — делиться нельзя). SGLang: 1.95× prefill на 1M контексте, 1.83× online throughput, 1B–… модели.
+- **Множитель**: prefill ×1.8–2 на длинном контексте.
+- **Гейт ≤2 GPU-ч**: наш 650M (10 KDA + 5 MSA2), prefill 8192/32k: разделить KV верхних MSA2-слоёв и ранний выход prefill; сравнить ms и BPB/argmax-паритет.
+- **Почему лучше**: наш префикс-кэш и state-passing уже считают prefill узким местом; 10 KDA слоёв — линейное внимание (их состояние не шарится), 5 MSA2 — full-attention-подобные (KV шарится).
+
+### 3. FactorGrad: Two Vectors per Token: Exact Gradient Accumulation for Mixture-of-Experts — arXiv:2612.50278 (31 дек 2026)
+- **Механизм**: MoE хранит градиенты для всех экспертов, хотя токен идёт в немногие. В SwiGLU выбранные эксперты делят вход токена и получают масштабированные копии одного выходного градиента. FactorGrad хранит эти два вектора на токен на слой + routing choices/weights и восстанавливает градиенты послойно; lower bound доказывает минимальность. Вариант для точного клиппинга: до 6.8× меньше инкрементальной GPU-памяти на dense accumulation. Fine-tune Qwen3-30B на одной GPU (4 микро-батча по 512 токенов), 2.45× к two-slot pinned CPU offloading.
+- **Множитель**: память градиентов MoE ↓ (~6.8×), возможность microbatch-бэка.
+- **Гейт ≤2 GPU-ч**: наш 650M MoE-Latent: замерить пик памяти градиентов экспертов при micro-batch 2–4 с FactorGrad vs текущий direct-grad; паритет градиентов (rel ≤1e-6) и ms.
+- **Почему лучше**: для 2B E216 пик памяти — главный блокер (13.12 ГиБ при pack_docs=2); exact без аппроксимации.
+
+### 4. BPEByte: Reusing BPE Vocabulary Priors for Robust Patching in Hierarchical Byte-Level LM — arXiv:2612.49633 (31 дек 2026)
+- **Механизм**: byte-level LM без токенизаторной зависимости; парсер границ патчей OnlineBPE ходит по byte-trie из BPE-словаря и принимает границы каузально за O(1) CPU на байт; BPE-словарь — только статистический prior границ, без нейросети на forward. 1B-масштаб: наименьшая деградация под byte-level перturbations.
+- **Множитель**: робастность byte-модели (наш wt-byte byte_patch использует learned/эвристические границы).
+- **Гейт ≤2 GPU-ч**: наш byte_patch (191M): заменить boundary parser на OnlineBPE, BPB/робастность vs current.
+- **Почему лучше**: сейчас byte_patch границы — learned (нужен forward) или эвристика; BPEByte O(1) без обучения.
+
+### Отмечено (watch)
+- LoFaR (2612.50938): low-frequency far-field RoPE — выкинуть высоко/среднечастотные полосы для дальних токенов, training-free расширение контекста; гейт: BPB на 8k/32k с LoFaR vs текущий RoPE.
+- Sapience (2612.51130): внешний versioned store фактов (гиппокамп) — 700 токенов из стора вместо 959K окна, 3-hop 34.4%→66.7%; направление за рамками 2 GPU-ч.
