@@ -512,3 +512,6 @@ capacity-at-fixed-FLOPs (n-gram PLE / PKM); остальное — точечн�
 ### Отмечено (watch)
 - LoFaR (2612.50938): low-frequency far-field RoPE — выкинуть высоко/среднечастотные полосы для дальних токенов, training-free расширение контекста; гейт: BPB на 8k/32k с LoFaR vs текущий RoPE.
 - Sapience (2612.51130): внешний versioned store фактов (гиппокамп) — 700 токенов из стора вместо 959K окна, 3-hop 34.4%→66.7%; направление за рамками 2 GPU-ч.
+
+## 2027-01-01 late — скан 2027-01-01..02: пусто
+- `cat:cs.LG`, `cat:cs.CL` за 1–2 янв → 0 записей. Последние разобранные — 31 дек (Spark-Regroup, HyBridge, FactorGrad, BPEByte).
