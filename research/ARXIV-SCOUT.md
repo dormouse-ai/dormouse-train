@@ -515,3 +515,6 @@ capacity-at-fixed-FLOPs (n-gram PLE / PKM); остальное — точечн�
 
 ## 2027-01-01 late — скан 2027-01-01..02: пусто
 - `cat:cs.LG`, `cat:cs.CL` за 1–2 янв → 0 записей. Последние разобранные — 31 дек (Spark-Regroup, HyBridge, FactorGrad, BPEByte).
+
+## 2027-01-02 — скан 2027-01-02: пусто
+- `cat:cs.LG`, `cat:cs.CL` за 2 янв → 0 записей. Последние разобранные — 31 дек.
